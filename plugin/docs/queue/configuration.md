@@ -325,7 +325,8 @@ leads the queue:
 
 `taskTypes` (default `{}`, written in queue.config.json by hand) gives names of your own to kinds of tasks, each on top of one of the
 four classes. A type gives a new task its class, and the agent that builds the task its client, model, effort and extra mission text.
-It can be chosen for you by label or file. **Its reviewers, gates and triggers do not change a run yet, and it is not yet on the board.**
+It also chooses who reviews the work and which gates run, and it can be chosen for you by label or file. **Its triggers do nothing yet,
+and it is not yet on the board.**
 
 ```json
 "taskTypes": { "payments": { "base": "D+", "label": "Payments", "build": { "model": "opus", "effort": "high" } } }
@@ -343,6 +344,21 @@ It can be chosen for you by label or file. **Its reviewers, gates and triggers d
 - `fill`, `start` and `ravenseat info <id>` say what comes from the type. When its client cannot be used, the client that leads the
   queue does the task. A model that client does not know is left out. The line names the type.
   The same goes for a model on the task itself that the client of the type does not take: the model of the type is used then.
+- **`reviews` replaces the reviewers of the class**, for example
+  `"reviews": [{ "role": "reviewer", "client": "codex", "effort": "high" }, { "role": "reviewer-docs", "paths": ["docs/**"], "blocks": false }]`.
+  - `role` is a reviewer Ravenseat ships, or one of your own that you have approved (`ravenseat helpers`). Each role runs once for a task.
+  - `client`, `model` and `effort` come after what the task says in `client_routes`, and before the setting `clientRoutes`. A client
+    you name gets the code. One that cannot run is replaced by the one that leads the queue, as [for any reviewer](#reviews-and-triage-on-another-client).
+  - With `labels`, `paths` or `mostlyPaths` the review runs only when one of them fits.
+  - `"blocks": false`: the merge does not wait for this reviewer. Its findings are kept on the task and shown at the merge.
+  - `"reviews": []` means nobody. `receive` and `merge` then say that nobody reviewed the task.
+  - Reviewers that a helper, a signal in the diff or acceptance criteria ask for still come. A security path or fix always brings
+    `reviewer-security`, and it always blocks.
+  - A step that is wrong is left out with a line. When none can be used, the reviewers of the class come. A review round that has
+    started keeps its reviews when you change the type.
+- **`gates` replaces the quick gates of the class** with your list of commands. A change to a protected file still gets the gates of D+
+  (`gates.quick` when `gates.byClass` has none). A batch runs its own gates and those of the types in it.
+- A type cannot turn off a merge guard, the protected files or the check for weakened tests.
 - **A type can be chosen for you.** With `"match": { "labels": ["billing"], "paths": ["src/pay/**"] }` in a type, a new task without a
   type gets it when one of its labels or files fits. Labels come before files, and among several the first in the file wins. `add` says
   in one line which type and why, and names the others that fit. A type you choose always wins, and `--type none` means no type.

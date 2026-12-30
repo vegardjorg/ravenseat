@@ -10,6 +10,7 @@ const RI = require(`${LIB}/reviewItems.js`) as any;
 const RS = require(`${LIB}/logic/results.js`) as any;
 const AU = require(`${LIB}/autonomy.js`) as any;
 const QC = require(`${LIB}/queueConfig.js`) as any;
+const HELP = require(`${LIB}/queueHelpers.js`) as any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const cfgOf = (type: object, more: object = {}) => QC.merge(QC.STANDARD, { taskTypes: { site: { base: 'D', ...type } }, ...more });
@@ -76,6 +77,95 @@ describe('a reviewer that does not block', () => {
     expect(AU.reviewersDoubt(task(), [report('reviewer', CLEAN)])).toBeNull();
     expect(AU.reviewersDoubt(task(), [report('reviewer-docs', CLEAN)])).toMatch(/from reviewer$/);
     expect(RI.quietLines(task(), [report('reviewer', CLEAN)]).join('\n')).toContain('no readable report from reviewer-docs');
+  });
+});
+
+describe('the reviewers of a type', () => {
+  type Row = { type: string; blocks?: boolean; client?: string; model?: string; effort?: string };
+  const pick = (reviews: unknown, { files = ['src/a.ts'], task = {}, more = {}, ...c }: any = {}) => {
+    const cfg = cfgOf({ reviews }, more);
+    const typed: any = {};
+    const notes: string[] = [];
+    const o = { id: 'T-1', class: 'D', type: 'site', ...task };
+    const rows: Row[] = HELP.reviewersForTask(o, { config: cfg, queue: {}, changedPaths: files, round: 1, typed, notes, ...c });
+    return { rows, names: rows.map((x) => x.type), typed, notes, cfg };
+  };
+  const quiet = (rows: Row[]) => rows.filter((x) => x.blocks === false).map((x) => x.type);
+  const DOCS = { role: 'reviewer-docs', client: 'codex', model: 'm-1', effort: 'high', blocks: false };
+
+  it('replace those of the class, each with its own client, model and effort', () => {
+    const { rows, typed } = pick([DOCS, { role: 'reviewer-tests', effort: 'low' }]);
+    expect(rows).toMatchObject([{ type: 'reviewer-docs', client: 'codex', model: 'm-1', effort: 'high', blocks: false }, { type: 'reviewer-tests', effort: 'low' }]);
+    expect(typed).toMatchObject({ type: 'site', steps: [{ role: 'reviewer-docs' }, { role: 'reviewer-tests' }] });
+  });
+
+  it('come with the acceptance reviewer, also when the main one does not block', () => {
+    const task = { acceptance: ['the page loads'] };
+    expect(pick([DOCS], { task }).names).toEqual(['reviewer-docs', 'reviewer-gap']);
+    expect(pick([{ role: 'reviewer', blocks: false }], { task }).names).toEqual(['reviewer', 'reviewer-gap']);
+    expect(pick([{ role: 'reviewer' }], { task }).names).toEqual(['reviewer']);
+  });
+
+  it.each([
+    ['a label', { labels: ['ui'] }, { task: { labels: ['ui'] } }, {}],
+    ['a path', { paths: ['web/**'] }, { files: ['web/a.ts', 'src/a.ts', 'src/b.ts'] }, {}],
+    ['most paths', { mostlyPaths: ['web/**'] }, { files: ['web/a.ts'] }, { files: ['web/a.ts', 'src/a.ts'] }],
+  ])('with a condition run only when it holds: %s', (_name, when, holds, not) => {
+    expect(pick([{ role: 'reviewer-design', ...when }], holds).names).toEqual(['reviewer-design']);
+    expect(pick([{ role: 'reviewer-design', ...when }], not).names).toEqual([]);
+  });
+
+  it.each(['K', 'U', 'D', 'D+'])('never leave a security path without the security reviewer, on class %s', (cls) => {
+    for (const reviews of [[], [DOCS], [{ role: 'reviewer-security', blocks: false }]]) {
+      const { rows, names } = pick(reviews, { files: ['db/migrations/001.sql'], task: { class: cls }, more: { review: { classK: false } }, tested: true, diff: '' });
+      expect(names).toContain('reviewer-security');
+      expect(quiet(rows)).not.toContain('reviewer-security');
+    }
+  });
+
+  it('a signal in the diff makes its reviewer block', () => {
+    const diff = ['diff --git a/src/a.ts b/src/a.ts', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -0,0 +1 @@', `+el.inner${'HTML'} = name;`, ''].join('\n');
+    const { rows } = pick([{ role: 'reviewer-security', blocks: false }], { diff });
+    expect(rows).toMatchObject([{ type: 'reviewer-security', signal: true }]);
+    expect(quiet(rows)).toEqual([]);
+  });
+
+  it('are left out one by one when wrong, and the class decides when none is left', () => {
+    const some = pick([{ role: 'reviewer-nobody' }, { role: 'reviewer-docs' }, { role: 'reviewer-docs', client: 'codex' }]);
+    expect(some.names).toEqual(['reviewer-docs']);
+    expect(some.notes).toHaveLength(2);
+    const none = pick([{ role: 'reviewer-nobody' }, { role: 'triage' }]);
+    expect(none.names).toEqual(['reviewer']);
+    expect(none.typed).toEqual({});
+    expect(none.notes.at(-1)).toMatch(/class D/);
+  });
+
+  it('a helper of the project runs only as the owner approved it', () => {
+    const more = { helpers: { ...QC.STANDARD.helpers, 'money-reviewer': { source: 'custom', path: '.claude/agents/money-reviewer.md' } } };
+    const queue = { helpers: { 'money-reviewer': { approved_sha256: 'a'.repeat(64) } } };
+    expect(pick([{ role: 'money-reviewer' }], { more, queue, hashes: { 'money-reviewer': 'a'.repeat(64) } }).rows).toMatchObject([{ type: 'money-reviewer', custom: true }]);
+    expect(pick([{ role: 'money-reviewer' }], { more, queue, hashes: { 'money-reviewer': 'b'.repeat(64) } }).names).toEqual(['reviewer']);
+  });
+
+  it('nobody by choice is said, and is no review', () => {
+    const { rows, typed } = pick([]);
+    expect(rows).toEqual([]);
+    const o: any = { id: 'T-1', class: 'D', resumed: [] };
+    RI.noteSteps(o, 1, typed, rows);
+    expect(RI.nobodyLine(o)).toMatch(/^Class D: no review \(.*nobody reviewed T-1\.$/);
+    expect(HELP.agentReviewed(o, ['FINDINGS H=0 M=0 L=0'])).toBe(false);
+    RI.noteSteps(o, 2, {}, [{ type: 'reviewer' }]);
+    expect(RI.nobodyLine(o)).toBeNull();
+  });
+
+  it('run where the task says, then the step, then the setting', () => {
+    const cfg = { clientRoutes: { review: { client: 'claude', model: 'opus' } } };
+    const rows = [{ type: 'reviewer', client: 'codex', effort: 'high' }, { type: 'reviewer-docs', effort: 'low' }, { type: 'reviewer-gap' }];
+    const routes = TT.reviewRoutes(rows, { routes: null, cfg, hostId: 'claude' });
+    expect(routes).toEqual({ reviewer: { client: 'codex', effort: 'high' }, 'reviewer-docs': { client: 'claude', model: 'opus', effort: 'low' } });
+    expect(TT.reviewRoutes(rows, { routes: { reviewer: 'claude' }, cfg, hostId: 'claude' }).reviewer).toBe('claude');
+    expect(TT.reviewRoutes(rows, { routes: { review: 'claude' }, cfg, hostId: 'claude' })).toEqual({ review: 'claude' });
+    expect(TT.reviewRoutes([{ type: 'reviewer' }], { routes: undefined, cfg, hostId: 'claude' })).toBeUndefined();
   });
 });
 

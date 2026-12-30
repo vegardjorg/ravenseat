@@ -1019,7 +1019,8 @@ const quietIn = (o, round) => {
  * a type's reviews) and `reviewers` the final list. A round whose type sets none any more loses its entry.
  */
 function noteSteps(o, round, typed, reviewers) {
-  const rest = stepRounds(o).filter((x) => x?.round !== round);
+  // `none` is about the newest delivery only (nobodyLine).
+  const rest = stepRounds(o).filter((x) => x && x.round !== round).map(({ none: _none, ...x }) => x);
   const quiet = reviewers.filter((x) => x.blocks === false).map((x) => x.type);
   const entry = typed?.type
     ? [{ round, type: typed.type, steps: typed.steps, ...(quiet.length ? { quiet } : {}), ...(reviewers.length ? {} : { none: true }) }]
@@ -1028,10 +1029,10 @@ function noteSteps(o, round, typed, reviewers) {
   else delete o.review_steps;
 }
 
-/** The line for a task whose newest delivery nobody reviews because its type asks for nobody, or null. */
+/** The line for a task whose newest delivery nobody reviews because its type (not a plugin) asks for nobody, or null. */
 function nobodyLine(o) {
   const last = stepRounds(o).at(-1);
-  return last?.none ? `Class ${o.class}: no review (task type ${last.type} asks for none here), so nobody reviewed ${o.id}.` : null;
+  return last?.none && !o.review_choice?.none ? `Class ${o.class}: no review (task type ${last.type} asks for none here), so nobody reviewed ${o.id}.` : null;
 }
 
 /**
@@ -1040,7 +1041,7 @@ function nobodyLine(o) {
  */
 function quietLines(o, reports, { cli = 'ravenseat' } = {}) {
   const g = gateOf(o);
-  const quiet = quietIn(o, g.round);
+  const quiet = quietIn(o, g.round).filter((t) => g.required?.includes(t));
   const missing = quiet.length ? reviewGate({ ...g, required: quiet, reports, advisory: [] }).missing : [];
   const noted = notedItems(o);
   return [

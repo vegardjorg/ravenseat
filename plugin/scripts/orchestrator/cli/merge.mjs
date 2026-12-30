@@ -46,7 +46,7 @@ import { registerReviewItems, registerRunning, reviewReports } from './reviewIte
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
-import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewGateStop, reviewItemsStop, tipNow } from './merge/mergeChecks.mjs';
+import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewGateStop, reviewItemsStop, tipNow, typeReviewLines } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, qaAfterMergeStep, releaseBeforeFill, stillFinishing, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
@@ -1176,6 +1176,7 @@ function stoppedNow(landed, { resumed = false } = {}) {
     reports.set(c.id, reviewReports(o));
     registerReviewItems(c.id, reports.get(c.id));
     if (!reviewGateStop(o, { tip: c.tip, reports: reports.get(c.id) })) registerRunning(c.id, reports.get(c.id));
+    if (o.review_steps) for (const l of typeReviewLines(c.id, reports.get(c.id))) console.log(l);
   }
   const receiving = new Map(landed.map((c) => [c.id, receiveRunningStop(c.id)]));
   const queue = read();

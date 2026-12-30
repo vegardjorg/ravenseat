@@ -266,6 +266,26 @@ describe('receive and merge', () => {
     expect(p.card()).toMatchObject({ verification: 'verified' });
   });
 
+  // TYPE-REVIEW-1, e2e-ok: that receive starts the reviewers of the type and merge asks what it saved is in the two commands.
+  it('a task type: its reviewer is started, and a HIGH from one that does not block is shown and stops nothing', () => {
+    const p = project({ gates: { quick: [OK_GATE] }, taskTypes: { site: { base: 'D', reviews: [{ role: 'reviewer-docs', effort: 'low', blocks: false }] } } });
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    Object.assign(q.tasks[0], { class: 'D', type: 'site' });
+    fs.writeFileSync(file, JSON.stringify(q));
+    const r = p.run('receive', 'A');
+    expect(r.code, r.all).toBe(0);
+    expect(r.all).toContain('Reviews of task type site: reviewer-docs (effort low, does not stop the merge).');
+    expect(p.task()).toMatchObject({ review_reviewers: ['reviewer-docs'], review_steps: [{ round: 1, type: 'site', quiet: ['reviewer-docs'] }] });
+    const review = path.join(p.folder, 'scratch', 'rev-A');
+    const binding = fs.readFileSync(path.join(review, 'reviewer-reviewer-docs.md'), 'utf8').trim().split('\n').at(-1);
+    fs.writeFileSync(path.join(review, 'review-reviewer-docs-codex.md'), `FINDINGS H=1 M=0 L=0\nFINDING H1 H before-merge other @ a.txt:1 | the page is wrong\n\n${binding}\n`);
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(m.code, m.all).toBe(0);
+    expect(m.all).toMatch(/REVIEW NOTES A: 1 finding[^]*the page is wrong/);
+    expect(p.task()).toMatchObject({ status: 'done', review_items: [{ severity: 'H', status: 'noted' }] });
+  });
+
   // PLUGIN-DECIDE-2 (reviewer-security#2:L2), e2e-ok: which commit and which reports the merge asks with is in the merge itself.
   it.each([
     ['every reviewer: a reviewer that answered all the same is no review of this delivery', "f.reviewers", { none: true }, 'unverified'],

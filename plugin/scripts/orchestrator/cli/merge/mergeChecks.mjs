@@ -632,7 +632,7 @@ export function reportMergeStop(o, { commits, state = null, cli = 'ravenseat' } 
   if (!o.report_received || o.result?.status !== 'DONE') return null;
   if (state || o.merge_commit || o.delivered_partial || Number(o.received_commits ?? o.result.commits) > 0) return null;
   // PLUGIN-DECIDE-2: reviewer-light is no review the merge gate waits for, so it alone is not "after an approved review".
-  return reportDoneLine(o.id, { reviewed: require('./lib/queueHelpers.js').gateWaitsFor(o.review_reviewers ?? []).length > 0, cli });
+  return reportDoneLine(o.id, { reviewed: require('./lib/queueHelpers.js').gateWaitsFor(o.review_reviewers ?? [], RI.gateOf(o).advisory).length > 0, cli });
 }
 
 /** What holds the merge of `tip` on the owner's questions, with the commands that end it; '' when nothing does. */
@@ -640,6 +640,16 @@ function mergeWaitsText(o, tip) {
   const C = require('./lib/logic/conflicts.js');
   const queue = read();
   return C.mergeWaits(o, queue, { tip }).map((w) => C.mergeWaitText(w, o, queue, { cli: CLI })).join('; ');
+}
+
+/**
+ * TYPE-REVIEW-1: what a merge says about the reviews of the task's type, read after the reports were registered: that nobody
+ * reviewed it by choice, and the findings and missing reports of the reviewers that do not block. [] for every other task.
+ */
+export function typeReviewLines(id, reports) {
+  const o = read().tasks.find((x) => x.id === id);
+  const nobody = o && RI.nobodyLine(o);
+  return o ? [...(nobody ? [nobody] : []), ...RI.quietLines(o, reports, { cli: CLI })] : [];
 }
 
 /**
@@ -762,6 +772,7 @@ async function dryRun(o) {
     reviewItems, baseVerdict, partial: !!o.delivered_partial, migr: o.migr_block != null && o.migr_block !== '',
     withoutFill: a.includes('--without-fill'), cli: CLI,
   });
+  plan.push(...typeReviewLines(id, o.review_steps ? reviewReports(o) : []));
   if (!deliver) return plan;
   return [`merge.deliver is pull-request: ${CLI} merge ${id} sends ${branch} and ${PRF.isOpen(o) ? `updates #${o.pr.number}` : `opens a pull request to ${BASE}`}; nothing is merged here. The checks before it:`, ...plan];
 }
@@ -1182,6 +1193,7 @@ export async function mergeChecks() {
         console.log(`WARNING: --allow-unreviewed: merging ${id} past the review gate (${what}); logged as "unreviewed-overridden".`);
       }
     }
+    for (const l of typeReviewLines(id, reports)) console.log(l);
     registerRunning(id, reports); // before the stop below, which reads the items; a later check may still stop the merge
     // IN-10 #38/#41: the open review items stop the merge HERE, before any git step, instead of in the done step after
     // the merge. Friction: this is the stop done always had (reviewItems.stop, off in lite), moved earlier so the order

@@ -259,6 +259,31 @@ function reviewsOf(task, { cfg, queue, round = null, lines = [] }) {
   return type.reviews ? { type: name, steps: type.reviews } : null;
 }
 
+/**
+ * The map lib/reviewerStart.js reads the client, model and effort of each reviewer from: the task's own `routes`
+ * (client_routes) first, then the step of its type (`reviewers`: reviewersForTask's rows), then the setting. What a step
+ * leaves out comes from the setting, or from the client that leads. The task's routes as they are when no step says anything.
+ */
+function reviewRoutes(reviewers, { routes, cfg, hostId }) {
+  const { routeFor } = require('./clientRoutes.js');
+  const out = {};
+  for (const { type, client: named, model, effort } of reviewers) {
+    if ((!named && !model && !effort) || routeFor(type, { routes, cfg: {} })) continue;
+    const set = routeFor(type, { cfg });
+    const base = set?.client && (!named || named === set.client) ? set : { client: hostId };
+    const [m, e] = [model ?? base.model, effort ?? base.effort];
+    out[type] = { client: named ?? base.client, ...(m ? { model: m } : {}), ...(e ? { effort: e } : {}) };
+  }
+  return Object.keys(out).length ? { ...routes, ...out } : routes;
+}
+
+/** The line receive prints for the reviews a type gave a delivery: who runs with what, and which do not stop the merge. */
+function reviewLine(type, reviewers) {
+  const says = (x) => [x.client && `on ${x.client}`, x.model && `model ${x.model}`, x.effort && `effort ${x.effort}`, x.blocks === false && 'does not stop the merge'].filter(Boolean).join(', ');
+  const steps = reviewers.filter((x) => x.step).map((x) => (says(x) ? `${x.type} (${says(x)})` : x.type));
+  return steps.length ? `Reviews of task type ${type}: ${steps.join('; ')}.` : null;
+}
+
 /** The type's text for the mission, or null. A task that started with the type keeps the text when the type is turned off. */
 function missionOf(task, o) {
   const row = rowOf(task, o);
@@ -527,4 +552,4 @@ function changeOverride(queue, { cfg, action, name, field = null, value = null }
   return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
 }
 
-module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, reviewsOf, stepKey, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, reviewsOf, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };
