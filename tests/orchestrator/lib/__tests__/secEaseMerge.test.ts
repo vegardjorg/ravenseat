@@ -314,8 +314,8 @@ describe('review gap M1 and L1, tests L1/L2: the stop lists by name', () => {
     expect(guard(['plugin/hooks/__tests__/x.test.ts'], { warnOnly: ['**/__tests__/'], stopAll: true }).stop).toBe(false);
   });
 
-  it('AGENT_STEER is the agent instruction list the owner kept in the stop floor (17.12)', () => {
-    expect([...MG.AGENT_STEER]).toEqual(['AGENTS.md', '.agents/', '**/.agents/', '.cursor/', '**/.cursor/', '.codex/', '.github/copilot-instructions.md', '.mcp.json']);
+  it('AGENT_STEER is the agent instruction list the owner kept in the stop floor (17.12), with the settings of each client added since', () => {
+    expect([...MG.AGENT_STEER]).toEqual(['AGENTS.md', '.agents/', '**/.agents/', '.cursor/', '**/.cursor/', '.codex/', 'opencode.json', 'opencode.jsonc', '.opencode/', '.grok/', '.github/copilot-instructions.md', '.mcp.json']);
   });
 
   it('under mode "warn" an agent file and a dependency file warn as before; the stop floor still stops', () => {
