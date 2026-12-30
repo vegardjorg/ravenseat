@@ -333,7 +333,7 @@ const readerArgs = ({ model, schema }, tools) => [
 /**
  * One stream-json row: as the helper's, with `readOnly` on the session's first row (only `tools`, all or some of them, the
  * tool for the answer when there is a schema, and no MCP server), `calls` (the tools an assistant turn asks for, less that
- * one), `strange` (one of them is not in `tools`), `cut` (the answer hit its limit) and `answer` (the structured one, or null).
+ * one), `strange` (one of them is not in `tools`), `cut` (no whole answer: it hit its limit, or the client gave up on its form) and `answer` (the structured one, or null).
  */
 function readerEvent(raw, tools, schema) {
   if (raw.type === 'system' && raw.subtype === 'init') {
@@ -348,7 +348,7 @@ function readerEvent(raw, tools, schema) {
   const content = raw.type === 'assistant' && Array.isArray(raw.message?.content) ? raw.message.content : [];
   // A tool that runs at Anthropic (a web search) comes as a block of its own kind.
   const strange = calls.some((t) => !tools.includes(t)) || content.some((c) => !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(c?.type));
-  return { ...e, calls: calls.length, strange, cut: raw.stop_reason === 'max_tokens', ...(e.finished ? { answer: raw.structured_output ?? null } : {}) };
+  return { ...e, calls: calls.length, strange, cut: raw.stop_reason === 'max_tokens' || raw.subtype === 'error_max_structured_output_retries', ...(e.finished ? { answer: raw.structured_output ?? null } : {}) };
 }
 const reader = Object.freeze({
   proven: true,

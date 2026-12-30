@@ -608,7 +608,7 @@ describe('no issue goes away without a word', () => {
     ['the client has no quota', model([init(), said('', { subtype: 'error', is_error: true, result: "You've hit your limit" })], { code: 1 }), {}, null],
     ['the run fails', model([init()], { code: 1 }), {}, 'error'],
     ['the client is too old for a flag: it ends with no row', model([], { code: 1 }), {}, 'error'],
-    ['the client gives up on the form', model([init(), said('', { subtype: 'error_max_structured_output_retries', is_error: true })]), {}, 'error'],
+    ['the client gives up on the form', model([init(), said('', { subtype: 'error_max_structured_output_retries', is_error: true })], { code: 1 }), {}, 'answer'],
     ['it ends well and says nothing', model([init()]), {}, 'error'],
   ])('%s: it is not checked, with a reason, and is not tried again that day', async (_what, m, over, outcome) => {
     fetched([gh(1), gh(2)]);

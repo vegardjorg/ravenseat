@@ -464,8 +464,9 @@ async function readOnce({ reader, program, model, schema, prompt, cwd, env, tran
   }
   const cost = last?.cost ?? null;
   if (why) return { why, cost };
+  if (last?.cut) return { why: 'answer', cost }; // a text can cause it, so it does not count as a client that is down
   if (!last?.success || code !== 0) return { why: ['quota', 'not-signed-in'].includes(last?.failure) ? last.failure : 'error', cost };
-  const answer = last.cut ? null : readAnswer(last.answer);
+  const answer = readAnswer(last.answer);
   return answer ? { answer, cost } : { why: 'answer', cost };
 }
 
