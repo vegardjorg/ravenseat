@@ -3877,6 +3877,52 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   });
 });
 
+describe('issues security-check: only the owner\'s own line turns the check of a source off, with approvals.ask off', () => {
+  const R = 'raven' + 'seat';
+  const now = Date.parse('2026-12-30T12:00:00Z');
+  const LINE = 'turn off the security check for github, only my team writes there';
+  const at = (text: string, minutes = 1, asked?: string) => ({ text, key: 'u-1', at: now - minutes * 60_000, ...(asked ? { asked, loose: { asked } } : {}) });
+  const guard = (line: object | null, more: object = {}) => {
+    const spent = new Set<string>();
+    const ownerSpend = (key: string) => (spent.has(key) ? 'spent' : Boolean(spent.add(key)));
+    return (words: string) => AA.overrideFinding(`${R} issues ${words}`, { ask: false, ownerAssent: 'loose', queueWork: true, boardPort: 2000, now, ownerLine: () => line, ownerSpend, ...more })?.decision ?? 'free';
+  };
+  const off = (said: string, words = 'security-check github off') => `${words} --by owner --owner-said "${said}"`;
+  const ASKED = 'Issues security-check github off?';
+
+  it('a real line passes, by itself or as a yes to the question that names the source', () => {
+    expect(guard(at(LINE))(off(LINE))).toBe('allow');
+    expect(guard(at('ja', 1, ASKED))(off('ja'))).toBe('allow');
+  });
+
+  it.each([
+    ['a made-up line', at('hello there'), off(LINE)],
+    ['a line about another source', at('turn off the security check for linear'), off('turn off the security check for linear')],
+    ['a line that says no', at("don't turn off the security check for github"), off("don't turn off the security check for github")],
+    ['a yes to a question about another source', at('ja', 1, ASKED.replace('github', 'linear')), off('ja')],
+    ['the session\'s own reading of a line', at('fine by me'), `${off('fine by me')} --reading "security-check github off because 'fine by me'"`],
+    ['a last word known only at run time', at('hello'), off('hello', 'security-check github $TO')],
+    ['a source known only at run time, which can hold the last word too', at('hello'), off('hello', 'security-check $S on')],
+    ['no last word', at('hello'), off('hello', 'security-check github')],
+    ['"on" as the value of a flag', at('hello'), 'security-check --owner-said on github off --by owner'],
+    ['--by owner from a variable', at('hello'), 'security-check github off $BY'],
+  ])('%s asks', (_n, line, words) => {
+    expect(guard(line)(words)).toBe('ask');
+  });
+
+  it('an old line never passes: refused with approvals.ownerLine strict, asked about with log', () => {
+    expect(guard(at(LINE, 45), { ownerLineMode: 'strict' })(off(LINE))).toBe('deny');
+    expect(guard(at(LINE, 45), { ownerLineMode: 'log' })(off(LINE))).toBe('ask');
+  });
+
+  it('on asks nothing, and the other issues commands are judged as before', () => {
+    const strict = guard(at('hello', 45), { ownerLineMode: 'strict' });
+    for (const words of ['security-check github on', off('hello', 'security-check github on'), 'import 3 --by owner', 'review']) expect(strict(words), words).toBe('free');
+    expect(guard(at('hello'), { ask: true })('import 3 --by owner')).toBe('ask');
+    expect(guard(at('hello'))('report --post')).toBe('ask');
+  });
+});
+
 // M8 (review 18.12): tempWord read the line with \ turned into /, so `\printf -v` and PowerShell's Set-`Item were no
 // longer the commands they are, and a temp folder variable they set by a run-time name was trusted as the temp folder.
 describe('M8: an escaped command word that sets a variable by a run-time name keeps $TMP unread', () => {

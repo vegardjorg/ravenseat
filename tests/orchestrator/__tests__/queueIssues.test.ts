@@ -319,6 +319,10 @@ describe('ravenseat issues poll / review (issues.poll)', () => {
     const failed = p.rs(['issues', 'import', 'linear:ENG-2', '--as', 'task']);
     expect([failed.code, p.queue().tasks.length], failed.out).toEqual([1, 1]);
     expect(failed.out).toContain('No task is made from linear:ENG-2: its text could not be fetched from the source.');
+    linear([{ key: 'ENG-1', title: 'Export is empty' }, { key: 'ENG-2', title: 'Second' }]);
+    const none = p.rs(['issues', 'import', 'linear:ENG-2', '--as', 'task']);
+    expect([none.code, p.queue().tasks.length], none.out).toEqual([1, 1]);
+    expect(none.out).toContain('No task is made from linear:ENG-2: the source gave no text for it.');
     linear([{ key: 'ENG-1', title: 'Export is empty' }, { key: 'ENG-2', title: 'Second', text: 'The whole new text.' }]);
     expect(p.rs(['issues', 'import', 'linear:ENG-2', '--as', 'task']).code).toBe(0);
     expect(p.queue().tasks[1]).toMatchObject({ id: 'LINEAR-ENG-2', status: 'proposed', mission: expect.stringContaining('The whole new text.') });
@@ -525,6 +529,7 @@ describe('a source the user trusts (issues security-check)', () => {
     expect(denied.out).toContain('Nothing changed. With their line:');
     expect(p.rs(['issues', 'security-check', 'github', 'off', '--by', 'owner']).code).toBe(1);
     expect(p.rs(['issues', 'security-check', 'linear', 'off', '--by', 'owner', '--owner-said', 'I trust it']).code).toBe(2);
+    expect(p.rs(['issues', 'security-check', 'github', 'off', '--by', 'owner', '--again', '--owner-said', 'I trust it']).code).toBe(2);
     expect(trusted(p)).toBeUndefined();
 
     const off = p.rs(['issues', 'security-check', 'github', 'off', '--by', 'owner', '--owner-said', 'I trust everyone in the repo']);

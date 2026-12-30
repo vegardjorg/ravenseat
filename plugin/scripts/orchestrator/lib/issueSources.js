@@ -72,7 +72,7 @@ function isDue(store, source, nowMs) {
 /**
  * What a plugin's script printed, as { list, given } or { failed, detail }. An answer with items and not one usable is a
  * failure, so nonsense never closes what is stored. given: how many it had, also those left out. text goes to the caller
- * only: the store never keeps it. cut: the text was longer.
+ * only: the store never keeps it. cut: the text was longer. noText: it had none, not even an empty one.
  */
 function readAnswer(stdout, mask = String) {
   const no = (detail) => ({ failed: 'answer', detail });
@@ -88,8 +88,9 @@ function readAnswer(stdout, mask = String) {
   const list = new Map();
   for (const x of a.issues.slice(0, ANSWER_ITEMS_MAX)) {
     if (!isObject(x) || typeof x.key !== 'string' || !ST.KEY.test(x.key) || typeof x.title !== 'string') continue;
-    const text = str(x.text) ?? '';
-    list.set(x.key, { key: x.key, title: str(x.title), url: str(x.url), author: str(x.author), createdAt: x.createdAt, updatedAt: x.updatedAt, text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { cut: true } : {}) });
+    const given = str(x.text);
+    const text = given ?? '';
+    list.set(x.key, { key: x.key, title: str(x.title), url: str(x.url), author: str(x.author), createdAt: x.createdAt, updatedAt: x.updatedAt, text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { cut: true } : {}), ...(given === null ? { noText: true } : {}) });
   }
   if (a.issues.length && !list.size) return no('no item has both a key and a title');
   return { list: [...list.values()], given: a.issues.length };

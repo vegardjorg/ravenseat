@@ -352,6 +352,19 @@ function otherCommands(text, call) {
 const allowFlags = (call) =>
   [...new Set(splitSaid((call?.args ?? []).map(String)).args.map((x) => String(x).toLowerCase().split('=')[0]).filter((x) => x.startsWith('--allow-')))];
 
+/** Words that make a line about a security check something else than a plain yes to turning it off. */
+const CHECK_HOLDS = ['on', 'not', 'don', 'dont', 'never', 'no', 'keep', 'unless', 'ikke', 'aldri', 'nei'];
+
+/**
+ * Does the line turn off the security check of the source in this `issues` call? It names the source and the check, says "off" and
+ * has none of CHECK_HOLDS, so a line about another source passes nothing. The caller then asks, which costs one short yes.
+ */
+function namesCheckOff(text, c, tokens, question) {
+  if (!c.ids.includes('security-check') || CHECK_HOLDS.some((w) => tokens.has(w)) || (!question && hasQuestionMark(String(text ?? '')))) return false;
+  const check = tokens.has('security-check') || /\bsecurity check\b/i.test(text);
+  return check && ['off', ...c.words, ...c.ids.filter((id) => id !== 'security-check')].every((w) => tokens.has(w));
+}
+
 /**
  * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
@@ -367,6 +380,7 @@ function lineNamesCall(text, call, { question = false } = {}) {
   const verbs = lineVerbs(text, call, c, tokens);
   if (verbs.length && !verbs.includes(c.name)) return false;
   if (fileIds) return fileIds.every((id) => namesId(tokens, id));
+  if (c.name === 'issues') return namesCheckOff(text, c, tokens, question);
   if (c.ids.length) {
     if (!c.ids.every((id) => namesId(tokens, id))) return false;
     // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command

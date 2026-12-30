@@ -265,10 +265,11 @@ const notMade = (id, why) => ({ id, why, choose: false, line: `No task is made f
 
 /**
  * The whole text of an issue from a trusted source, for its task: { direct } (githubIssues.js directText), or { held } when it
- * was not fetched or the secret scan hits. got: what the source gave now, or null. Never a task with only the title.
+ * was not fetched, the source gave none, or the secret scan hits. got: what the source gave now, or null. Never a task with only the title.
  */
 function readDirectly(id, got) {
   if (typeof got?.text !== 'string') return { held: notMade(id, 'its text could not be fetched from the source') };
+  if (got.noText) return { held: notMade(id, 'the source gave no text for it') };
   const direct = GI().directText(got.text, { cut: got.cut === true });
   return direct.rules ? { held: notMade(id, `its text has a secret-looking value (${direct.rules.join(', ')}); take it out at the source first`) } : { direct };
 }
@@ -804,7 +805,8 @@ function cmdEvery() {
  */
 async function cmdSecurityCheck() {
   const [source, to] = [a[2], a[3]];
-  if (!source || !['on', 'off'].includes(to)) die(usage(), 2);
+  // No other word: the guard counts a call with one more word as a new call, so the same line would pass it again.
+  if (!source || !['on', 'off'].includes(to) || !['', '--by owner'].includes(a.slice(4).join(' '))) die(usage(), 2);
   const before = ST().trustedSources(CONFIG);
   const known = sourcesOn(ST().emptyStore()).map((x) => x.id);
   if (!before.includes(source) && !known.includes(source)) die(`ISSUES: ${source} is not an issue source that is on (on now: ${known.join(', ') || 'none'}). Nothing changed.`, 2);
