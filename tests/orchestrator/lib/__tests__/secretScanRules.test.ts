@@ -33,6 +33,7 @@ function cpuMs(fn: () => void): number {
 const AWS = ['AK', 'IA', 'QX7TFAKE', 'KEY4PUSH'].join('');
 const GH = ['gh', 'p_', 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8'].join('');
 const STRIPE = ['sk', '_live_', '4eC39HqLyjWDarjtT1zdp7dc'].join('');
+const XAI = ['xa', 'i-', 'a1B2c3D4e5F6g7H8i9J0'.repeat(4)].join('');
 const PEM = ['-----BEGIN ', 'RSA PRIVATE KEY-----'].join('');
 const GENERIC_VALUE = 'q8Zr2Lm9Xw4Tb7Kd1Vn6';
 const JWT = ['ey', 'JhbGciOiJIUzI1NiJ9', '.', 'ey', 'Jyb2xlIjoic2VydmljZV9yb2xlIn0', '.', 'Q2hhbmdlTWVOb3RBUmVhbFNpZw'].join('');
@@ -71,6 +72,8 @@ describe('scanLines', () => {
     expect(at(`const k = "${AWS}";`)).toEqual([{ file: 'src/config.ts', line: 7, rule: 'aws-access-key' }]);
     expect(at(`token: ${GH}`)[0].rule).toBe('github-token');
     expect(at(`STRIPE=${STRIPE}`)[0].rule).toBe('stripe-live-key');
+    expect(at(`run failed: ${XAI} was refused`)[0].rule).toBe('xai-key');
+    expect(at('the xai-security team and @xai-official/grok')).toEqual([]);
     expect(at(PEM, 'deploy/key.txt')[0].rule).toBe('private-key');
   });
   it('the generic rule: a long mixed value hits, references and placeholders do not', () => {
