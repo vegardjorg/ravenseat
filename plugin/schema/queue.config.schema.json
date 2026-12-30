@@ -512,6 +512,20 @@
         "hostSetup": {
           "description": "Retired: ignored, now always on (ravenseat setup --client antigravity --apply needs no setting). ravenseat settings prune removes it.",
           "deprecationMessage": "Retired: ignored, now always on (ravenseat setup --client antigravity --apply needs no setting). ravenseat settings prune removes it."
+        },
+        "opencode": {
+          "type": "object",
+          "properties": {
+            "autoLaunch": {
+              "description": "Launch OpenCode tasks in the background. Off (default): a task that names OpenCode waits for a hand run (ravenseat pick). One that names no client still starts with OpenCode when the Routing tab says so; ravenseat route build standard (and investigate) takes that back. On: fill starts a ready OpenCode task of any class itself, with full access to your machine; clients.opencode.launch or tracks.launch is used instead when set. Not yet tried with a real OpenCode.",
+              "default": false,
+              "type": "boolean"
+            },
+            "launch": {
+              "description": "OpenCode task launcher command. Optional argv list (string[], no shell string) for OpenCode tasks only, used instead of tracks.launch when clients.opencode.autoLaunch is on. Empty/null = tracks.launch.",
+              "default": null
+            }
+          }
         }
       }
     },
@@ -2378,6 +2392,9 @@
         "GEMINI.md",
         ".gemini/",
         "**/.gemini/",
+        "opencode.json",
+        "opencode.jsonc",
+        ".opencode/",
         ".github/copilot-instructions.md",
         ".npmrc",
         ".yarnrc",

@@ -403,7 +403,7 @@ const helper = Object.freeze({
   fullAccess: true, // the start line of reviewerStart.js then says "told to change nothing", not "read only"
   note: 'You run as a command, with full access, and you only read: change no file, commit nothing and start no agent. Use your shell to search and to ask git. Your last message is your whole answer.',
   /** The role's text, found as for Codex: the project's own file first. Its model and effort are Claude Code's, so they are not used. */
-  settings: (x) => ({ ...require('../codex/index.js').helper.settings(x), model: cliModel(x.model), effort: null }),
+  settings: (x) => ({ agent: x.role, model: cliModel(x.model), effort: null, instructions: require('../shared.js').roleText(x.role, x).text }),
   /** @param {object} p the run file (lib/reviewerStart.js) @returns {{ args: string[], input: string }} */
   command(p) {
     const lead = `Your role is ${p.role}. In this run you only read: change no file, commit nothing and start no agent.`;

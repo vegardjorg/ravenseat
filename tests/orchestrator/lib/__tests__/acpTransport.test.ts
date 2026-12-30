@@ -187,6 +187,14 @@ describe('model and effort', () => {
       expect(last(r)).toMatchObject(want);
     });
 
+    it('many changes of the effort do not hide a later one of the model: the latest of each kind is always kept', async () => {
+      const flips = Array.from({ length: 14 }, (_, i) => now(model('a/big'), effort(i % 2 ? 'high' : 'low')));
+      const { changed } = last(await run({ config: CONFIG, turn: [...flips, now(model('a/small'), effort('high')), say('a')] }, { model: 'a/big', effort: 'high' }));
+      expect(changed.filter((c: any) => c.what === 'model')).toEqual([{ what: 'model', from: 'a/big', to: 'a/small' }]);
+      expect(changed.filter((c: any) => c.what === 'effort').at(-1)).toEqual({ what: 'effort', from: 'low', to: 'high' });
+      expect(changed.length).toBeLessThanOrEqual(10);
+    });
+
     it('an update that changes neither, and one of a sub-agent, is no change', async () => {
       const r = await run({ config: CONFIG, turn: [now(model('a/small'), effort('low'), select('mode', 'mode', 'plan', [])), { ...now(model('a/big')), session: 'other' }, say('a')] });
       expect(last(r)).toBeUndefined();
@@ -224,6 +232,8 @@ describe('what the agent asks for', () => {
     ['read-only', 'an edit with no way to refuse once', [ask({ toolCallId: 't1', kind: 'edit' }, OPTIONS.slice(0, 2))], 'cancelled'],
     ['read-only', 'a diff with no kind', [ask({ toolCallId: 't1', content: [null, { type: 'content' }, DIFF] })], 'o-reject_once'],
     ['read-only', 'a diff called a command', [ask({ toolCallId: 't1', kind: 'execute', content: [DIFF] })], 'o-reject_once'],
+    ['read-only', 'a diff shown only in the earlier call', [{ update: { ...tool('t1').update, content: [DIFF] } }, ask({ toolCallId: 't1' })], 'o-reject_once'],
+    ['read-only', 'a diff shown only in an update of a call named a command', [tool('t1', 'execute'), { update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', content: [null, DIFF] } }, ask({ toolCallId: 't1', kind: 'execute' })], 'o-reject_once'],
     ['read-only', 'an unknown kind without a diff', [ask({ toolCallId: 't1', kind: 'other', content: [{ type: 'content' }] })], 'o-allow_once'],
     ['full', 'a diff', [ask({ toolCallId: 't1', content: [DIFF] })], 'o-allow_once'],
     ['read-only', 'a command, such as git diff', [ask({ toolCallId: 't1', kind: 'execute' })], 'o-allow_once'],

@@ -2281,7 +2281,7 @@ describe('The other coding clients', () => {
   const config = KK.merge(KK.STANDARD, { mode: 'full' });
   const rowsFor = (tasks: object[], states: Record<string, object> | null, over: object = {}) =>
     CP.clientRows({ tasks, config, projectRoot: home, cli: 'ravenseat', configFile: 'C:\\p\\queue.config.json', states, env: {}, home }).map((r: any) => ({ ...r, ...(typeof over === 'function' ? over(r) : over) }));
-  const states = (codex: string, antigravity: string) => ({ codex: { state: codex, dir: 'C:\\bin' }, antigravity: { state: antigravity, dir: 'C:\\bin' } });
+  const states = (codex: string, antigravity: string) => ({ codex: { state: codex, dir: 'C:\\bin' }, antigravity: { state: antigravity, dir: 'C:\\bin' }, opencode: { state: 'missing', dir: null } });
 
   const flush = async () => {
     for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));

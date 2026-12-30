@@ -18,10 +18,13 @@
  *   signIn           command: signs it in. args: its own command that says if it is signed in. keys: the variables that sign it
  *                    in without. exit: exit code 1 is its no, whatever it prints, and a variable alone does not sign it in.
  *                    timeout: ms, when it needs longer than others
+ *   signInWith       in place of signIn, for a client with no command that says if it is signed in: the command that signs it in
+ *   install          the command that installs it, for one that needs no setup by Ravenseat
  *   models           () => the model names it is known to take; left out: any name can be typed
  *   settingsPaths    the files and folders it reads settings and rules from, as entries of protectedPaths (a name, "folder/" or
  *                    "**" + "/folder/"; no other glob). onFloor: they are protected whatever a project's list says. Claude Code's
  *                    own, and .agents/, which several tools share, are named by the lists themselves (lib/mergeGuard.js)
+ *   noReview         it has no run for the external review yet, so it is neither offered nor picked there
  *   reviewOrder      its place when Ravenseat picks who reads the external review; left out: after those that have one
  *   reviewWhere      where the code goes in such a review, for the board; reviewAccess: what the run can reach, for the terminal
  *   reviewerNote     what one of its reviewers can read, in plain words; left out: the adapter's reviewNote is shown
@@ -63,6 +66,16 @@ const CLIENTS = Object.freeze({
     reviewOrder: 2,
     reviewWhere: 'The code is sent to Google. It runs with full access to this machine, .env files and privatePaths too, and is told to change nothing.',
     reviewAccess: 'runs with full access and is told to change nothing',
+  },
+  opencode: {
+    name: 'OpenCode',
+    company: 'the provider of the model you choose',
+    program: { bin: 'opencode', folder: ['APPDATA', 'npm'] },
+    install: 'npm install -g @opencode/cli',
+    signInWith: 'opencode auth login',
+    settingsPaths: ['opencode.json', 'opencode.jsonc', '.opencode/'],
+    noReview: true,
+    reviewerNote: 'When OpenCode reviews, it is told to change nothing, but nothing stops it. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to the provider of the model you choose.',
   },
 });
 

@@ -130,7 +130,8 @@ function doctorRow(client, o = {}) {
     const fix = `only needed to type ${p.bin} in a terminal: restart the program you run the queue from, and its terminal`;
     return row('INFO', `${p.bin} (client ${client}): installed, and Ravenseat starts it from ${p.dir}, which is not on this PATH`, p.where === 'saved' ? fix : `${fix}; if it is still not found, put that folder on your PATH`);
   }
-  return row('INFO', `${p.bin} (client ${client}) is not found on PATH, and tasks name that client`, `install ${client}, or give the tasks another client`);
+  const install = CLIENTS[client].install ? `install it with ${CLIENTS[client].install}` : `install ${client}`;
+  return row('INFO', `${p.bin} (client ${client}) is not found on PATH, and tasks name that client`, `${install}, or give the tasks another client`);
 }
 
 /** How many unfinished tasks are the client's: they name it, or name none while it is the host. */
@@ -165,10 +166,12 @@ async function signInRows(tasks, config, {
   const needed = (id) => id === host || openTasks(id, tasks) > 0;
   const used = new Set([...clientsInUse(tasks, config), ...routedClients(tasks, config)]);
   const rowOf = async (id) => {
-    const { command } = CLIENTS[id].signIn;
+    const command = CLIENTS[id].signIn?.command ?? CLIENTS[id].signInWith;
     const name = CLIENTS[id].fullName ?? CLIENTS[id].name;
     const row = (status, message, fix = null) => ({ status, name: 'sign-in', message, fix });
     const unsure = (why) => row('INFO', `cannot tell if ${name} is signed in: ${why}`);
+    const ifItStops = `if its work stops at once, run this in your own terminal: ${command}`;
+    if (!CLIENTS[id].signIn) return { ...unsure('it has no command that says so, and Ravenseat reads no sign-in file'), fix: `${ifItStops}. With a key in a variable instead, name that variable in tracks.launchEnvPass` };
     let answer = null;
     try {
       const { program, script } = clients.clientFor(id).helper;
@@ -180,9 +183,9 @@ async function signInRows(tasks, config, {
     }
     if (answer === true) return row('OK', `${name} is signed in`);
     if (answer === false) return row(needed(id) ? 'WARN' : 'INFO', `${name} is not signed in, so work it is given stops at once`, `run this in your own terminal: ${command}`);
-    return { ...unsure('it gave no clear answer in time, or a key in a variable is set'), fix: `if its work stops at once, run this in your own terminal: ${command}` };
+    return { ...unsure('it gave no clear answer in time, or a key in a variable is set'), fix: ifItStops };
   };
-  return Promise.all(Object.keys(CLIENTS).filter((id) => CLIENTS[id].signIn && (needed(id) || used.has(id))).map(rowOf));
+  return Promise.all(Object.keys(CLIENTS).filter((id) => (CLIENTS[id].signIn || CLIENTS[id].signInWith) && (needed(id) || used.has(id))).map(rowOf));
 }
 
 /**
@@ -240,7 +243,7 @@ function factsOf(adapter) {
     limits: [
       readOnly ? 'Read-only tasks only: it hands in a report and changes no files.' : null,
       adapter.capabilities?.resume ? null : 'No fix rounds: a follow-up is a new run.',
-      adapter.capabilities?.usage ? null : 'No cost figures: its token use is not measured.',
+      adapter.capabilities?.usage ? null : adapter.costNote ?? 'No cost figures: its token use is not measured.',
     ].filter(Boolean),
   };
 }
@@ -343,7 +346,8 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
       // Asked as if the switch were on, with the class a read-only client takes: what is left is the launcher.
       launchBlock: require('./clientLaunch.js').launchable({ client: id, class: 'U' }, on).why,
       configFile,
-      commands: { dry: setup, apply: `${setup} --apply`, undo: `${setup} --undo <id> --apply` },
+      // One that cannot lead the queue has nothing to set up: it is installed and signed in to, and that is all.
+      ...(p.install ? { commands: null, install: p.install, signInWith: p.signInWith } : { commands: { dry: setup, apply: `${setup} --apply`, undo: `${setup} --undo <id> --apply` } }),
     };
   });
 }

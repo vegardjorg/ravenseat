@@ -60,7 +60,7 @@ const AV = () => require('./advVerify.js');
 const FAMILY = require('./store/families.js').family('adv-review');
 
 /** The agents that can be chosen, and the reviewer a Claude Code session starts. */
-const AGENTS = Object.freeze(Object.keys(CLIENTS));
+const AGENTS = Object.freeze(Object.keys(CLIENTS).filter((id) => !CLIENTS[id].noReview));
 const REVIEWER = 'reviewer-challenger';
 const MAX_AGENTS = 2;
 /** The starts besides the count of commits (adversarialReview.starts), and how each names what it reviews. */
@@ -169,6 +169,7 @@ const who = (name, model) => (model ? `${name}:${model}` : name);
  * background run) always; else its adapter must have a review run of its own, and is asked if it is ready.
  */
 function agentCheck(name, CL) {
+  if (CLIENTS[name].noReview) return { ok: false, reason: `${name} has no review run yet` };
   if (CL.runsAsAgent(name)) return { ok: true, reason: null, session: true };
   const adapter = CL.clientFor(name);
   if (!adapter.reviewReady) return { ok: false, reason: `${name} reviews only in a queue it leads, and ${CL.currentHost()} leads this one` };
@@ -179,7 +180,7 @@ function agentCheck(name, CL) {
 /** The chosen agents: { agents, session (those of them this session starts), refused: [{ name, reason }] } or { error }. */
 function chooseAgents(names, clients = clientsOf()) {
   const list = [...new Set(listOf(names))];
-  const unknown = list.filter((n) => !AGENTS.includes(n));
+  const unknown = list.filter((n) => !Object.hasOwn(CLIENTS, n)); // one with no review run is known, and refused below with that reason
   if (unknown.length) return { error: `unknown review agent ${unknown.join(', ')}; choose from ${AGENTS.join(', ')}` };
   if (!list.length || list.length > MAX_AGENTS) return { error: `choose one or two review agents: ${AGENTS.join(', ')}` };
   const checked = list.map((name) => ({ name, ...agentCheck(name, clients) }));
@@ -198,7 +199,7 @@ const PREFER = Object.freeze([...AGENTS].sort((a, b) => orderOf(a) - orderOf(b))
 /** What `xreview now` says before one is named: which company each client that runs as a command sends the code to, and what it can reach. */
 const goesWhere = () =>
   Object.entries(CLIENTS)
-    .filter(([, c]) => c.program)
+    .filter(([, c]) => c.program && !c.noReview)
     .map(([id, c], i) => `${id} sends ${i ? 'it' : 'the code'} to ${c.company}${c.reviewAccess ? `, and ${c.reviewAccess}` : ''}`)
     .join('; ');
 const company = (name) => require('./routeTable.js').companyOf(name);

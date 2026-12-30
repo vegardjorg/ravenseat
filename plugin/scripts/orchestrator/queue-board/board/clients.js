@@ -1,5 +1,5 @@
 // =============================================================
-// clients.js: the other coding clients (Codex, Antigravity) on the board (CLIENTS-UI-1): the section Other clients in
+// clients.js: the other coding clients (Codex, Antigravity, OpenCode) on the board (CLIENTS-UI-1): the section Other clients in
 // Settings, one block per client, and the client choice in Add task (addtask.js) and in the Edit form (edit.js).
 //
 // Everything said about a client comes from the server (lib/clientPresence.js clientRows, which asks the client's own
@@ -73,7 +73,7 @@ function clientBlock(r, d) {
 /** The part of a block that ?part=clients fills in: text only, with no control (clientsLanded replaces it). */
 function clientFacts(r, clients) {
   const state = clientState(r, clients);
-  const hooks = r.hooks === true ? 'set up' : r.hooks === false ? 'not set up' : 'could not be read';
+  const hooks = !r.commands ? 'none for this client' : r.hooks === true ? 'set up' : r.hooks === false ? 'not set up' : 'could not be read';
   return el(
     'div',
     { 'data-client-facts': r.id },
@@ -90,7 +90,7 @@ function clientFacts(r, clients) {
     r.facts.status ? el('p', { class: 'setting-meta', 'data-client-status': r.id }, el('strong', { text: r.facts.status })) : null,
     el('ul', { class: 'setting-explanation' }, r.facts.limits.map((x) => el('li', { text: x }))),
     el('p', { class: 'setting-meta', text: `Ravenseat hooks: ${hooks} · Used by ${r.openTasks} open ${r.openTasks === 1 ? 'task' : 'tasks'}` }),
-    el('p', { class: 'setting-meta', text: `Work for ${r.name} is sent to its provider, ${r.provider}.` }),
+    el('p', { class: 'setting-meta', text: `Work for ${r.name} is sent to ${r.commands ? 'its provider, ' : ''}${r.provider}.` }),
   );
 }
 
@@ -131,8 +131,17 @@ function clientLauncher(r, d) {
   );
 }
 
-/** Three steps with commands to copy. */
+/** The steps with commands to copy: the setup, or, for a client with nothing to set up, how it is installed and signed in to. */
 function clientSteps(r) {
+  if (!r.commands)
+    return el(
+      'ol',
+      { class: 'setting-explanation' },
+      // No cliChip: its label sends the command to Claude Code, and these two are for a terminal.
+      el('li', null, 'Install it, in your own terminal: ', el('code', { text: r.install })),
+      el('li', null, 'Sign in, in your own terminal: ', el('code', { text: r.signInWith })),
+      el('li', { text: 'Or name the variable with your provider\'s key in the setting tracks.launchEnvPass. Ravenseat cannot tell if it is signed in, and reads no sign-in file.' }),
+    );
   return el(
     'ol',
     { class: 'setting-explanation' },

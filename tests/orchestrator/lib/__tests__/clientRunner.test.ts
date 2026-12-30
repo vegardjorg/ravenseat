@@ -352,6 +352,12 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
       expect(line).not.toMatch(/T9|ghp_/);
     });
 
+    it('the agent goes over to a model with no choice of effort: the effort it had is not recorded as the one in use', async () => {
+      const both = [...config, { id: 'effort', type: 'select', category: 'thought_level', currentValue: 'high', options: [{ value: 'high' }] }];
+      const { record } = await acp({ config: both, turn: [{ update: { sessionUpdate: 'config_option_update', configOptions: [{ ...config[0], currentValue: 'a/big' }] } }, say(RESULT)] }, { model: 'a/small', effort: 'high' });
+      expect(record).toMatchObject({ outcome: 'done', model: 'a/big', effort: null });
+    });
+
     it('an agent that dies in the middle has crashed, also with a report in its text', async () => {
       const { record } = await acp({ turn: [say(RESULT), { die: 3 }] });
       expect(record).toMatchObject({ done: false, outcome: 'crashed', exit_code: 3 });

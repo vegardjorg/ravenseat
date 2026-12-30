@@ -4,7 +4,8 @@ ravenseat route: who does what
   ravenseat route <kind> standard            take the choice away: the client that runs the queue does it again
   ravenseat route reset                      set every row back
 Kinds: build, investigate, spare, review, security, plan, adversarial, findings (always the client that runs the queue).
-Clients: claude, codex, antigravity; `claude,codex` for adversarial. One that is not installed or signed in is refused.
+Clients: claude, codex, antigravity, opencode (not for adversarial); `claude,codex` for adversarial. OpenCode takes a
+model as provider/model. One that is not installed or signed in is refused.
 Build and investigate: the client that starts tasks naming none, by itself and with full access to your machine.
 Spare: takes those tasks, in the same way, when the client that would has used 90 % of its quota. None until you name one.
 A client on the task itself comes first. With a client chosen, `standard` takes only that away and keeps the models.
