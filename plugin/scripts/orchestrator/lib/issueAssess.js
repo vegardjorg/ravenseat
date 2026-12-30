@@ -262,7 +262,7 @@ function packagesIn(tree) {
 
 const PACKAGE = String.raw`@?[a-z0-9][\w.-]*(?:\/[\w.-]+)*(?:@[\w.^~-]+)?`;
 const ONE_PACKAGE = new RegExp(`^${PACKAGE}\\.?$`, 'i');
-const THING ='(?:package|library|dependency|crate|gem)';
+const THING = '(?:package|library|dependency|crate|gem)';
 /** Words that stand beside "package" or after "install" and name none. */
 const NOT_A_NAME = new Set('a an the this that these those which each every any all some same new own other another one no its our your their and or then to in on for with of from by as at is are be so if it before after again first once only npm node js pip external internal third-party standard shared core small large missing extra outdated current latest existing'.split(' '));
 
