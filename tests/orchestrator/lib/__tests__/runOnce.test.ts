@@ -261,6 +261,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
   it('red first: every review task that is no merge candidate has a reason, also a partial, a blocked and an asked one', async () => {
     const { taskHolds, mergeEach } = await load();
     const queue = {
+      question: { 'Q-DONE': { text: 'Ship it?' } },
       resolved: ['Q-DONE'],
       tasks: [
         { id: 'OK', status: 'review', waiting_on: ['Q-DONE'], merge_waiting_on: ['Q-DONE'], blocks: [{ code: 'gate-red', from: 'x', to: 'y' }] },
@@ -502,17 +503,27 @@ describe('run --once --auto-merge --dry-run through the CLI (AM-1b)', { concurre
       // Held twice, and started by a launcher: still one line.
       review('BOTH-K', { hold: { reason: 'the owner looks first', from: at }, attempts: [{ id: 'a1', launched: { mode: 'local' } }] }),
       review('PARTIAL-K', { delivered_partial: true }),
+      // HOLD-ANSWER-1: the owner answered "Change it" and "Merge it".
+      review('CHANGE-K', { merge_waiting_on: ['Q-CHANGE'], attempts: [{ id: 'a1', delivered_sha: 'a'.repeat(40) }] }),
+      review('YES-K', { merge_waiting_on: ['Q-YES'] }),
     ];
-    const extra = { merge_hold: { tasks: { 'BOTH-K': { since: at, reason: 'asked in chat' } } } };
+    const card = { type: 'question', text: 'Merge it?', choices: ['Merge it', 'Change it'] };
+    const extra = {
+      merge_hold: { tasks: { 'BOTH-K': { since: at, reason: 'asked in chat' } } },
+      question: { 'Q-CHANGE': card, 'Q-YES': card },
+      resolved: ['Q-CHANGE', 'Q-YES'],
+      resolutions: { 'Q-CHANGE': { time: at, answer: 'Change it', by: 'owner', tips: { 'CHANGE-K': 'a'.repeat(40) } }, 'Q-YES': { time: at, answer: 'Merge it', by: 'owner' } },
+    };
     const r = await tick({}, { more, extra });
     const summary = JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1));
-    expect(summary.merged).toEqual([{ id: 'FREE-K', dryRun: true }]);
+    expect(summary.merged).toEqual([{ id: 'FREE-K', dryRun: true }, { id: 'YES-K', dryRun: true }]);
     expect(summary.held).toEqual([
       expect.stringMatching(/^HELD HOLD-K: held by the owner .*the owner looks first/),
       expect.stringMatching(/^HELD AUTO-K: held in review by auto-unblock .*waits: gate-red/),
       expect.stringMatching(/^HELD PARK-K: held in review by owner .*low value; skipped by auto-merge until .* continue PARK-K$/),
       expect.stringMatching(/^HELD BOTH-K: held by the owner /),
       expect.stringMatching(/^HELD PARTIAL-K: delivered PARTIAL; /),
+      expect.stringMatching(/^HELD CHANGE-K: .*"Change it".*fix round/),
       expect.stringMatching(/^HELD LAUNCHED-K: a launcher started it/),
     ]);
   });

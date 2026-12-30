@@ -21,6 +21,7 @@ const MH = require('../../../../plugin/scripts/orchestrator/lib/mergeHooks.js');
 const PB = require('../../../../plugin/scripts/orchestrator/lib/pushBatch.js');
 const SUP = require('../../../../plugin/scripts/orchestrator/lib/supervisor.js');
 const D = require('../../../../plugin/scripts/orchestrator/lib/doneCheck.js');
+const RH = require('../../../../plugin/scripts/orchestrator/lib/logic/reviewHold.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
@@ -39,10 +40,121 @@ afterAll(() => {
 describe('merge_waiting_on pure rules (SEAM-2)', () => {
   it('holds on merge_waiting_on only (owner decision 08.12: plain waiting_on keeps its start-only meaning)', () => {
     const task = { id: 'T1', waiting_on: ['Q1', 'Q2'], merge_waiting_on: ['Q2', 'Q3'] };
-    expect(C.mergeWaitingOn(task, [])).toEqual(['Q2', 'Q3']);
-    expect(C.mergeWaitingOn(task, ['Q2'])).toEqual(['Q3']);
-    expect(C.mergeWaitingOn(task, new Set(['Q1', 'Q2', 'Q3']))).toEqual([]);
-    expect(C.mergeWaitingOn({ id: 'T2' }, [])).toEqual([]);
+    const question = { Q2: { text: 'Ship it?' }, Q3: { text: 'Which week?' } };
+    expect(C.mergeWaitingOn(task, { question, resolved: [] })).toEqual(['Q2', 'Q3']);
+    expect(C.mergeWaitingOn(task, { question, resolved: ['Q2'] })).toEqual(['Q3']);
+    expect(C.mergeWaitingOn(task, { question, resolved: ['Q1', 'Q2', 'Q3'] })).toEqual([]);
+    expect(C.mergeWaitingOn({ id: 'T2' }, {})).toEqual([]);
+  });
+
+  describe('the answer decides (HOLD-ANSWER-1)', () => {
+    const T1 = 'a'.repeat(40);
+    const T2 = 'b'.repeat(40);
+    const CARD = ['Merge it', 'Change it'];
+    type Row = { answer: string | null; time?: string; tips?: Record<string, string> };
+    type Queue = { tasks: Record<string, unknown>[]; question: Record<string, object>; resolved: string[]; resolutions: Record<string, Row> };
+    /** A task in review at T1 whose merge waits on Q, not answered. */
+    const waiting = (choices: string[] | null = CARD): Queue => ({
+      tasks: [{ id: 'T', status: 'review', class: 'K', branch: 'queue/T', merge_waiting_on: ['Q'], attempts: [{ id: 'a1', state: 'ended', started: '2026-12-29T08:00:00.000Z', delivered_sha: T1 }] }],
+      question: { Q: { type: 'question', text: 'Merge T?', ...(choices ? { choices } : {}) } },
+      resolved: [],
+      resolutions: {},
+    });
+    /** Answered at 10:00 through the real resolve. */
+    const answered = (how: object, choices?: string[] | null) => {
+      const q = waiting(choices);
+      expect(Q.resolve(q, ['Q'], { ...how, by: 'owner', now: '2026-12-29T10:00:00.000Z' }).error).toEqual([]);
+      return q;
+    };
+    /** The same task after a round that began at `time` and delivered `sha`. */
+    const round = (q: Queue, sha: string, time = '2026-12-29T11:00:00.000Z') => {
+      Object.assign(q.tasks[0], { resumed: [{ round: 2, reason: 'fix', time }], attempts: [{ id: 'a1', state: 'ended', started: '2026-12-29T08:00:00.000Z', delivered_sha: sha }] });
+      return q;
+    };
+    const merges = (q: Queue) => SUP.findReadyToMerge(q).length === 1;
+
+    it('red first: "Change it" holds the tip that was answered; "Merge it" lets it through', () => {
+      expect(merges(answered({ choice: '2' }))).toBe(false);
+      expect(merges(answered({ choice: '2', answer: 'a blue button (not green)' }))).toBe(false);
+      expect(merges(answered({ choice: '1' }))).toBe(true);
+      expect(merges(answered({ choice: '1', answer: 'thanks' }))).toBe(true);
+      // The owner's words typed as the answer instead of picked.
+      expect(merges(answered({ answer: 'change it, the button is wrong' }))).toBe(false);
+      expect(merges(answered({ answer: '2' }))).toBe(false);
+    });
+
+    it('an answer without such choices merges as today: free text, and a question that offers neither', () => {
+      expect(merges(answered({ answer: 'fine by me' }))).toBe(true);
+      expect(merges(answered({ choice: '2' }, ['Approve', 'Hold']))).toBe(true);
+      expect(merges(answered({ answer: 'yes' }, null))).toBe(true);
+    });
+
+    it('a new tip from a round after the answer ends the hold; the same tip, or a tip with no such round, does not', () => {
+      expect(merges(round(answered({ choice: '2' }), T2))).toBe(true);
+      expect(merges(round(answered({ choice: '2' }), T1))).toBe(false);
+      expect(merges(round(answered({ choice: '2' }), T2, '2026-12-29T09:00:00.000Z'))).toBe(false);
+      // A new agent's round has its own attempt, and holds until that one has delivered.
+      const q = answered({ choice: '2' });
+      const first = q.tasks[0].attempts as object[];
+      q.tasks[0].attempts = [...first, { id: 'a2', state: 'running', started: '2026-12-29T11:00:00.000Z' }];
+      expect(merges(q)).toBe(false);
+      q.tasks[0].attempts = [...first, { id: 'a2', state: 'ended', started: '2026-12-29T11:00:00.000Z', delivered_sha: T2 }];
+      expect(merges(q)).toBe(true);
+      // The branch is back on the answered commit after all.
+      expect(C.mergeWaitingOn(q.tasks[0], q, { tip: T1 })).toEqual(['Q']);
+    });
+
+    it('a refusal beside a merge choice holds until the owner says merge, also on a new tip', () => {
+      const q = round(answered({ choice: '2' }, ['Merge it', 'Do not merge']), T2);
+      expect(merges(q)).toBe(false);
+      Q.resolve(q, ['Q'], { choice: '1', by: 'owner', now: '2026-12-29T12:00:00.000Z' });
+      expect(merges(q)).toBe(true);
+    });
+
+    it('fails closed: an answer, a question or a tip that cannot be read holds the task', () => {
+      const broken = (change: (q: Queue) => void, how: object = { choice: '1' }) => {
+        const q = answered(how);
+        change(q);
+        return merges(q);
+      };
+      expect(broken((q) => { q.resolutions = {}; })).toBe(false);
+      expect(broken((q) => { q.resolutions.Q = { answer: null }; })).toBe(false);
+      expect(broken((q) => { q.question = {}; }, { answer: 'ok' })).toBe(false);
+      // The way out of it: the owner says merge.
+      expect(broken((q) => { q.question = {}; })).toBe(true);
+      // "Change it" with no record of the commit it was given for: a new tip proves nothing.
+      expect(broken((q) => { delete round(q, T2).resolutions.Q.tips; }, { choice: '2' })).toBe(false);
+      expect(broken((q) => { round(q, T2).resolutions.Q.time = 'x'; }, { choice: '2' })).toBe(false);
+      // Only the ids of the answered questions, as callers passed before.
+      expect(C.mergeWaitingOn(waiting().tasks[0], ['Q'])).toEqual(['Q']);
+    });
+
+    it('work from another machine keeps its own stop: any answer ends this one', () => {
+      const q = answered({ choice: '2' }, ['Merge', 'Do not merge']);
+      const id = 'T.machine-merge';
+      const moved = { ...q, question: { [id]: q.question.Q }, resolved: [id], resolutions: { [id]: q.resolutions.Q } };
+      expect(C.mergeWaitingOn({ ...q.tasks[0], merge_waiting_on: [id] }, moved)).toEqual([]);
+    });
+
+    it('a batch leaves it out, and the texts name the fix round and the answer that says merge', async () => {
+      const M = await import('../../../../plugin/scripts/orchestrator/cli/merge/mergeChecks.mjs');
+      const stops = (q: Queue) => M.landingStops([{ id: 'T', tip: T1 }], { tasks: q.tasks, resolved: q.resolved, queue: q, tipOf: () => T1 } as never);
+      expect(stops(answered({ choice: '2' }))).toEqual([{ id: 'T', reason: 'held by owner question(s) Q (answered "Change it": a fix round first)' }]);
+      expect(stops(answered({ choice: '1' }))).toEqual([]);
+      const { taskHolds } = await import('../../../../plugin/scripts/orchestrator/cli/runOnce.mjs');
+      const [held] = taskHolds(answered({ choice: '2' }), ['T']);
+      expect(held.reason).toMatch(/"Change it".* resume T --reason fix .* resolve Q --choice 1 .*skipped by auto-merge/);
+    });
+
+    it('the board and the review hold show the hold, not an answered question', () => {
+      const q = answered({ choice: '2' });
+      const b = B.board({ ...q, tasks: [{ title: 'T', domain: 'x', mission: 'w', ...q.tasks[0] }] });
+      expect(b.columns.review[0].merge_waiting_on).toEqual([{ sp: 'Q', resolved: false, held: expect.stringContaining('fix round') }]);
+      const now = Date.parse('2026-12-29T12:00:00.000Z');
+      expect(RH.reviewWaitReason(q.tasks[0], { now, resolved: q.resolved, queue: q })).toMatch(/^waits on an owner card \(Q \(answered "Change it"/);
+      const yes = answered({ choice: '1' });
+      expect(RH.reviewWaitReason(yes.tasks[0], { now, resolved: yes.resolved, queue: yes })).toBe('ready, waits for merge');
+    });
   });
 
   it('recognizes merge_waiting_on in taskFields, validate, ownerLog, questionOverview and board Decisions', () => {
@@ -137,6 +249,7 @@ describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SE
     fs.writeFileSync(path.join(repo, 'sensitive.txt'), 'change\n');
     g(['add', 'sensitive.txt']);
     g(['commit', '-q', '-m', 'MW1: change sensitive file']);
+    const tip = g(['rev-parse', 'HEAD']).trim();
     g(['checkout', '-q', 'main']);
 
     const queue = {
@@ -163,9 +276,9 @@ describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SE
           category: 'security',
           context: 'Touches auth boundary.',
           if_yes: 'Merges to main.',
-          if_no: 'Stays in review.',
-          recommendation: 'Approve',
-          choices: ['Approve', 'Hold'],
+          if_no: 'A fix round starts.',
+          recommendation: 'Merge it',
+          choices: ['Merge it', 'Change it'],
         },
       },
       resolved: [],
@@ -173,7 +286,14 @@ describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SE
       limits: { maxConcurrent: 5, maxDPlus: 1, maxPerDomain: 7, maxDb: 6 },
       next_migr: 100,
     };
-    seedQueue(folder, { limits: queue.limits, extra: { question: queue.question, resolved: [], resolutions: {}, next_migr: 100 }, tasks: queue.tasks });
+    seedQueue(folder, {
+      limits: queue.limits,
+      extra: { question: queue.question, resolved: [], resolutions: {}, next_migr: 100 },
+      tasks: queue.tasks,
+      after: (q) => {
+        q.tasks[0].attempts = [{ id: 'a1', state: 'ended', delivered_sha: tip }];
+      },
+    });
     const configFile = path.join(folder, 'queue.config.json');
     fs.writeFileSync(
       configFile,
@@ -216,8 +336,15 @@ describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SE
     expect(`${held.out}\n${held.err}`).not.toContain('Q-FORCE-MW1');
     expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(false);
 
-    // 3. Resolve Q-APPROVE-MW1 -> merge succeeds, though Q-FORCE-MW1 (plain waiting_on) is still open
-    expect(run(['resolve', 'Q-APPROVE-MW1', '--answer', 'Approved', '--by', 'owner']).code).toBe(0);
+    // 3. "Change it": still held, and the stop names the fix round (HOLD-ANSWER-1)
+    expect(run(['resolve', 'Q-APPROVE-MW1', '--choice', '2', '--by', 'owner']).code).toBe(0);
+    const change = run(['merge', 'MW1', '--without-fill']);
+    expect(change.code).not.toBe(0);
+    expect(`${change.out}\n${change.err}`).toMatch(/held from merging: .*"Change it".* resume MW1 --reason fix/);
+    expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(false);
+
+    // 4. "Merge it" -> merge succeeds, though Q-FORCE-MW1 (plain waiting_on) is still open
+    expect(run(['resolve', 'Q-APPROVE-MW1', '--choice', '1', '--by', 'owner']).code).toBe(0);
     const merged = run(['merge', 'MW1', '--without-fill']);
     expect(merged.code, `${merged.out}\n${merged.err}`).toBe(0);
     expect(fs.existsSync(path.join(repo, 'sensitive.txt'))).toBe(true);

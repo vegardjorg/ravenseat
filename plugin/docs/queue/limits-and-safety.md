@@ -117,8 +117,10 @@ Three different things can be taken, and freeing one does not free the others:
     merge. It stops only the automatic merges, so do not type the merge either until the owner says so. When the task is
     received, give the owner the worktree path (`git worktree list`) and what to look at; the owner starts the app. A
     change: `ravenseat resume <id> --reason fix --answer "<their words>"`; the hold stays, and after the next receive
-    give the path again (a new agent has a new worktree). "Merge it": `ravenseat merge <id>`, which ends the hold. Never
-    use a "Merge it / Change it" question as the hold: any answer to it releases the task.
+    give the path again (a new agent has a new worktree). "Merge it": `ravenseat merge <id>`, which ends the hold. A
+    question on `merge_waiting_on` with the choices "Merge it" and "Change it" holds too: "Change it" keeps the task
+    from merging until a fix round started after the answer has delivered a new commit, or the owner says merge. An
+    answer in free text, or to a question without such choices, releases the task, whatever it says.
   - "build it in three ways, I will pick": one task that owns one file per version plus the final file, held the same
     way. The pick is one fix round that keeps the chosen version under the final name and deletes the others. Only when
     the versions must change the same existing files: one task per version, each held the same way, and `ravenseat park

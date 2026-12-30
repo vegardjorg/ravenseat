@@ -523,29 +523,86 @@ function blockers(o, tasks, resolved = []) {
   return blockerParts(o, tasks, resolved).map((h) => h.text);
 }
 
+// HOLD-ANSWER-1: whoever asks writes the choices of a merge question, so what a label means is read here and nowhere else.
+/** Has the question a choice about merging at all? */
+const MERGE_WORD = /^merge\b/i;
+/** The choice says merge now. "Merge after a change" and the like do not. */
+const SAYS_MERGE = /^merge\b(?!.*\b(?:after|later|when|once|if|until|but|not|change|fix)\b)/i;
+/** The choice asks for a change: "Change it", "Fix it first". */
+const ASKS_CHANGE = /^(?:change|fix)(?: it\b|$)/i;
+
 /**
- * Unresolved owner question ids that hold a task from merging (SEAM-2): `merge_waiting_on` only (questions that let the
- * track build and run gates, then hold the merge for approval). A plain `waiting_on` keeps its old meaning (it holds a
- * start, never a merge: owner decision 08.12), so existing fix-round cap and plateau questions do not stop merges.
- * Pure, deduplicated in order.
+ * Why an answered question still holds the merge, or null when the answer lets it through. Free text, and a question
+ * with neither choice, let it through. "Change it" holds until a round that began after the answer has delivered another
+ * commit than the one the answer was given for (`tips`, written by questions.js resolve); any other choice beside a
+ * merge choice holds until the owner says merge. What cannot be read holds.
+ * @returns {{ why: 'change'|'no'|'unreadable', choice: string|null }|null}
  */
-function mergeWaitingOn(o, resolved = []) {
-  const resolvedSet =
-    resolved instanceof Set
-      ? resolved
-      : Array.isArray(resolved)
-        ? new Set(resolved)
-        : resolved && typeof resolved === 'object'
-          ? new Set(Object.keys(resolved))
-          : new Set();
+function answerHold(o, sp, queue, tip) {
+  // Work from another machine has its own stop (lib/machineHold.js mergeStop), which no new tip ends.
+  if (sp === require('../machineHold.js').questionId(o.id)) return null;
+  const q = queue?.question?.[sp];
+  const choices = (Array.isArray(q?.choices) ? q.choices : []).filter((c) => typeof c === 'string');
+  const asksMerge = choices.some((c) => MERGE_WORD.test(c));
+  if (q && !asksMerge && !choices.some((c) => ASKS_CHANGE.test(c))) return null;
+  const r = queue?.resolutions?.[sp];
+  const said = typeof r?.answer === 'string' ? r.answer.trim().replace(/ \(note: .*\)$/s, '') : '';
+  if (!q) return SAYS_MERGE.test(said) ? null : { why: 'unreadable', choice: null };
+  if (!said) return { why: 'unreadable', choice: null };
+  // Typed instead of picked: "2", or the choice with more words after it.
+  const typed = (c) => said.toLowerCase().startsWith(c.toLowerCase()) && /^\W/.test(said.slice(c.length));
+  const choice = require('./questions.js').pickChoice({ choices }, said).choice ?? choices.find(typed) ?? null;
+  if (choice == null || SAYS_MERGE.test(choice)) return null;
+  if (!ASKS_CHANGE.test(choice)) return asksMerge ? { why: 'no', choice } : null;
+  const asked = r.tips?.[o.id];
+  const at = msOf(r.time);
+  if (typeof asked !== 'string' || !asked || !Number.isFinite(at)) return { why: 'unreadable', choice };
+  const began = [...(o.resumed ?? []).map((x) => x?.time), ...(o.attempts ?? []).map((x) => x?.started ?? x?.reserved)];
+  const now = require('../batchMerge.js').receivedTip(o);
+  const changed = now && now !== asked && tip !== asked && began.some((t) => msOf(t) > at);
+  return changed ? null : { why: 'change', choice };
+}
+
+/**
+ * The owner questions that hold a task from merging now (SEAM-2), each with why: `open` (not answered) or what
+ * answerHold says of the answer. `merge_waiting_on` only: a plain `waiting_on` holds a start, never a merge (owner
+ * decision 08.12). Takes the queue, not its `resolved` ids: an id does not say what was answered, so ids alone hold.
+ * @param {object} o the task @param {{ question?: object, resolved?: string[], resolutions?: object }} queue
+ * @param {{ tip?: string|null }} [x] the commit about to be merged, when the caller has it
+ * @returns {{ id: string, why: 'open'|'change'|'no'|'unreadable', choice: string|null }[]}
+ */
+function mergeWaits(o, queue, { tip = null } = {}) {
+  const resolved = new Set(Array.isArray(queue) || queue instanceof Set ? queue : (queue?.resolved ?? []));
   const out = [];
-  const seen = new Set();
-  for (const sp of o?.merge_waiting_on ?? []) {
-    if (resolvedSet.has(sp) || seen.has(sp)) continue;
-    seen.add(sp);
-    out.push(sp);
+  for (const id of new Set(o?.merge_waiting_on ?? [])) {
+    const hold = resolved.has(id) ? answerHold(o, id, queue, tip) : { why: 'open', choice: null };
+    if (hold) out.push({ id, ...hold });
   }
   return out;
+}
+
+/** The ids of mergeWaits. */
+function mergeWaitingOn(o, queue, x) {
+  return mergeWaits(o, queue, x).map((w) => w.id);
+}
+
+/** One of mergeWaits in a list of ids: the id alone while it is open, else with what the answer asks for. */
+function mergeWaitName(w) {
+  if (w.why === 'open') return w.id;
+  if (w.why === 'unreadable') return `${w.id} (its answer, or the commit it was for, cannot be read)`;
+  return `${w.id} (answered "${w.choice}"${w.why === 'change' ? ': a fix round first' : ''})`;
+}
+
+/** One of mergeWaits as a sentence part with the commands that end it. `queue` gives the number of the merge choice. */
+function mergeWaitText(w, o, queue, { cli = 'ravenseat' } = {}) {
+  if (w.why === 'open') return `owner question ${w.id} is open (${cli} resolve ${w.id} --answer "<answer>")`;
+  const choices = queue?.question?.[w.id]?.choices;
+  const n = Array.isArray(choices) ? choices.findIndex((c) => SAYS_MERGE.test(c)) + 1 : 0;
+  const yes = `the owner says merge (${cli} resolve ${w.id} ${n ? `--choice ${n}` : '--answer "Merge it"'} --by owner ${require('../ownedFilesAdd.js').OWNER_SAID})`;
+  if (w.why === 'unreadable') return `the answer to ${w.id}, or the commit it was given for, cannot be read, so it waits until ${yes}`;
+  const said = `the owner answered "${w.choice}" to ${w.id}, so it waits until`;
+  if (w.why === 'no') return `${said} ${yes}`;
+  return `${said} a fix round has delivered a new commit (${cli} resume ${o.id} --reason fix --answer "<what to change>") or ${yes}`;
 }
 
 /** id → task (from the index when it applies; otherwise a new map). */
@@ -1498,6 +1555,9 @@ module.exports = {
   blockerParts,
   blockers,
   mergeWaitingOn,
+  mergeWaits,
+  mergeWaitName,
+  mergeWaitText,
   releasedNow,
   idlePartial,
   releasedList,

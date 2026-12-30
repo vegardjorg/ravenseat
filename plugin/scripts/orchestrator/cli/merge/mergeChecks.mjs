@@ -414,21 +414,21 @@ export function tipNow(c, { resumed = false, git: run }) {
  * report or a newly required review, new review items). The batch's own rules (lib/batchMerge.js eligibility,
  * reviewGateStop) on the queue as it is now. No git, no queue and no report is read here.
  * @param {{ id: string, tip: string }[]} landed  the tasks in the batch, each with the tip the gate ran on
- * @param {{ tasks: object[], resolved?: string[], tipOf: (c: object) => string|null, receiving?: (id: string) => string|null,
+ * @param {{ tasks: object[], tipOf: (c: object) => string|null, receiving?: (id: string) => string|null,
  *   reports?: (id: string) => object[], config?: object, queue?: object }} x  reports: the reviewers' reports on the task
- *   (none: missing); queue: the whole queue, for the owner's yes to work from another machine (none: no yes)
+ *   (none: missing); queue: the whole queue, for the owner's answers (none: no answer, so a question holds)
  * @returns {{ id: string, reason: string }[]}
  */
-export function landingStops(landed, { tasks, resolved = [], tipOf, receiving = () => null, reports = () => [], config = CONFIG, queue = null }) {
+export function landingStops(landed, { tasks, tipOf, receiving = () => null, reports = () => [], config = CONFIG, queue = null }) {
   const BM = require('./lib/batchMerge.js');
   const machineStop = (o) => require('./lib/machineHold.js').mergeStop(o, queue, { cli: CLI });
-  const { mergeWaitingOn } = require('./lib/logic/conflicts.js');
+  const { mergeWaits, mergeWaitName } = require('./lib/logic/conflicts.js');
   const out = [];
   for (const c of landed) {
     const o = tasks.find((x) => x.id === c.id);
     const tip = tipOf(c);
     const facts = {
-      tip, ahead: 1, identityStop: receiving(c.id) ?? fixRoundStop(o) ?? machineStop(o), blockCode: L.openBlockOf(o)?.code ?? null, ownerWaits: mergeWaitingOn(o, resolved),
+      tip, ahead: 1, identityStop: receiving(c.id) ?? fixRoundStop(o) ?? machineStop(o), blockCode: L.openBlockOf(o)?.code ?? null, ownerWaits: mergeWaits(o, queue, { tip: c.tip }).map(mergeWaitName),
     };
     const reason = !o
       ? 'it is no longer in the queue'
@@ -622,6 +622,13 @@ export function reportMergeStop(o, { commits, state = null, cli = 'ravenseat' } 
   return reportDoneLine(o.id, { reviewed: require('./lib/queueHelpers.js').gateWaitsFor(o.review_reviewers ?? []).length > 0, cli });
 }
 
+/** What holds the merge of `tip` on the owner's questions, with the commands that end it; '' when nothing does. */
+function mergeWaitsText(o, tip) {
+  const C = require('./lib/logic/conflicts.js');
+  const queue = read();
+  return C.mergeWaits(o, queue, { tip }).map((w) => C.mergeWaitText(w, o, queue, { cli: CLI })).join('; ');
+}
+
 /**
  * MERGE-DRY-1: the lines of `merge <id> --dry`. Reads git, the queue and the gate evidence only: no merge lock, no
  * merge, no block, no owner stop, no gate or done command run, no worktree removal, no status change. The stops it names
@@ -647,10 +654,12 @@ async function dryRun(o) {
     if (receiveFirst) stops.push(receiveFirst);
   }
   const MACHINE = require('./lib/machineHold.js');
-  const machine = MACHINE.mergeStop(o, read(), { cli: CLI });
+  const queue = read();
+  const machine = MACHINE.mergeStop(o, queue, { cli: CLI });
   if (machine) stops.push(`${machine}.`);
-  const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved).filter((q) => !machine || q !== MACHINE.questionId(id));
-  if (waits.length) stops.push(`${id} waits on owner question(s) ${waits.join(', ')}.`);
+  const C = require('./lib/logic/conflicts.js');
+  for (const w of C.mergeWaits(o, queue, { tip }))
+    if (!machine || w.id !== MACHINE.questionId(id)) stops.push(`${id} is held from merging: ${C.mergeWaitText(w, o, queue, { cli: CLI })}.`);
   const reportStop = gi.exists ? reportMergeStop(o, { commits: gi.commits, state: ML.readState(FOLDER, id), cli: CLI }) : null;
   if (gi.commits === null) stops.push(`git could not count the commits of ${branch}; run ${CLI} merge ${id} again.`);
   else if (reportStop) stops.push(reportStop);
@@ -906,9 +915,8 @@ export async function mergeChecks() {
     if (held) die(held);
     const machine = require('./lib/machineHold.js').mergeStop(o, read(), { cli: CLI });
     if (machine) die(`STOP: ${machine}. Nothing was done.`);
-    const waits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
-    if (waits.length)
-      die(`STOP: ${id} waits on owner question(s) ${waits.join(', ')} before its merge lands. Resolve first, then ${CLI} merge ${id} --resume. Nothing was done.`);
+    const waits = mergeWaitsText(o, trackTip);
+    if (waits) die(`STOP: ${id} is held from merging: ${waits}. Then ${CLI} merge ${id} --resume. Nothing was done.`);
     const gatesLog = path.join(scratchpadFor(o.scratchpad ?? null) ?? FOLDER, `merge-${id}-gates`); // as mergeSteps names it
     const ff = retryStagedFastForward({ id, tip: trackTip, branch, gatesLog });
     if (!ff.landed)
@@ -960,7 +968,7 @@ export async function mergeChecks() {
   if (resume) {
     // SEAM-4: a merge paused by a merge-hold question cannot resume until that question is resolved.
     const holdId = require('./lib/logic/conflicts.js')
-      .mergeWaitingOn(o, read().resolved)
+      .mergeWaitingOn(o, read())
       .find((q) => q.startsWith(`${id}.merge-hold`));
     if (holdId)
       die(
@@ -976,13 +984,10 @@ export async function mergeChecks() {
     // count any answer: "Do not merge", or an answer that is not the owner's, closes the question and must still stop.
     const machine = require('./lib/machineHold.js').mergeStop(o, read(), { cli: CLI });
     if (machine) die(`STOP: ${machine}. Nothing was done.`);
-    // SEAM-2: hold the merge on an unresolved merge_waiting_on question (plain waiting_on holds starts only).
-    const openWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, read().resolved);
-    if (openWaits.length)
-      die(
-        `STOP: ${id} is held from merging while owner question(s) are open: ${openWaits.join(', ')}. ` +
-          `Resolve first: ${openWaits.map((q) => `${CLI} resolve ${q} --answer "<answer>"`).join('; ')}, then ${CLI} merge ${id}. Nothing was done.`,
-      );
+    // SEAM-2: hold the merge on a merge_waiting_on question that is open or whose answer asks for a change (plain
+    // waiting_on holds starts only).
+    const waits = mergeWaitsText(o, trackTip);
+    if (waits) die(`STOP: ${id} is held from merging: ${waits}. Then ${CLI} merge ${id}. Nothing was done.`);
     // Friction: a PARTIAL delivery stops the merge until a finished receive or --allow-partial per merge.
     // merge.partialStop false (default true, a weakened guard doctor names) merges it with one WARNING line instead; the
     // task still stays in review (afterMerge reads delivered_partial), so nothing of the task is marked done.

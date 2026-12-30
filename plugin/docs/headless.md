@@ -341,6 +341,9 @@ ravenseat question REL-1 --text "Ship the new export format this week?" ...
 ravenseat edit T42 --json '{"merge_waiting_on":["REL-1"]}'
 ```
 
+With the choices "Merge it" and "Change it", only "Merge it" lets the merge through. After "Change it" the task waits
+until a fix round started after the answer has delivered a new commit, or until the owner says merge.
+
 The question must be registered first. A task held this way counts as waiting on the owner, so `run --once` exits 14
 when nothing else can move.
 

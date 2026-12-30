@@ -527,7 +527,7 @@ function waitingSince(o) {
  */
 function autoPackable(o, queue, now) {
   if (o.pack_undone || notPackable(o, now) || projectPaused(o, queue.projects ?? {})) return false;
-  if (mergeWaitingOn(o, queue.resolved).length) return false;
+  if (mergeWaitingOn(o, queue).length) return false;
   // A soft file lock lets a start through; here it waits, so a whole package never carries one part's overlap.
   if (softLockOverlaps(o, queue.tasks ?? []).length) return false;
   return !blockerParts({ ...o, batched: false }, queue.tasks ?? [], queue.resolved ?? []).length;

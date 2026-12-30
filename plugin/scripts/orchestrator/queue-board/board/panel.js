@@ -490,7 +490,8 @@ function panelMeta(k, col, p, status) {
 
 /**
  * "Waiting on" in the blockers part: each owner question as a link that opens it in Decisions (its key there is
- * decide:<question id>), with the question text; a resolved one is plain text.
+ * decide:<question id>), with the question text. Plain text: a resolved one, and one whose answer still holds the merge
+ * (`held`: why, and the commands that end it), since Decisions lists only open ones.
  */
 function waitingOnLinks(k, spText) {
   const all = [...(k.waiting_on ?? []), ...(k.merge_waiting_on ?? []).map((v) => ({ ...v, beforeMerge: true }))];
@@ -499,11 +500,11 @@ function waitingOnLinks(k, spText) {
     'ul',
     null,
     all.map((v) => {
-      const text = `${v.sp}${v.beforeMerge ? ' (before merge)' : ''}${v.resolved ? ' (resolved)' : ''}` + (spText.get(v.sp) ? `: ${spText.get(v.sp)}` : '');
+      const text = `${v.sp}${v.beforeMerge ? ' (before merge)' : ''}${v.resolved ? ' (resolved)' : ''}` + (v.held ? `: ${v.held}` : spText.get(v.sp) ? `: ${spText.get(v.sp)}` : '');
       return el(
         'li',
         null,
-        v.resolved
+        v.resolved || v.held
           ? text
           : el('button', {
               type: 'button',
