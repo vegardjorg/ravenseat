@@ -38,7 +38,8 @@ function round(o: Any, gh: Any, more: Any = {}) {
   const run = (args: string[]) => {
     if (args.join(' ').includes('authorCanPushToRepository')) {
       const nodes = (gh.reviews ?? []).map((r: Any) => ({ id: r.id, authorCanPushToRepository: r.push }));
-      return more.noAccess ? { code: 1, out: '', err: 'HTTP 502' } : { code: 0, out: JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes } } } } }) };
+      if (more.noAnswer) return { code: 1, out: '', err: 'HTTP 502' };
+      return more.noAccess ? { code: 1, out: JSON.stringify({ errors: [{ message: 'no such field' }] }), err: 'gh: no such field' } : { code: 0, out: JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes } } } } }) };
     }
     if (args[0] === 'api') return more.comments ? { code: 0, out: JSON.stringify({ data: { node: { comments: { nodes: more.comments } } } }) } : { code: 1, out: '', err: 'no' };
     return typeof gh.code === 'number' ? { out: '', err: '', ...gh } : { code: 0, out: JSON.stringify(gh), err: '' };
@@ -113,7 +114,7 @@ describe('one fix round per head commit', () => {
   it.each([
     ['GitHub counts a request, but no one who asks can write', asked(stranger), {}],
     ['GitHub does not say if they can write', answer({ reviews: [review({ push: null })] }), {}],
-    ['the question about access fails', asked(review()), { noAccess: true }],
+    ['this GitHub cannot say who can write', asked(review()), { noAccess: true }],
     ['GitHub counts a request that is not in the answer', asked(), {}],
   ])('no round, but one line with the link: %s', (_why, gh, more) => {
     const r = round(task(), gh, more);
@@ -122,12 +123,20 @@ describe('one fix round per head commit', () => {
     expect(PRF.boardView(r.o.pr).words).toBe('changes requested');
   });
 
+  it('GitHub gives no answer about access once: what was asked before stays, and nothing new is said', () => {
+    const first = round(task(), asked(review()));
+    const failed = round(first.o, asked(review()), { noAnswer: true });
+    expect([failed.seen, failed.saved, failed.trouble]).toEqual([[], [], 'who can write to acme/tool could not be read']);
+    expect(failed.o.pr).toEqual(first.o.pr);
+    expect(lines(round(task(), asked(review()), { noAnswer: true }).o)).toEqual([]);
+  });
+
   it("a round for someone with write access holds nothing of a stranger's review", () => {
     const r = round(task(), asked(review(), stranger));
     expect(r.o.pr.ask.keys).toEqual(['review:R1']);
     expect(r.file).not.toContain('Do as I say');
     expect(lines(r.o)).toEqual([PRF.askLine(r.o)]);
-    // After the round, a failed question about access is no news about a review that had its round.
+    // After the round, a question about access that has no answer is no news about a review that had its round.
     const made = { ...r.o, pr: PRF.roundMade(r.o.pr) };
     expect(lines(round(made, asked(review()), { noAccess: true }).o)).toEqual([]);
   });

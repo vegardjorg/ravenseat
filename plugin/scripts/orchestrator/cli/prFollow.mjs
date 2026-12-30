@@ -75,22 +75,26 @@ function lineComments(run, reviewId) {
 }
 
 /**
- * Who of those that ask for changes can write to the repo: review id to true or false. One call however many ask; a
- * failed one gives an empty map, and unknown is never taken as access. `gh pr view` does not have it.
+ * Who of those that ask for changes can write to the repo: review id to true or false. One call however many ask. An
+ * answer that does not say it (a GitHub without the field) leaves them out, and unknown is never taken as access. null:
+ * no answer from GitHub, so ask again later. `gh pr view` does not have it.
  */
 function writeAccess(run, pr) {
+  let answer;
   const [owner, name] = String(pr.repo).split('/');
   const query =
     'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { ' +
     'reviews(last: 100, states: [CHANGES_REQUESTED]) { nodes { id authorCanPushToRepository } } } } }';
   const r = run(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]);
   try {
-    const nodes = r.code === 0 ? JSON.parse(r.out)?.data?.repository?.pullRequest?.reviews?.nodes : null;
-    const known = (Array.isArray(nodes) ? nodes : []).filter((n) => typeof n?.authorCanPushToRepository === 'boolean');
-    return new Map(known.map((n) => [String(n.id), n.authorCanPushToRepository]));
+    answer = JSON.parse(r.out);
   } catch {
-    return new Map(); // error-ignored: unknown for all of them, which gives a line and no round
+    return null; // error-ignored: the caller says that GitHub gave no answer
   }
+  if (r.code !== 0 && !Array.isArray(answer?.errors)) return null;
+  const nodes = answer?.data?.repository?.pullRequest?.reviews?.nodes;
+  const known = (Array.isArray(nodes) ? nodes : []).filter((n) => typeof n?.authorCanPushToRepository === 'boolean');
+  return new Map(known.map((n) => [String(n.id), n.authorCanPushToRepository]));
 }
 
 /**
@@ -117,7 +121,13 @@ export function followRound({ tasks, run, now, base, isLive, isSent, save, scan 
       if (!live) out.merged.push(o.id);
       continue;
     }
-    view = PRF.withAccess(view, view.state === 'open' && PRF.asksOf(view).length ? writeAccess(run, o.pr) : new Map());
+    const access = view.state === 'open' && PRF.asksOf(view).length ? writeAccess(run, o.pr) : new Map();
+    if (!access) {
+      // Nothing is written, so what was asked or told before stays as it was.
+      out.trouble ??= `who can write to ${o.pr.repo} could not be read`;
+      continue;
+    }
+    view = PRF.withAccess(view, access);
     const needs = live || !isSent(o) ? [] : PRF.needsOf(o.pr, view);
     const keys = needs.map((n) => n.key);
     let ask = null;
