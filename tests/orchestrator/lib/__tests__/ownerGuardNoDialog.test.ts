@@ -27,13 +27,14 @@ const J = (o: object) => JSON.stringify(o);
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
 /** The push guard's own options over a transcript whose newest owner message is `line` (nothing spent yet). */
-function wired(line: string, uuid = 'u-91', { age = 1, asked = 'DX-1 stops on the merge guard (e2e cap). Merge past it?' } = {}) {
+function wired(line: string, uuid = 'u-91', { age = 1, asked = 'DX-1 stops on the merge guard (e2e cap). Merge past it?', later = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'owner-guard-'));
   dirs.push(dir);
   const data = join(dir, 'data');
   mkdirSync(data, { recursive: true });
   const rows = [
     J({ type: 'assistant', timestamp: ago(age + 1), message: { role: 'assistant', content: [{ type: 'text', text: asked }] } }),
+    ...(later ? [J({ type: 'assistant', timestamp: ago(age + 0.5), message: { role: 'assistant', content: [{ type: 'text', text: later }] } })] : []),
     J({ type: 'user', uuid, timestamp: ago(age), origin: { kind: 'human' }, message: { role: 'user', content: line } }),
   ];
   writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
@@ -166,6 +167,211 @@ describe('OWNER-GUARD-NODIALOG-1: merge --allow-guard on the owner fresh line', 
     const STD = { baseBranch: 'main', branchPrefix: 'queue/', mainSession: false, agentType: 'track', tool: 'Bash', branch: 'queue/T-1' };
     expect(PG.assess(DX1, STD)?.decision).toBe('deny');
     expect(PG.assess(`${R} merge DX-1 ${G}`, STD)?.decision).toBe('deny');
+  });
+});
+
+// SECRET-YES-1: with merge.deliver pull-request a merge sends the branch, so --allow-secret needs the owner's own line. Before,
+// a real yes was held with the permission groups on, and an invented line passed with them off.
+describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', () => {
+  const S = '--allow' + '-secret';
+  const CODE = 'secret 0123456789ab';
+  const ASK = `Is the possible secret in DX-1 (${CODE}) a false alarm?`;
+  const call = (said: string | null, { id = 'DX-1', extra = '', reading = `${CODE}: a false alarm` } = {}) =>
+    `${R} merge ${id} ${S}${extra} --by owner${said === null ? '' : ` --owner-said "${said}"`} --reading "${reading}"`;
+  const PR = { deliver: 'pull-request', ownerAssent: 'loose', ownerLineMode: 'log' };
+  const OFF = { ...PR, queueWork: false };
+  type Found = { decision: string; rule: string; reason: string } | null;
+  const find = (command: string, line: string, o: object, w: object = {}) => AA.overrideFinding(command, { ...wired(line, 'u-s', { asked: ASK, ...w }), ...o }) as Found;
+
+  it('base fault 1: a real yes to the ready question passes once with the permission groups on, and with them off', () => {
+    for (const o of [PR, OFF]) {
+      const w = { ...wired('ja', 'u-s', { asked: ASK }), ...o };
+      expect(AA.overrideFinding(call('ja'), w)?.decision).toBe('allow');
+      // Another word in the call makes it no new call.
+      for (const again of [call('ja'), call('ja', { extra: ' --without-fill' })]) {
+        const f = AA.overrideFinding(again, w);
+        expect(f).toMatchObject({ decision: 'deny', rule: 'owner-line-one-pass' });
+        expect(f.reason).toContain(`"${ASK}"`);
+      }
+    }
+  });
+
+  it('base fault 2: an invented line is a deny with the question to ask, whatever the groups and approvals.ownerLine say', () => {
+    for (const o of [PR, OFF, { ...PR, ownerLineMode: 'ask' }, { ...OFF, ownerLineMode: 'ask' }, { ...OFF, deliver: null }, { ...OFF, deliver: 'pull_request' }]) {
+      const f = find(call('DX-1 is a false alarm'), 'start the next one', o);
+      expect(f, JSON.stringify(o)).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+      expect(f!.reason).toContain(`"${ASK}"`);
+    }
+  });
+
+  it.each([
+    ['yes', ASK],
+    ['ja', `${ASK} Recommend: yes, because it is a test value, not a real key.`],
+    ['ja', `${ASK} Recommend: take it out of the commits.`],
+    ['som anbefalt', `${ASK} Recommend: yes, because it is a test value, not a real key.`],
+    ['as recommended', `Rec: ja, fordi det er en testverdi. ${ASK} Reply: as recommended / no`],
+    ['Ja',`Er den mulige hemmeligheten i DX-1 (${CODE}) en falsk alarm?`],
+    ['ja', `DX-1: is the finding (${CODE}) a false alarm?`],
+    ['yes', `The scan found a key in lib/a.ts. Is the key in DX-1 (${CODE}) a false alarm?`],
+    ['1 ja', `1. ${ASK}\n2. Shall I start DX-2?`],
+    ['yes to 1', `1. ${ASK} Recommend: yes.\n2. Shall I start DX-2? Recommend: no.`],
+    ['DX-1: ja', ASK],
+  ])('%j to %j passes', (said, asked) => {
+    expect(find(call(said), said, OFF, { asked })?.decision).toBe('allow');
+  });
+
+  it('a yes in the rigid mode passes too', () => {
+    expect(find(call('yes'), 'yes', { ...OFF, ownerAssent: 'rigid' })?.decision).toBe('allow');
+  });
+
+  it.each([
+    ['none', 'a false alarm'],
+    ['two', `${CODE}, secret 9999456789ab: a false alarm`],
+  ])('with %s of the codes in --reading, the refusal sends the session to the question the stop prints', (_name, reading) => {
+    const f = find(call('ja', { reading }), 'ja', OFF);
+    expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    expect(f!.reason).toContain('ask the owner that question word for word');
+    // A question without the code would get a yes that is refused.
+    expect(f!.reason).not.toContain('Is the possible secret');
+  });
+
+  it('a part of a longer answer is refused, with the question to ask', () => {
+    const f = find(call('yes'), 'yes, but look at DX-1 first', OFF);
+    expect(f?.decision).toBe('deny');
+    expect(f!.reason).toContain(`"${ASK}"`);
+  });
+
+  it.each([
+    ['ok', ASK],
+    ['som anbefalt', `${ASK} Recommend: take it out.`],
+    ['ja', `${ASK} Recommend: no, it is a real key.`],
+  ])('the refusal of %j to %j says which answer counts', (said, asked) => {
+    expect(find(call(said), said, OFF, { asked })!.reason).toContain('takes only yes or ja, with no advice against it, or "as recommended" when every advice beside it is a yes');
+  });
+
+  it('an ok to an advice in a later message is a deny', () => {
+    expect(find(call('ok'), 'ok', OFF, { later: 'On a second look I would take it out of the commits.' })).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+  });
+
+  it.each([
+    ['yes', 'nei'],
+    ['yes', 'wait, DX-1 is a real key'],
+    ['DX-1 is a false alarm', 'DX-1 is a real key'],
+    ['yes', 'start DX-2'],
+  ])('only the newest line counts: %j and then %j is a deny, whichever line is quoted', (first, then) => {
+    const w = { ...wired(first, 'u-1', { asked: ASK }), ...OFF };
+    const row = J({ type: 'user', uuid: 'u-2', timestamp: ago(0.25), origin: { kind: 'human' }, message: { role: 'user', content: then } });
+    appendFileSync(join(dirs.at(-1)!, 'session.jsonl'), `${row}\n`);
+    for (const c of [call(first), call(first, { reading: `DX-1, ${CODE}: a false alarm because '${first}'` }), call(then)])
+      expect(AA.overrideFinding(c, w), c).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+  });
+
+  it.each([
+    ['another task', 'ja', ASK.replace('DX-1', 'DX-2')],
+    ['two tasks', 'ja', ASK.replace('DX-1', 'DX-1 and DX-2')],
+    ['another finding', 'ja', ASK.replace('0123', '9999')],
+    ['no finding by its code', 'ja', 'Is the possible secret in DX-1 a false alarm?'],
+    ['the code beside the question alone', 'ja', `The scan of DX-1 gave ${CODE}. Is it a false alarm?`],
+    ['two findings', 'ja', ASK.replace(')', ', secret 9999456789ab)')],
+    ['a question back', 'is it a test value?', ASK],
+    ['as recommended with no plain yes as the advice', 'som anbefalt', `${ASK} Recommend: look at the file first.`],
+    ['the merge alone', 'ja', 'Merge DX-1?'],
+    ['another false alarm', 'ja', `Is the red gate in DX-1 (${CODE}) a false alarm?`],
+    ['a false alarm or a real key', 'ja', `Is the possible secret in DX-1 (${CODE}) a false alarm or a real key?`],
+    ['a step about it', 'ja', `Is it ok to write a rule for the secret in DX-1 (${CODE}) as a false alarm?`],
+    ['more than one question', 'ja', `${ASK} Shall I start DX-2?`],
+    ['a no as the advice', 'ja', `${ASK} Recommend: no, it is a real key.`],
+    ['a no as the advice in italics, after a reply hint', 'ja', `${ASK} Reply: ja / nei. _Recommend: no, it is a real key._`],
+    ...['ok', 'agreed', 'greit', 'do it', 'gjør det', 'go ahead', 'ja, gjør det', 'as you suggest', '👍'].map((said) => ['words that accept a proposal', said, ASK]),
+    ['the same words after a yes as the advice', 'ok', `${ASK} Recommend: yes, because it is a test value.`],
+    ['the same words after another step as the advice', 'gjør det', `${ASK} Reply: ja / nei. I would take it out.`],
+    ['as recommended with no advice', 'som anbefalt', ASK],
+    ['as recommended with no advice but the reply hint', 'as recommended', `${ASK} Reply: as recommended / no`],
+    ['the advice above the question', 'som anbefalt', `Recommend: take it out of the commits.\n\n${ASK}`],
+    ['a yes and another advice', 'som anbefalt', `Recommend: take it out.\n\n${ASK} Recommend: yes.`],
+    ['a yes and another advice in italics', 'som anbefalt', `${ASK} Recommend: yes.\n_Recommend: take it out of the commits._`],
+    ['a yes and another advice after a reply hint', 'ja, som anbefalt', `${ASK} Recommend: yes. Reply: ja / nei. Rec: take it out.`],
+    ['a yes and another advice in a block quote', 'som anbefalt', `> Recommend: take it out of the commits.\n\n${ASK} Recommend: yes.`],
+    ['a yes for another task', 'DX-2: ja', ASK],
+    ['an order for another task', 'start DX-2', ASK],
+    ['other words than a yes', 'it is a test value', ASK],
+    ['the finding in the owner\'s own words', 'DX-1 is a false alarm', ASK],
+    ['an order to check', 'find out if DX-1 is a false alarm', ASK],
+    ['a real key', 'DX-1 is a real key', ASK],
+    ['a no', 'nei', ASK],
+    ['a no that names the task', 'DX-1: nei, ekte nøkkel', ASK],
+    ['a line about the task and not the finding', 'DX-1 looks good', 'Shall I start DX-2?'],
+  ])('%s: %j to %j is a deny with the question', (_name, said, asked) => {
+    for (const reading of [`${CODE}: a false alarm`, `DX-1, ${CODE}: a false alarm because '${said}'`]) {
+      const f = find(call(said, { reading }), said, OFF, { asked });
+      expect(f).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+      expect(f!.reason).toContain(`"${ASK}"`);
+    }
+  });
+
+  it('an old line, no line, another flag, another --by and a line shared with another step are denied, never asked', () => {
+    const old = find(call('ja'), 'ja', OFF, { age: 40 });
+    expect(old).toMatchObject({ decision: 'deny', rule: 'owner-line-old' });
+    expect(old!.reason).toContain(`"${ASK}"`);
+    for (const o of [PR, OFF]) {
+      const none = AA.overrideFinding(call('ja'), { ask: false, queueWork: true, ownerLine: () => null, ownerSpend: () => true, ...o });
+      expect(none).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+      for (const c of [call(null).replace(' --by owner', ''), call('ja', { extra: ` ${G}` }), call('ja', { extra: ' --force' + '-red-gate' }), call('ja').replace('--by owner', '--by bob'), `${call('ja')}; ${R} park DX-2`])
+        expect(find(c, 'ja', o), c).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+      // What the guard cannot read is no way round it.
+      const hidden = [
+        `F=${S}; eval "${R} merge DX-1 $F"`, `alias m=${R}; m merge DX-1 ${S}`, `M=${R}; $M merge DX-1 ${S}`, `m() { ${R} "$@"; }; m merge DX-1 ${S}`, `A=--allow; ${R} merge DX-1 --allow-$B # secret`,
+        `${R} heavy -- ${R} merge DX-1 ${S}`, `bash -c "${R} merge DX-1 ${S}"`, `echo DX-1 | xargs -I{} ${R} merge {} ${S}`, `node plugin/scripts/orchestrator/queue.mjs merge DX-1 ${S}`, `${R} merge DX-1 '--allow'-secret`,
+      ];
+      for (const c of hidden) expect(find(c, 'ja', o), c).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
+    }
+  });
+
+  it('merge.deliver local: as before, held with the groups on and not judged with them off', () => {
+    const local = { ...PR, deliver: 'local' };
+    for (const line of ['ja', 'start the next one']) {
+      expect(find(call('ja'), line, local)).toMatchObject({ decision: 'ask', rule: 'override-flag' });
+      expect(find(call('ja'), line, { ...local, queueWork: false })).toBeNull();
+    }
+    // The merge of another project may send its branch.
+    expect(find(`QUEUE_ROOT=../b ${call('made up')}`, 'ja', { ...local, queueWork: false })?.decision).toBe('deny');
+  });
+
+  it('the hook gives the guard the mode, with the permission groups off and with a config it can not read', async () => {
+    (globalThis as Record<string, unknown>).RAVENSEAT_HOOK_LIBRARY = true;
+    const { decideShell } = await import('../../../../plugin/scripts/orchestrator/hook-push-guard.mjs');
+    const QC = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+    const HK = require('../../../../plugin/scripts/orchestrator/lib/clients/index.js').clientFor().hooks;
+    const decide = (command: string, merge: object, broken = false) => {
+      wired('ja', 'u-h', { asked: ASK });
+      const root = dirs.at(-1)!;
+      const k = { ...QC.merge(QC.STANDARD, { merge, permissions: { enabled: false } }), root };
+      if (broken) Object.defineProperty(k, 'configError', { value: { file: 'queue.config.json', message: 'bad' }, enumerable: false });
+      const p = HK.read({ tool_name: 'Bash', tool_input: { command }, cwd: root, transcript_path: join(root, 'session.jsonl') });
+      return decideShell(p, { k, git: () => null, dataFolder: () => join(root, 'data'), configFile: () => join(root, 'queue.config.json'), env: {}, logSecretRead: () => undefined }).decision;
+    };
+    expect(decide(call('made up'), { deliver: 'pull-request' })).toBe('deny');
+    expect(decide(call('made up').replace(S, "'--allow'-secret"), { deliver: 'pull-request' })).toBe('deny');
+    expect(decide(call('ja'), { deliver: 'pull-request' })).toBe('allow');
+    expect(decide(call('made up'), {}, true)).toBe('deny');
+    expect(decide(call('made up'), { deliver: 'local' })).toBeNull();
+  });
+
+  it('the other clients read the same yes (approval/hostOwner.js)', () => {
+    const HO = require('../../../../plugin/scripts/orchestrator/lib/approval/hostOwner.js');
+    const yes = (said: string, deliver: string) => {
+      wired('ja', 'u-o', { asked: ASK });
+      const root = dirs.at(-1)!;
+      return HO.saidYes(call(said), { transcript: join(root, 'session.jsonl'), folder: join(root, 'data'), config: { merge: { deliver }, approvals: {} } });
+    };
+    expect(yes('ja', 'pull-request')).toBe(true);
+    expect(yes('made up', 'pull-request')).toBe(false);
+    expect(yes('ja', 'local')).toBe(false);
+  });
+
+  it('a queue agent never passes it', () => {
+    const agent = { baseBranch: 'main', branchPrefix: 'queue/', mainSession: false, agentType: 'track', tool: 'Bash', branch: 'queue/T-1' };
+    expect(PG.assess(call('ja'), agent)?.decision).toBe('deny');
   });
 });
 

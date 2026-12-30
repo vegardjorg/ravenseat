@@ -50,6 +50,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - When an unfinished delivery comes in again, reviewers read only what is new since their last review, with the findings that are still open.
 - An edit, a cancel or a decline on the board shows at once with a "Saving …" mark and is saved in the background; a refused save puts the old value back, says why and keeps what you wrote.
 
+### Hardened
+- When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).
+
 ## 0.37.0 (2026-12-29)
 
 ### Added

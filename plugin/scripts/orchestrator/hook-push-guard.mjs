@@ -1009,6 +1009,8 @@ export function decideShell(p, ctx = {}) {
   // session) or deny (queue agent). The main session stops here: the other rules would run on defaults that are not
   // the project's. A queue agent goes on through the rules below, which do not depend on the config (it never
   // pushes, runs only the allowed queue commands, has no network).
+  // SECRET-YES-1: except a line that can hold a merge --allow-secret, which may send a branch whatever the config says.
+  const secretShaped = !guarded && [/allow-/i, /secret/i].every((re) => re.test(command.replace(/['"`\\^]/g, '')));
   if (k.configError) {
     const answer = require('./lib/configGuard.js').answerForHook(command, k.configError, guarded);
     // REV-L1: the main session's config-error ask goes through away mode like every other ask.
@@ -1031,7 +1033,7 @@ export function decideShell(p, ctx = {}) {
         : null;
     const shown = answer ? require('./lib/approvalAsk.js').forMode({ ...answer, rule: 'config-error' }, p.permissionMode, { away: awayCfg }) : null;
     if (shown) return out(shown.decision, `push-guard: ${shown.reason}`, 'config-error');
-    if (!guarded) return quiet({ plain: true });
+    if (!guarded && !secretShaped) return quiet({ plain: true });
   }
   // A guarded agent printing secrets (lib/secretReads.js, guards.secretReads): "log" (default) records one row and
   // lets the command go on through the rules below; "block" denies it with the hint to reference the variable.
@@ -1085,7 +1087,7 @@ export function decideShell(p, ctx = {}) {
   // gh1 round 5 (owner decision): a main-session gh line is read on whatever approvals.ask says.
   const maybeOverride =
     !guarded &&
-    ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command) || powerShaped(command));
+    ((approvalsOn && OVERRIDE_SHAPED.test(command)) || queueWorkAsk || secretShaped || GH_SHAPED.test(command) || /--post\b/i.test(command) || GRANT_SHAPED.test(command) || powerShaped(command));
   // A gh line of any subagent, also with quotes or escapes inside the word, which the shell takes out (rule live-issue).
   const ghOfAgent = (Boolean(agentType) || agentGuard.subagent) && (/\bgh\b/i.test(command) || /\bgh\b/i.test(command.replace(/[\\`^]\r?\n|['"`\\^]/g, '')));
   if (!gitContext && !guarded && !maybeOverride && !ghOfAgent) return quiet();
@@ -1339,6 +1341,7 @@ export function decideShell(p, ctx = {}) {
         ? {
             ask: approvalsOn,
             queueWork: queueWorkAsk,
+            deliver: k.configError ? null : (k.merge?.deliver ?? null),
             ownerLineMode: k.approvals?.ownerLine,
             protectedGrantDialog: k.approvals?.protectedGrantDialog,
             ownerAssent: k.approvals?.assent ?? 'loose',

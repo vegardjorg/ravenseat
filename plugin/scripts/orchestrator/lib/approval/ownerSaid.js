@@ -176,19 +176,48 @@ function readingBindsLine(reading, lineText, ids) {
 const OWNER_FLAGS = Object.freeze(['--allow-guard', '--allow-unreviewed']);
 
 /**
+ * SECRET-YES-1: with merge.deliver pull-request a merge sends the branch to GitHub, which no one can take back, so this flag
+ * needs the owner's line there. findings.js puts the mode on the call (`deliver`): none or 'local' is local, any other word
+ * or null (unread) counts as pull-request.
+ */
+const SECRET_FLAG = '--allow-secret';
+const sendsBranch = (call) => call?.deliver !== undefined && call.deliver !== 'local';
+function secretCall(call, o) {
+  return o?.rule === 'override-flag' && String(call?.name ?? '') === 'merge' && sendsBranch(call) && (o.flags ?? []).map(String).includes(SECRET_FLAG);
+}
+
+/** The codes of findings (lib/secretScan.js holdCode) a text names, each once. */
+const secretCodes = (text) => [...new Set(String(text ?? '').toLowerCase().match(/\bsecret [0-9a-f]{12}\b/g) ?? [])];
+/**
+ * The question to put to the owner about the findings in one task: a plain yes to it is enough (assent.js yesCovers). null when
+ * the text does not name the one code: a yes to a question without it does not count.
+ */
+function secretQuestion(id, text) {
+  const [code, ...more] = secretCodes(text);
+  return code && !more.length ? `Is the possible secret in ${id} (${code}) a false alarm?` : null;
+}
+
+/**
  * OWNER-GUARD-NODIALOG-1: true when this override-flag call (calls.js overrideOf rule override-flag) is a merge whose
- * every override flag is in OWNER_FLAGS and whose every --by (if any) is exactly owner. Such a call passes on the
- * owner's fresh line quoted in --owner-said (one pass per line and call) and is denied, never asked, otherwise.
+ * every override flag is in OWNER_FLAGS, or the one flag of a secretCall, and whose every --by (if any) is exactly owner.
+ * Such a call passes on the owner's fresh line quoted in --owner-said (one pass per line and call) and is denied, never
+ * asked, otherwise.
  */
 function flagOwnerCall(call, o) {
   if (o?.rule !== 'override-flag' || String(call?.name ?? '') !== 'merge') return false;
   const flags = Array.isArray(o.flags) ? o.flags.map(String) : [];
-  if (!flags.length || !flags.every((f) => OWNER_FLAGS.includes(f))) return false;
+  const own = secretCall(call, o) ? [SECRET_FLAG] : OWNER_FLAGS;
+  if (!flags.length || !flags.every((f) => own.includes(f))) return false;
   return byValues((call.args ?? []).map(String)).every((v) => v === 'owner');
 }
 
 module.exports = {
   OWNER_FLAGS,
+  SECRET_FLAG,
+  sendsBranch,
+  secretCall,
+  secretCodes,
+  secretQuestion,
   flagOwnerCall,
   hashOf,
   OWNER_SAID_FLAG,
