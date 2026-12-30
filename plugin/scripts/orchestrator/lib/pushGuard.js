@@ -486,26 +486,111 @@ function ghWriteFinding(command, read, { mainOnly = false, releaseYes = null, ma
       reason: `Approval: \`${shown}\` is not a gh read, so it may write to GitHub with the owner's login (a post, an edit, a merge, a run or the token).${why} ${GH_ASK_TAIL}`,
     };
   }
-  // Fix round 1 item 6: gh run in a way the reading does not follow.
-  // fix round 2 item 3: commit messages are left out of the count (withoutCommitText); item 4: `which gh` is a lookup.
+  if (ghHidden(command, read))
+    return {
+      decision: 'ask', rule: 'gh-write', approval: true,
+      reason:
+        'Approval: the line runs gh in a way the guard cannot read (a variable, Start-Process, xargs, npx …), so it may ' +
+        `write to GitHub with the owner's login.${why} ${GH_ASK_TAIL}`,
+    };
+  return null;
+}
+
+/**
+ * Does the line run gh in a way the reading does not follow? Commit messages are left out of the count (withoutCommitText), and
+ * `which gh` is a lookup.
+ */
+function ghHidden(command, read) {
   const words = (withoutCommitText(command).match(GH_WORD) || []).length;
   const seen = Math.max(0, ...(read.readings ?? [read.commands]).map((cs) => cs.filter((c) => c.word === 'gh').length));
   const lookups = read.commands.filter((c) => LOOKUP_WORDS.has(c.word)).length;
-  if (words > seen + lookups) {
-    const runner = read.commands.some(
-      (c) =>
-        c.word !== 'gh' && c.word !== 'git' && !READ_WORDS.has(c.word) && !LOOKUP_WORDS.has(c.word) &&
-        c.t.slice(c.i0 + 1).some((x) => SC.commandWord(x) === 'gh'),
-    );
-    if (runner || !SC.fullyRead(command, read))
-      return {
-        decision: 'ask', rule: 'gh-write', approval: true,
-        reason:
-          'Approval: the line runs gh in a way the guard cannot read (a variable, Start-Process, xargs, npx …), so it may ' +
-          `write to GitHub with the owner's login.${why} ${GH_ASK_TAIL}`,
-      };
+  if (words <= seen + lookups) return false;
+  const runner = read.commands.some(
+    (c) =>
+      c.word !== 'gh' && c.word !== 'git' && !READ_WORDS.has(c.word) && !LOOKUP_WORDS.has(c.word) &&
+      c.t.slice(c.i0 + 1).some((x) => SC.commandWord(x) === 'gh'),
+  );
+  return runner || !SC.fullyRead(command, read);
+}
+
+// The live issue (ISSUE-CHECK-2). A task that came from an issue is built from the text the owner saw before the yes. The issue can
+// be changed by a stranger at any time after that, so its track never reads it. An allow-list: the gh groups that show no issue.
+const GH_NO_ISSUE = new Set(['run', 'pr', 'repo', 'release', 'workflow', 'auth', 'version', 'help', '--version', '--help', '-h']);
+const GH_NO_ISSUE_SEARCH = GH_READ.search.filter((x) => x !== 'issues');
+/** May this gh command (its words after gh) show an issue? A flag before the group, or an unknown or empty group, counts as yes. */
+const mayShowIssue = (args) => {
+  if (!args.length) return false;
+  const [group, sub] = [args[0], args[1]].map((x) => String(x ?? '').toLowerCase());
+  return group === 'search' ? !GH_NO_ISSUE_SEARCH.includes(sub) : !GH_NO_ISSUE.has(group);
+};
+
+/**
+ * Where the task of a track came from (lib/githubIssues.js originOf): the started tasks of this branch, or the one it is named
+ * after. 'unknown' when there is no branch, no such task or no queue that can be read. file default: as taskIdsOnBranch.
+ */
+function taskOriginOn(branch, prefix, { file } = {}) {
+  if (!branch) return 'unknown';
+  try {
+    const f = file ?? path.join(require('./queueConfig.js').dataFolder(), 'queue.json');
+    const queue = require('./stateFile.js').parseJson(fs.readFileSync(f, 'utf8'));
+    const mine = queue.tasks.filter((t) => ['running', 'review'].includes(t?.status) && (t.branch ? t.branch === branch : `${prefix}${t.id}` === branch));
+    if (!mine.length) return 'unknown';
+    const { originOf } = require('./githubIssues.js');
+    const tasks = [...queue.tasks, ...require('./queueArchive.js').notInQueue(queue, path.dirname(f))];
+    const plans = () => require('./stateFile.js').parseJson(fs.readFileSync(path.join(path.dirname(f), 'plans.json'), 'utf8'));
+    const from = mine.map((t) => originOf(t, tasks, plans));
+    return ['issue', 'unknown', 'plugin'].find((x) => from.includes(x)) ?? 'other';
+  } catch {
+    return 'unknown'; // error-ignored: the caller refuses then
   }
-  return null;
+}
+
+/** gh as a word of the line, also after a character GH_WORD does not know (`!gh` in a git alias). */
+const GH_NAMED = /(?<![\w.-])gh(?:\.(?:exe|cmd|bat))?(?![\w./\\-])/i;
+/** A word that is gh, or a command line in one word with gh as one of its commands (`watch "gh issue view 4"`). */
+const GH_CARRIED = /(?:^|[;&|(!\n])\s*(?:[^\s"'`;&|]*[\\/])?gh(?:\.(?:exe|cmd|bat))?(?=$|\s)/i;
+/** The queue commands that run the words they are given. What add --done and bisect --cmd are given is read as a command of its own. */
+const QUEUE_RUNS_WORDS = new Set(['heavy', 'run']);
+/** Does this program, which is not gh, get gh to run? One that only reads or looks up does not, nor git with a message or a search. */
+function carriesGh(c) {
+  if (c.word === 'gh' || READ_WORDS.has(c.word) || LOOKUP_WORDS.has(c.word)) return false;
+  let words = c.t.slice(c.i0 + 1).map(String);
+  if (c.word === 'git') {
+    const sub = SC.gitInvocation(c.t, c.i0)?.sub;
+    const at = words.indexOf(String(sub));
+    // The options before the subcommand can set a program (`-c alias.x='!gh …'`), whatever the subcommand is.
+    if (at >= 0 && (sub === 'commit' || READ_GIT.has(sub))) words = words.slice(0, at);
+  }
+  // A queue call only stores or shows its text (a question that names the refused command). The words before its arguments stay.
+  const call = SC.queueCall(c.t, c.i0);
+  if (call && !QUEUE_RUNS_WORDS.has(call.name)) words = words.slice(0, words.length - call.args.length);
+  return words.some((x) => GH_CARRIED.test(x.replace(/^[\w.-]+=/, '')));
+}
+/**
+ * Does the line name gh in a way that may run it unseen: a program carries it, or the line cannot be read in full? Nothing is
+ * counted, so no other word of the line can make up for a hidden gh. A commit message is left out only in a line of git alone.
+ */
+function ghUnseen(command, read) {
+  const commands = read.all ?? read.commands;
+  if (commands.some(carriesGh)) return true;
+  if (SC.fullyRead(command, read)) return false;
+  const text = commands.every((c) => c.word === 'git' || c.word === 'cd') ? withoutCommitText(command) : String(command);
+  return GH_NAMED.test(text) || GH_NAMED.test(text.replace(/[\\`^]\r?\n|['"`\\^]/g, ''));
+}
+
+/** The finding for a track whose task came from an issue, or whose origin cannot be read, and that may read an issue; else null. */
+function liveIssueFinding(command, read, lost, context) {
+  const args = [...read.commands.filter((c) => c.word === 'gh'), ...lost].map((c) => c.t.slice(c.i0 + 1).map(String));
+  const shown = args.some(mayShowIssue);
+  if (!shown && !ghUnseen(command, read)) return null;
+  const prefix = context.branchPrefix ?? 'queue/';
+  // Read after the line is: each read of the branch is a git call in the hook.
+  if (!isTrackAgent(context.agentType) && !String(context.branch ?? '').startsWith(prefix)) return null;
+  const from = (context.taskOrigin ?? (() => taskOriginOn(context.branch, prefix)))();
+  if (from === 'other' || from === 'plugin') return null;
+  const why = from === 'issue' ? 'This task came from an issue' : 'The guard cannot read if this task came from an issue';
+  const unseen = shown ? '' : ' The guard cannot see what gh does in this line: write a gh command that shows no issue (`gh run view 1`) alone, word for word, and a commit message that names gh in a file (`git commit -F <file>`).';
+  return { decision: 'deny', rule: 'live-issue', reason: withNext(`${why}, so its track does not read issues with gh: the task text is what the owner said yes to.${unseen} Ask instead.`, askNext(context)) };
 }
 
 /** The name in an npm package spec: "@scope/name@1.2" gives "@scope/name", "name@^1" gives "name". null = path/URL/git. */
@@ -1393,6 +1478,11 @@ function agentQueueReason(call, where = {}) {
   // plain, and so must any flag once those characters are gone; --by takes only a plain name.
   if (name && !/^[A-Za-z0-9-]+$/.test(name))
     return withNext(`\`${shown}\`: a queue agent writes the command name plainly (no backslash, \`$\`, quote or backtick).`, plainCall(call.args));
+  // OWNER-SAID (lib/approval/ownerSaid.js): the owner's line and how it was read are the main session's to record. Before the
+  // help check, on every word after the program: the CLI takes the flag and its value out, so `--reading -h` is no call for help.
+  const said = where.words.map((x) => String(x).split('=')[0]).find((x) => x === '--owner-said' || x === '--reading');
+  if (said)
+    return withNext(`A queue agent never speaks for the owner: leave \`${said}\` out (\`${shown}\`); ask the owner with ravenseat question.`, askNext(where));
   if (onlyHelp(call, where)) return null;
   const escaped = call.args.find((x) => {
     const flagName = String(x).split('=')[0];
@@ -1420,10 +1510,6 @@ function agentQueueReason(call, where = {}) {
     if (['owner', 'theboard'].includes(String(who ?? '').trim().toLowerCase()) || !PLAIN.test(String(who ?? '')))
       return withNext(`A queue agent never acts as the owner (\`--by ${who}\`, --by takes a plain name); ask the owner with ravenseat question.`, askNext(where));
   }
-  // OWNER-SAID (lib/approvalAsk.js ownerSaidSplit): the owner's confirming chat line is the main session's to record; a
-  // queue agent never quotes the owner, even on a command where the change log would not keep it.
-  if (call.args.some((x) => x === '--owner-said' || String(x).startsWith('--owner-said=')))
-    return withNext('A queue agent never records the owner\'s word (`--owner-said`); ask the owner with ravenseat question.', askNext(where));
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
   if (where.relaxed) {
@@ -1871,6 +1957,8 @@ const OVERRIDE_SHAPED = /--allow-|--force|--i-understand|--key-file|--post\b|--(
  *   trackTaskIds?: () => string[]  RV-OF1: the ids of the tasks whose `branch` is this branch, for a track's
  *                                  `edit <id> --add-files` (trackAddFilesReason); default taskIdsOnBranch (queue.json),
  *                                  read only for such a call whose id is not the branch name's,
+ *   taskOrigin?: () => string      where the track's task came from: 'issue', 'plugin', 'other' or 'unknown' (default
+ *                                  taskOriginOn, queue.json). Read only for a gh command that may show an issue,
  *   mainSession?: boolean          the call came from the main session (no agent_id); default: no agentType,
  *   tool?: string                  the hook's tool_name (Bash, PowerShell, Monitor); 'PowerShell' reads expression
  *                                  statements as PowerShell does, for the main session only (pg2 R2); 'Bash' reads a
@@ -1969,7 +2057,8 @@ function assess(line, context = {}) {
   // deny (guarded agents), since a gh write the reading lost got no rule at all.
   // fix round 2 item 3: a lost piece that is a gh read is no write. Fix round 2 item 1: gh anywhere in a line with a
   // heredoc or here-string the reading cannot pair is treated as lost too (fail closed).
-  const lostGh = lostCalls(command, read, GH_CALL_START, ghKey).filter((p) =>
+  const allLostGh = lostCalls(command, read, GH_CALL_START, ghKey);
+  const lostGh = allLostGh.filter((p) =>
     guarded ? ghFinding(p.t, p.i0) !== null : !ghMainRead(p.t.slice(p.i0 + 1).map(String)),
   );
   const unpairedGh = read.unsure.includes(SC.HEREDOC_UNPAIRED) && (command.match(GH_WORD) || []).length > 0;
@@ -2211,7 +2300,7 @@ function assess(line, context = {}) {
 
     if (guarded) {
       const call = SC.queueCall(t, i0);
-      const reason = call ? agentQueueReason(call, { branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules, viaCli: viaCli(t, i0, moved ? null : context.cwd || process.cwd()) }) : null;
+      const reason = call ? agentQueueReason(call, { words: t.slice(i0 + 1), branch: context.branch, branchPrefix: context.branchPrefix, trackTaskIds: context.trackTaskIds, moved, relaxed: !agentRules, viaCli: viaCli(t, i0, moved ? null : context.cwd || process.cwd()) }) : null;
       if (['cd', 'pushd', 'popd', 'chdir', 'set-location', 'push-location', 'pop-location', 'sl'].includes(String(SC.commandWord(t[i0])).toLowerCase())) moved = true;
       if (reason) findings.push({ decision: 'deny', rule: 'queue-command', reason });
       // FR-86: a script the name check did not find, read by its place and content (queueRules off: relaxed, no check).
@@ -2365,6 +2454,9 @@ function assess(line, context = {}) {
       else if (network === 'ask') findings.push({ ...f, decision: 'ask' });
       else if (network === 'deny') findings.push(f);
   }
+  // Whatever guards.agentNetwork says: a track, or any subagent on a track branch, whose task came from an issue.
+  const live = subagent ? liveIssueFinding(command, read, allLostGh, context) : null;
+  if (live) findings.push(live);
   // The main session's overrides (lib/approvalAsk.js, approvals.ask): merge with --allow-* or --force*, --i-understand,
   // --by owner, the owner's own acceptances and the board's API get Claude Code's permission dialog. A queue agent is
   // denied all of them above; V1 (P0-3): an unguarded subagent gets the main session's dialog.
@@ -2593,6 +2685,7 @@ module.exports = {
   AGENT_QUEUE_COMMANDS,
   internalScriptCopy,
   taskIdsOnBranch,
+  taskOriginOn,
   readEnvironment,
   isCommand,
   isTrackAgent,

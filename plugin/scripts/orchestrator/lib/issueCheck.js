@@ -211,7 +211,18 @@ function dropOldCopies({ tmp = os.tmpdir(), isAlive = (pid) => require('./pidIde
 // ---- The counts ------------------------------------------------------------------------------------------------------------------
 
 /** noCopy: the last round could not make its copy. down: it ended after DOWN_MAX failures in a row. Both are a fault of no single issue. */
-const emptyRuns = () => ({ version: 1, round: null, noCopy: false, down: false, runs: [], told: [], cost: { runs: 0, usd: 0 } });
+const emptyRuns = () => ({ version: 1, round: null, noCopy: false, down: false, runs: [], told: [], cost: { runs: 0, usd: 0 }, assess: null });
+const costOf = (v) => (Number.isInteger(v?.runs) && Number.isFinite(v?.usd) ? { runs: v.runs, usd: v.usd } : { runs: 0, usd: 0 });
+/**
+ * The last assessment (lib/issueAssess.js), rebuilt, or null. seen: "<id> <time of its check>" of each item an assessment is done
+ * with. tried: the same of each that was sent once and has no answer, so it gets one more try. A time that cannot be read is one of now.
+ */
+function cleanAssessRun(v) {
+  if (!isObject(v)) return null;
+  const outcome = ['started', 'done'].includes(v.outcome) || Object.hasOwn(WHY, String(v.outcome)) ? v.outcome : 'error';
+  const marks = (list) => (Array.isArray(list) ? list : []).filter((x) => typeof x === 'string');
+  return { at: GI.isoOrNull(v.at) ?? new Date().toISOString(), outcome, seen: marks(v.seen), tried: marks(v.tried), cost: costOf(v.cost) };
+}
 const authorOf = (item) => String(item.author ?? '').toLowerCase();
 
 /**
@@ -239,7 +250,8 @@ function readRuns(folder) {
     out.runs.push({ id: String(r.id), author: String(r.author ?? ''), at: GI.isoOrNull(r.at) ?? new Date().toISOString(), outcome, cost: Number.isFinite(r.cost) ? r.cost : null });
   }
   out.told = (Array.isArray(j.told) ? j.told : []).filter((x) => typeof x === 'string');
-  if (Number.isInteger(j.cost?.runs) && Number.isFinite(j.cost?.usd)) out.cost = { runs: j.cost.runs, usd: j.cost.usd };
+  out.cost = costOf(j.cost);
+  out.assess = cleanAssessRun(j.assess);
   return out;
 }
 
@@ -495,7 +507,8 @@ async function checkItem({ folder, tree, item, fetchText, transport = require('.
     const x = Object.hasOwn(s.items, id) ? s.items[id] : null;
     if (!x) return null;
     if (x.check?.suspicious) check = ST.cleanCheck({ ...check, suspicious: true });
-    return { ...s, items: { ...s.items, [id]: { ...x, check } } };
+    // An assessment was made from the check before this one.
+    return { ...s, items: { ...s.items, [id]: { ...x, check, assess: null } } };
   });
   return done('checked', cost, check);
 }
@@ -598,9 +611,17 @@ function standing(x, { data, now, on, why }) {
   return { kind: 'waiting', why: limit ? WHY[limit] : data.noCopy ? WHY['no-copy'] : data.down ? DOWN_WHY : 'it waits for the next round', changed };
 }
 
+/** The last assessment for the page: { why, again, usd }: why it failed, or null, is an issue tried once more, and the average cost of one, or null. */
+function assessFacts(run, now) {
+  if (!run) return { why: null, again: false, usd: null };
+  const gone = run.outcome === 'started' && now - msOf(run.at) >= GONE_MS;
+  const why = gone ? WHY.gone : run.outcome === 'not-read-only' ? 'the session had a tool, and this needs none, so it was stopped' : (WHY[run.outcome] ?? null);
+  return { why, again: run.tried.length > 0, usd: run.cost.runs ? run.cost.usd / run.cost.runs : null };
+}
+
 /**
- * What the Issues page shows of the checks: { on, why, turnOn, busy, counts, unread, cost, states }. counts: how many open issues
- * are of each kind; with `unread` they add up to what the sources gave. cost: the average in dollars and of how many runs.
+ * What the Issues page shows of the checks: { on, why, turnOn, busy, counts, unread, cost, states, assess }. counts: how many open
+ * issues are of each kind; with `unread` they add up to what the sources gave. cost: the average in dollars and of how many runs.
  */
 function pageInfo({ folder, config, store, sources, now = Date.now(), find, clients, cli = 'ravenseat' }) {
   const on = isOn(config);
@@ -631,7 +652,8 @@ function pageInfo({ folder, config, store, sources, now = Date.now(), find, clie
     unread: sources.reduce((n, id) => n + (store.sources[id]?.unread ?? 0), 0),
     cost: data?.cost.runs ? { usd: data.cost.usd / data.cost.runs, runs: data.cost.runs } : null,
     states,
+    assess: assessFacts(data?.assess, now),
   };
 }
 
-module.exports = { RUNS_FILE, MODEL, DAY_MAX, AUTHOR_MAX, CALLS_MAX, WHY, SUSPICIOUS, isOn, readerFor, readableFiles, makeTree, dropOldCopies, readRuns, preparedText, checkItem, isChanged, due, runRound, suspiciousNews, pageInfo };
+module.exports = { RUNS_FILE, MODEL, DAY_MAX, AUTHOR_MAX, CALLS_MAX, DAY_MS, RUN_MS, STOP_WAIT_MS, COPY_NAME, AT, WHY, SUSPICIOUS, isOn, readerFor, gitIn, readableFiles, makeTree, dropOldCopies, readRuns, changeRuns, readOnce, readAnswer, preparedText, checkItem, isChanged, due, runRound, suspiciousNews, pageInfo };

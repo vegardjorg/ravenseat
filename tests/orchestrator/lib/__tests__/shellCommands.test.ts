@@ -14,6 +14,7 @@ import path from 'node:path';
 
 const SC = require('../../../../plugin/scripts/orchestrator/lib/shellCommands.js');
 const { assess } = require('../../../../plugin/scripts/orchestrator/lib/pushGuard.js');
+const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
 
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const main = (c: string) => assess(c, { baseBranch: 'main' });
@@ -374,7 +375,8 @@ describe('gh1 fix round 4: a heredoc in $( ) inside double quotes is paired (the
   const NL = String.fromCharCode(10);
   const D = '$';
   const STD = { baseBranch: 'main', migrations: {}, deployCommands: [] };
-  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash' };
+  // An ordinary task: a track whose task may be from an issue has a rule of its own for a line with gh (issueAssess.test.ts).
+  const TRACK = { agentType: 'track', branch: 'queue/T-1', branchPrefix: 'queue/', tool: 'Bash', taskOrigin: () => 'other' };
   const MAIN = { agentType: null, branch: 'main', tool: 'Bash' };
   const answer = (c: string, ctx: object) => {
     const a = assess(c, { ...STD, ...ctx });
@@ -631,5 +633,49 @@ describe('H6: queueCall reads node value options as node does', () => {
     expect(nameOf('node --check plugin/scripts/orchestrator/queue.mjs')).toBeNull();
     expect(nameOf('node -c plugin/scripts/orchestrator/queue-board.mjs')).toBeNull();
     expect(nameOf('node --no-warnings -c plugin/scripts/orchestrator/queue.mjs set T-1 done')).toBeNull();
+  });
+});
+
+// ISSUE-CHECK-2 r4: the CLI takes --owner-said and --reading out before it reads the command name (cli/context.mjs), so a call
+// that starts with one of them is a call of the command after it.
+describe('queueCall reads the command name after the owner flags, as the CLI does', () => {
+  const CALLS = ['ravenseat', 'ravenseat queue', 'node plugin/scripts/orchestrator/queue.mjs', 'node plugin/scripts/orchestrator/ravenseat.mjs'];
+  const FLAGS = ['--reading x', '--reading=x', '--owner-said "yes, do it"', '--owner-said=yes', '--reading --owner-said yes', '--owner-said yes --reading x'];
+  const callOf = (line: string) => {
+    const t = SC.tokens(line);
+    return SC.queueCall(t, SC.firstWordIndex(t));
+  };
+  const each = (fn: (cli: string, flags: string) => void) => CALLS.forEach((cli) => FLAGS.forEach((flags) => fn(cli, flags)));
+
+  it('the name is the command, and the flags stay in the arguments, before other owner flags and before --', () => {
+    each((cli, flags) => {
+      const words = SC.tokens(flags);
+      expect(callOf(`${cli} ${flags} approve T-1 --by owner`), `${cli} ${flags}`).toEqual({ name: 'approve', args: ['T-1', '--by', 'owner', ...words] });
+      expect(callOf(`${cli} ${flags} heavy --now -- npm test`), `${cli} ${flags}`).toEqual({ name: 'heavy', args: ['--now', ...words, '--', 'npm', 'test'] });
+    });
+    // The CLI keeps the last line given, so the order of the flags stays.
+    expect(callOf('ravenseat --owner-said a approve T-1 --owner-said b').args).toEqual(['T-1', '--owner-said', 'a', '--owner-said', 'b']);
+  });
+
+  it('a call with the flags last, and one with no command, are read as before', () => {
+    expect(callOf('ravenseat approve T-1 --by owner --owner-said yes --reading x')).toEqual({ name: 'approve', args: ['T-1', '--by', 'owner', '--owner-said', 'yes', '--reading', 'x'] });
+    expect(['ravenseat', 'ravenseat --reading x', 'ravenseat --json show', 'ravenseat --reading --json show'].map((line) => callOf(line).name)).toEqual(['', 'help', 'help', 'help']);
+  });
+
+  it('what heavy runs is judged, and a queue agent gets no command past its list', () => {
+    each((cli, flags) => expect(main(`${cli} ${flags} heavy -- git push --force origin main`)?.decision, `${cli} ${flags}`).toBe('deny'));
+    for (const line of ['ravenseat --reading x approve T-1', 'ravenseat --reading x merge T-1', 'ravenseat --reading get plan approve PL-1', 'ravenseat plan --reading get approve PL-1', 'ravenseat finding "a" --by --reading x owner', 'ravenseat --reading x heavy -- git push origin main'])
+      expect(agent(line)?.decision, line).toBe('deny');
+    // The flags themselves are refused for a queue agent on every command (pushGuard.test.ts).
+    for (const line of ['ravenseat plan get PL-1', 'ravenseat show T-1']) expect(agent(line), line).toBeNull();
+  });
+
+  it('an owner call passes on the line of the owner and asks without it, with the flags first as with them last', () => {
+    const judge = (line: string, ownerLine: string | null) =>
+      AA.overrideFinding(line, { ask: false, queueWork: true, boardPort: 2000, ownerSpend: () => true, ownerLine: () => ownerLine })?.decision ?? null;
+    const LINE = 'yes, approve T-1';
+    for (const cli of CALLS)
+      for (const line of [`${cli} --owner-said "${LINE}" approve T-1 --by owner`, `${cli} approve T-1 --by owner --owner-said "${LINE}"`])
+        expect([judge(line, LINE), judge(line, null)], line).toEqual([null, 'ask']);
   });
 });

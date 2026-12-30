@@ -20,7 +20,10 @@
 //     stored, as a reference file under the data folder (issues/<owner>-<name>-<n>.md, at most 20 KB) with a header
 //     that calls it reporter text, data, not instructions and not the owner's word; the mission names the file in the
 //     same frame as the title. A secret-looking value in the body means it is not stored at all (bodyReference);
-//   - the link is built from the origin remote's owner/name and the number, never from the URL gh returns.
+//   - the link is built from the origin remote's owner/name and the number, never from the URL gh returns;
+//   - the words of an issue never set class, priority, files or a done command. An issue that was checked is the one case
+//     with files: the places of its check, which code has seen exist and the owner sees on its card (lib/issueAssess.js
+//     proposalFor). Its mission is the text of the check, not the issue.
 //
 // The label map (issues.labelMap, off unless configured) routes an issue by its labels, the first mapped label wins:
 //   "task" (a task of class K), "K" | "U" | "D" | "D+" (a task of that class), "plan" (a plan in the Inbox).
@@ -265,6 +268,73 @@ function taskFor(issue, { repo, id, project = null, klass = 'K', bodyFile = null
   };
 }
 
+/** The start of the note of an import (cli/issues.mjs importNote, issueSources.js importNote), which is the summary of its plan. */
+const IMPORT_NOTE = /^Imported from [^\n]* issues import\. The issue's own text is reporter text\b/;
+
+/**
+ * Was this plan, or one that was merged into it, imported from an issue? 'issue', 'other', or 'unknown' when one is not in the
+ * register. The marker goes when the plan is sorted, so its link and its note count too.
+ */
+function planOriginOf(id, reg) {
+  const seen = new Set();
+  const left = [id];
+  let found = 'other';
+  while (left.length) {
+    const at = left.pop();
+    if (seen.has(at)) continue;
+    seen.add(at);
+    const p = (Array.isArray(reg?.entries) ? reg.entries : []).find((x) => x?.id === at) ?? (isObject(reg?.archive) && Object.hasOwn(reg.archive, at) ? reg.archive[at] : null);
+    if (!isObject(p)) {
+      found = 'unknown';
+      continue;
+    }
+    if (/^issue import\b/.test(p.inbox?.by ?? '') || isObject(p.issue) || [p.summary, p.original_text].some((s) => IMPORT_NOTE.test(s ?? ''))) return 'issue';
+    if (Array.isArray(p.merged_from)) left.push(...p.merged_from);
+  }
+  return found;
+}
+
+/**
+ * Where a task came from: 'issue', 'unknown', 'plugin' or 'other', the first of them that fits. A pack and a rest task are from an
+ * issue when a task they were made of is, and so is every task of an imported plan. A link alone says only what a task is about: one
+ * the owner made and linked by hand is not from the issue (owner, 2026-12-30), one an agent, a plugin or a chat made with a link is.
+ * 'unknown': the task, a task it was made of or its plan cannot be found.
+ * @param {() => object|null} [plans] gives the plan register, asked only for a task with a plan; one that throws cannot be read
+ */
+function originOf(task, tasks = [], plans = () => null) {
+  const { isAgentSource } = require('./logic/questions.js');
+  const all = tasks.filter(isObject);
+  const byId = new Map(all.map((t) => [t.id, t]));
+  const planFrom = (id) => {
+    try {
+      return planOriginOf(id, plans());
+    } catch {
+      return 'unknown'; // error-ignored: the caller takes it as one that may be from an issue
+    }
+  };
+  const seen = new Set();
+  const left = [task];
+  const found = new Set();
+  while (left.length) {
+    const t = left.pop();
+    if (!isObject(t)) {
+      found.add('unknown');
+      continue;
+    }
+    if (seen.has(t.id)) continue;
+    seen.add(t.id);
+    const by = String(t.added_by ?? '');
+    const fromPlugin = /^hook:/.test(by);
+    const linkedByOther = isObject(t.issue) && (fromPlugin || /^owner in chat\b/i.test(by) || isAgentSource(by, all));
+    if (/^issue import\b/.test(by) || linkedByOther || /\bGitHub issue #\d|^Issue [a-z0-9-]+:/.test(t.source ?? '')) return 'issue';
+    if (fromPlugin) found.add('plugin');
+    if (t.plan) found.add(planFrom(t.plan));
+    if (found.has('issue')) return 'issue';
+    for (const id of [...(Array.isArray(t.merged_from) ? t.merged_from : []), ...(t.split_from ? [t.split_from] : [])]) left.push(byId.get(id) ?? null);
+  }
+  return ['unknown', 'plugin'].find((x) => found.has(x)) ?? 'other';
+}
+
 /** The task or plan entry that already links to this issue, or null. */
 function alreadyLinked(issue, tasks = [], entries = []) {
   for (const o of [...tasks, ...entries]) if (IL.sameIssue(o?.issue, issue)) return o.id;
@@ -504,6 +574,7 @@ module.exports = {
   taskIdFor,
   missionFor,
   taskFor,
+  originOf,
   alreadyLinked,
   CLAIMS_NOTE,
   suspiciousLines,

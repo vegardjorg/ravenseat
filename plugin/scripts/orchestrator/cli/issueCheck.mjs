@@ -5,7 +5,8 @@
 //   ravenseat issues check [<n> ...] [--background] [--quiet] [--json]
 //        with no issue named: every fetched one that waits, within the limits of a day. Named ones go past the limits per
 //        author and per issue, never past the 20 a day. --background starts it and does not wait. `issues poll` starts it so
-//        after a fetch that brought something to check. Exit codes: 0 done, also when an issue got no check; 1 no round was run.
+//        after a fetch that brought something to check. A round of all that wait ends with one assessment of what was checked
+//        since the last one, at most once a day (lib/issueAssess.js). Exit codes: 0 done, also when an issue got no check; 1 no round was run.
 // =============================================================
 
 import path from 'node:path';
@@ -16,6 +17,7 @@ import { ghRunner } from './ghRun.mjs';
 import { checkWords } from './issues.mjs';
 
 const IC = require('./lib/issueCheck.js');
+const IA = require('./lib/issueAssess.js');
 const GI = require('./lib/githubIssues.js');
 const IS = require('./lib/issueSources.js');
 const ST = require('./lib/issueStore.js');
@@ -39,18 +41,19 @@ export function kickCheck(words = []) {
   }
 }
 
-/** After a fetch of these sources: starts a round when the check is on and an issue may be checked now. */
+/** After a fetch of these sources: starts a round when the check is on and an issue may be checked, or the checked ones assessed, now. */
 export function checkAfterFetch(sources) {
   try {
-    if (!IC.isOn(CONFIG) || !IC.due({ folder: FOLDER, sources, now: Date.now() }).length) return false;
+    if (!IC.isOn(CONFIG)) return false;
+    if (!IC.due({ folder: FOLDER, sources, now: Date.now() }).length && !IA.dueItems({ folder: FOLDER, config: CONFIG, sources }).length) return false;
   } catch {
     return false; // error-ignored: the counts cannot be read, so nothing is started; the page says it
   }
   return kickCheck();
 }
 
-/** The text of an issue from its source, read again for this run and stored nowhere: { text, cut } or null. */
-function textFetcher(plugins) {
+/** The text of an issue from its source, read again for this run and stored nowhere: { text, cut } or null (also with its title from a plugin). */
+export function textFetcher(plugins) {
   const asked = new Map();
   return async (item) => {
     if (item.source === ST.GITHUB) {
@@ -99,7 +102,16 @@ export async function cmdCheck(ids, { json }) {
     fetchText: textFetcher(plugins),
     makeCopy: () => IC.makeTree({ root: GIT_ROOT, base: BASE, config: CONFIG }),
   });
-  if (json) console.log(JSON.stringify({ ok: r.outcome === 'done', ...r }));
+  // One assessment of what was checked since the last one, once a day. Not after a check of named issues: that one is about them.
+  let assessed = null;
+  if (!ids && r.outcome === 'done') {
+    try {
+      assessed = await IA.assessDue({ folder: FOLDER, tree: path.resolve(MAIN_TREE), config: CONFIG, sources, found });
+    } catch {
+      assessed = { outcome: 'error', why: 'the assessment could not be stored', assessed: [] }; // error-ignored: the checks stand; said below
+    }
+  }
+  if (json) console.log(JSON.stringify({ ok: r.outcome === 'done', ...r, ...(assessed ? { assessment: assessed } : {}) }));
   if (r.outcome !== 'done') {
     say(`ISSUES: none was checked: ${r.outcome === 'running' ? 'another round is running' : r.why}.`);
     process.exitCode = 1;
@@ -114,5 +126,7 @@ export async function cmdCheck(ids, { json }) {
     else if (!c.suspicious) say(`${nameOf(x.id)}: ${checkWords(c)}`);
   }
   if (r.ended) say(`ISSUES: ${r.ended}.`);
+  if (assessed?.outcome === 'done') say(`ISSUES: ${assessed.assessed.length} of the checked issues were compared with the project and with each other. The answer is on the board: Plans > Issues.`);
+  else if (assessed && assessed.outcome !== 'none') say(`ISSUES: the checked issues were not assessed: ${assessed.why}.`);
   for (const line of IC.suspiciousNews(FOLDER, { sources })) say(line);
 }

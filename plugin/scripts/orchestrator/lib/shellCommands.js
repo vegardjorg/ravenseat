@@ -1946,10 +1946,25 @@ const NODE_VALUE_OPTS = new Set([
 const CLI_ALIASES = { board: 'queue-board', takeover: 'queue-takeover' };
 
 /**
+ * The words after the CLI name with the command name first. The CLI takes --owner-said and --reading out before it reads the
+ * name (cli/context.mjs), so they may stand before it. They are kept, since the rules for an owner call read them: after the
+ * command's own words, before the next owner flag (the last one given counts) and before `--` (what heavy runs).
+ */
+function commandFirst(rest) {
+  const { ownerSaidSplit } = require('./approval/ownerSaid.js');
+  const at = rest.findIndex((_, i) => ownerSaidSplit(rest.slice(0, i + 1)).args.length > 0);
+  if (at <= 0) return rest; // the name is first, or there is none
+  const own = rest.slice(at);
+  const next = own.findIndex((x) => x === '--' || ownerSaidSplit([x]).args.length === 0);
+  const end = next < 0 ? own.length : next;
+  return [...own.slice(0, end), ...rest.slice(0, at), ...own.slice(end)];
+}
+
+/**
  * A call of the queue's own CLI: `ravenseat <command>`, `node …/ravenseat.mjs <command>`, `node …/queue.mjs <command>` or one of
  * the orchestrator's scripts (`node …/merge-track.mjs …`, `./gates.mjs`). Returns null, or { name, args }:
  * name = the queue command (show, merge …) or the script name (merge-track, gates …), '' for bare `ravenseat` (help);
- * args = the words after it.
+ * args = the words after it, with owner flags that stood before it (commandFirst).
  * @param {string[]} t @param {number} i0
  */
 function queueCall(t, i0) {
@@ -2003,6 +2018,7 @@ function queueCall(t, i0) {
   const cli = isCliName(script);
   if (cli || script === 'queue') {
     if (cli && rest[0] === 'queue') rest = rest.slice(1);
+    rest = commandFirst(rest);
     const first = rest[0] ?? '';
     const name = cli ? (CLI_ALIASES[first] ?? first) : first;
     return { name: name.startsWith('-') ? 'help' : name, args: rest.slice(1) };

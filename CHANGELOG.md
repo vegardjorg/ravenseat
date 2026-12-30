@@ -37,6 +37,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The page Team on the board, for the new plugin `team`: who waits for you, overlaps, and the shared tasks by responsible person. The guide for two people is in `plugin/docs/team.md`.
 - A model can check each fetched issue against the code and say on the Issues page what it is and where, off by default (`issues.check.enabled`). It can only read, in a copy of your tracked files.
 - Teams with a protected main can have each finished task delivered as its own pull request: set `merge.deliver` to `pull-request`, and `ravenseat merge <id>` runs the checks, sends only that task's branch and opens one ready pull request. Off by default.
+- With the check of issues on, the Issues page also says once a day which wishes fit the project and which issues may be the same, and a task from a checked issue is built from a text you see in full before your yes
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

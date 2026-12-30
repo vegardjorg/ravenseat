@@ -19,7 +19,10 @@
 //        --project: the tasks' project (default: the only project, or general, made on first use; lite: the tasks
 //        project). --dry shows what would be written.
 //        An item a plugin fetched is named <source>:<key> here and below. It is proposed from the store, a plan unless
-//        --as task; the plugin is not asked again.
+//        --as task.
+//        A task from an issue that was checked is built from the check (lib/issueAssess.js proposalFor), with the places as its
+//        files. The issue is read once more to compare its text: changed, no task (check it again). Not read, or the code has
+//        changed since: no task unless --anyway, the owner's choice.
 //   ravenseat issues poll [--source <id>] [--if-due] [--quiet] [--json]
 //        the timer's fetch: the open issues of every source that is on (issues.poll.enabled for GitHub, the plugins that
 //        are issue sources) into the store (lib/issueStore.js, no body). None on: says so, nothing is run. --if-due: only
@@ -46,11 +49,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
-import { a, CLI, CONFIG, die, editLogged, FOLDER, GIT_ROOT, HERE, L, LM, MAIN_TREE, queueBranchId, read, readPlans, require, val } from './context.mjs';
+import { a, BASE, CLI, CONFIG, die, editLogged, FOLDER, GIT_ROOT, HERE, L, LM, MAIN_TREE, queueBranchId, read, readPlans, require, val } from './context.mjs';
 import { editPlans } from './planShared.mjs';
 import { ghRunner } from './ghRun.mjs';
 
 const GI = () => require('./lib/githubIssues.js');
+const IA = () => require('./lib/issueAssess.js');
 const ST = () => require('./lib/issueStore.js');
 const IS = () => require('./lib/issueSources.js');
 /** The cap of the queue.mjs add child (LH-T6). */
@@ -61,7 +65,7 @@ const I = () => require('./lib/planInbox.js');
 
 const usage = () =>
   `Use: ${CLI} issues list [--label <name>] [--limit <n>] [--json]\n` +
-  `     ${CLI} issues import <n> [<n> ...] [--as task|plan] [--project <pid>] [--with-body] [--dry] [--json]\n` +
+  `     ${CLI} issues import <n> [<n> ...] [--as task|plan] [--project <pid>] [--with-body] [--anyway] [--dry] [--json]\n` +
   `     ${CLI} issues report [--post] [--json]   (after a push, issues.onPush; cli/ghWrite.mjs)\n` +
   `     ${CLI} issues poll [--source <id>] [--if-due] [--quiet] [--json]   (the timer's fetch, from every source that is on)\n` +
   `     ${CLI} issues every <source> <30m|3h|1d|default>   (how often a plugin's issues are fetched)\n` +
@@ -238,10 +242,33 @@ function addTasks(tasks) {
 }
 
 /**
- * The import of a plugin's items: from the store, as the plugin is not asked again. A plan in the Inbox, or with
- * `--as task` a proposed task of class K; a label or a word of the item never decides either.
+ * What is said of a checked issue that is not made into a task: { id, why, choose, line } or null to go on. got: its text as the
+ * source has it now, or null. With --anyway the owner goes past what could not be compared, never past a text that changed.
  */
-function importItems(ids, { as, dry, json }) {
+function heldBack(id, item, got) {
+  const stop = IA().stopBefore(item, { got, git: require('./lib/issueCheck.js').gitIn(GIT_ROOT), base: BASE });
+  if (!stop || (stop.choose && a.includes('--anyway'))) return { anyway: stop?.why ?? null };
+  const word = nameOf(id).replace(/^#/, '');
+  const line = `No task is made from ${nameOf(id)}: ${stop.why}. Check it again: ${CLI} issues check ${word}${stop.choose ? `. Or make the task anyway: ${CLI} issues import ${word} --as task --anyway` : ''}.`;
+  return { held: { id, why: stop.why, choose: stop.choose, line } };
+}
+
+/** The list made by code, for each task that was built from a check: the same one as on the board. */
+const lookLines = (added) =>
+  added.filter((x) => x.flags).map((x) => `Before the yes to ${x.as ?? x.id}: ${x.flags.length ? x.flags.join('; ') : 'the list made by code found nothing to point out'}. The whole task text is on the board (Plans > Issues) and in the task.`);
+
+/** Ends a command that held issues back: their lines, and exit 1. */
+function endHeld(held, json) {
+  if (!held.length) return;
+  if (!json) console.error(held.map((x) => x.line).join('\n'));
+  process.exit(1);
+}
+
+/**
+ * The import of a plugin's items: from the store. A plan in the Inbox, or with `--as task` a proposed task of class K; a label or a
+ * word of the item never decides either. The plugin is asked again only for a checked item, to compare its text (heldBack).
+ */
+async function importItems(ids, { as, dry, json }) {
   const items = readStore().items;
   const unknown = ids.filter((id) => !Object.hasOwn(items, id));
   if (unknown.length) die(`ISSUES: not in the fetched list: ${unknown.join(', ')} (${CLI} issues review). Nothing written.`);
@@ -254,6 +281,16 @@ function importItems(ids, { as, dry, json }) {
     const before = x.importedAs ?? linked(x);
     if (before) skipped.push({ id, as: before });
     else ones.push({ id, x });
+  }
+  const held = [];
+  if (as === 'task' && ones.some(({ x }) => IA().canPropose(x))) {
+    const fetchText = (await import('./issueCheck.mjs')).textFetcher(pluginsOn());
+    for (const one of ones.filter(({ x }) => IA().canPropose(x))) {
+      const r = heldBack(one.id, one.x, await fetchText(one.x).catch(() => null)); // error-ignored: said as a text that could not be fetched
+      if (r.held) held.push(r.held);
+      else one.checked = r;
+    }
+    for (const h of held) ones.splice(ones.findIndex((one) => one.id === h.id), 1);
   }
   const suspicious = ones.flatMap(({ id, x }) => GI().suspiciousLines(id, { title: x.title }));
   const note = (x) => IS().importNote(x, CLI);
@@ -270,10 +307,12 @@ function importItems(ids, { as, dry, json }) {
   } else if (ones.length) {
     const project = taskProject(dry);
     const used = new Set([...tasks.map((o) => o.id), ...Object.keys(read().archived ?? {})]);
-    const list = ones.map(({ id, x }) => {
-      const t = { ...IS().taskFor(x, { id: IS().taskIdFor(x, used), project }), description: note(x) };
+    const packages = IA().packagesIn(MAIN_TREE);
+    const list = ones.map(({ id, x, checked }) => {
+      const as = IS().taskIdFor(x, used);
+      const t = checked ? IA().proposalFor(x, { id: as, project, packages, cli: CLI, anyway: checked.anyway }) : { ...IS().taskFor(x, { id: as, project }), description: note(x) };
       used.add(t.id);
-      added.push({ id, as: t.id });
+      added.push({ id, as: t.id, ...(checked ? { flags: IA().flagsOf(x, { packages }) } : {}) });
       return t;
     });
     if (!dry) addTasks(list);
@@ -281,15 +320,16 @@ function importItems(ids, { as, dry, json }) {
   const imported = new Map([...plans, ...added, ...skipped].map((x) => [x.id, x.as]));
   if (!dry) updateStore((s) => ST().markLinked(s, (x) => imported.get(ST().idOf(x.source, x.key)) ?? null).store);
   if (json) {
-    console.log(JSON.stringify({ ok: true, dry, plans, tasks: added, skipped, sameTitle, suspicious }));
-    return;
+    console.log(JSON.stringify({ ok: !held.length, dry, plans, tasks: added, skipped, sameTitle, suspicious, ...(held.length ? { held } : {}) }));
+    return endHeld(held, json);
   }
   const pre = dry ? 'Would propose' : 'Proposed';
   for (const x of plans) console.log(`${pre} ${x.id} as plan ${x.as} in the Inbox.`);
   for (const x of added) console.log(`${pre} ${x.id} as task ${x.as}, class K, with no size set. Nothing starts until the owner approves: ${CLI} approve ${x.as} (or the board).`);
   for (const x of skipped) console.log(`Skipped ${x.id}: already imported as ${linkedName(x.as, tasks)}.`);
   for (const x of sameTitle) console.log(`Not imported ${x.id}: the same title waits in the Inbox as ${x.plan}. The issue stays open in the list.`);
-  for (const l of suspicious) console.log(l);
+  for (const l of [...suspicious, ...lookLines(added)]) console.log(l);
+  endHeld(held, json);
 }
 
 /** `ravenseat issues import <n...>`. */
@@ -307,11 +347,26 @@ async function cmdImport(json) {
   const run = await ghRunner();
   const setup = GI().labelMapSetup(CONFIG);
   const { tasks, entries } = linkedNow();
+  // An issue of this repo that was checked: a task is then built from the check, not from the issue (lib/issueAssess.js).
+  const store = readStore();
+  const sameRepo = String(store.sources[ST().GITHUB]?.repo ?? '').toLowerCase() === repo.toLowerCase();
+  const checkedOf = (n) => {
+    const x = sameRepo ? store.items[ST().idOf(ST().GITHUB, n)] : null;
+    return IA().canPropose(x) ? x : null;
+  };
 
   // Read every issue first, so a gh that is not signed in stops before anything is written.
   const read1 = [];
   const failed = [];
   for (const n of numbers) {
+    const known = checkedOf(n);
+    if (known && GI().routeFor(known, setup, as).as === 'task') {
+      // One that cannot be read now is no stop here: its text could not be compared, and the owner chooses (heldBack).
+      const r = run(GI().viewArgs(repo, n));
+      const x = !r.missing && r.code === 0 ? GI().parseIssue(r.out) : null;
+      read1.push(x?.number === n ? x : { number: n, title: known.title, labels: known.labels, body: '', unread: true });
+      continue;
+    }
     const r = ghCall(run, GI().viewArgs(repo, n), `reading issue #${n}`);
     if (!r.ok) {
       failed.push(`#${n}: ${r.failure.message}`);
@@ -328,6 +383,7 @@ async function cmdImport(json) {
   const lines = [];
   const bodyLines = [];
   const skipped = [];
+  const held = [];
   const planOnes = [];
   const taskOnes = [];
   for (const x of read1) {
@@ -340,6 +396,16 @@ async function cmdImport(json) {
     const suspicious = GI().suspiciousLines(x.number, x);
     lines.push(...suspicious);
     const route = GI().routeFor(x, setup, as);
+    const checked = route.as === 'task' ? checkedOf(x.number) : null;
+    if (checked) {
+      const r = heldBack(ST().idOf(ST().GITHUB, x.number), checked, x.unread ? null : { title: x.title, text: x.body });
+      if (r.held) held.push(r.held);
+      else {
+        taskOnes.push({ x, link, route, body: null, checked, anyway: r.anyway });
+        if (withBody) bodyLines.push(`The body of #${x.number} is not kept: its task is built from the check.`);
+      }
+      continue;
+    }
     // The body file is written only for what was really proposed (after the writes below); its name is fixed now so
     // the mission and the note can point to it.
     let body = null;
@@ -368,9 +434,14 @@ async function cmdImport(json) {
   if (taskOnes.length) {
     const project = taskProject(dry);
     const used = new Set([...tasks.map((o) => o.id), ...Object.keys(read().archived ?? {})]);
+    const packages = IA().packagesIn(MAIN_TREE);
     const list = taskOnes.map((one) => {
       const id = GI().taskIdFor(one.x.number, used);
       used.add(id);
+      if (one.checked) {
+        added.push({ number: one.x.number, id, route: one.route, flags: IA().flagsOf(one.checked, { packages }) });
+        return IA().proposalFor(one.checked, { id, project, klass: one.route.class ?? 'K', packages, cli: CLI, anyway: one.anyway });
+      }
       const t = GI().taskFor(one.x, { repo, id, project, klass: one.route.class ?? 'K', bodyFile: one.body?.file ?? null });
       t.description = one.note;
       added.push({ number: one.x.number, id, route: one.route });
@@ -387,7 +458,7 @@ async function cmdImport(json) {
   const proposedNow = new Set([...plans, ...added].map((x) => x.number));
   const bodies = [];
   for (const one of [...planOnes, ...taskOnes]) {
-    if (!proposedNow.has(one.x.number)) continue;
+    if (one.checked || !proposedNow.has(one.x.number)) continue;
     // ISSUE-IMPORT-HINT-1: the description was left out; say so and name the flag, never any of its text.
     if (!withBody && one.x.body.trim())
       bodyLines.push(
@@ -412,9 +483,9 @@ async function cmdImport(json) {
   if (!dry && (plans.length || added.length || skipped.length)) markImportedInStore(repo);
 
   if (json) {
-    console.log(JSON.stringify({ ok: !failed.length, dry, repo, plans, tasks: added, skipped, failed, suspicious: lines, bodies, bodyNotes: bodyLines }));
+    console.log(JSON.stringify({ ok: !failed.length && !held.length, dry, repo, plans, tasks: added, skipped, failed, suspicious: lines, bodies, bodyNotes: bodyLines, ...(held.length ? { held } : {}) }));
     if (failed.length) process.exit(1);
-    return;
+    return endHeld(held, json);
   }
   const pre = dry ? 'Would propose' : 'Proposed';
   for (const x of plans) console.log(`${pre} #${x.number} as plan ${x.id} in the Inbox${x.route.label ? ` (label ${x.route.label})` : ''}.`);
@@ -422,12 +493,13 @@ async function cmdImport(json) {
     console.log(`${pre} #${x.number} as task ${x.id}, class ${x.route.class ?? 'K'}${x.route.label ? ` (label ${x.route.label})` : ''}${x.status && x.status !== 'proposed' ? ` (status ${x.status})` : ''}.`);
   for (const x of skipped) console.log(`Skipped #${x.number}: already imported as ${linkedName(x.as, tasks)}.`);
   for (const l of lines) console.log(l);
-  for (const l of bodyLines) console.log(l);
+  for (const l of [...bodyLines, ...lookLines(added)]) console.log(l);
   if (added.length) console.log(`The tasks have no size set (content_min): set one when you approve, e.g. ${CLI} edit ${added[0].id} --json '{"content_min":60}'.`);
   for (const p of setup.problems) console.log(`WARNING: ${p} (left out)`);
   for (const f of failed) console.log(`NOT READ ${f}`);
   if (!dry && plans.length) console.log(`Sort the plans in the Inbox: ${CLI} plan inbox (or the board's Plans tab).`);
   if (!dry && added.length) console.log(`Nothing starts until the owner approves: ${CLI} approve ${added.map((x) => x.id).join(' ')} (or the board).`);
+  endHeld(held, json);
   if (failed.length) process.exit(1);
 }
 
@@ -715,7 +787,9 @@ function cmdReview(json) {
       const id = ST().idOf(x.source, x.key);
       const github = x.source === ST().GITHUB;
       const check = x.check && { at: x.check.at, type: x.check.type, severity: x.check.severity, suspicious: x.check.suspicious, status: x.check.status };
-      return { ...x, check, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
+      // As checkWords: the sentence of the assessment is only on the board.
+      const assess = x.assess && { at: x.assess.at, verdict: x.assess.verdict, size: x.assess.size, duplicateOf: x.assess.duplicateOf, decision: x.assess.decision };
+      return { ...x, check, assess, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
     });
   const suspicious = rows.flatMap((x) => GI().suspiciousLines(x.number ?? x.id, { title: x.title }));
   const fetched = sources.filter((x) => store.sources[x.id]?.fetchedAt).map((x) => `${x.id === ST().GITHUB ? store.sources[x.id].repo : x.id} ${store.sources[x.id].fetchedAt}`);
