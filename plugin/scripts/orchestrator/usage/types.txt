@@ -5,5 +5,5 @@ node scripts/orchestrator/queue.mjs types set <name> client|model|effort <value>
      change away)
 node scripts/orchestrator/queue.mjs types reset <name>   (takes every change of that type away)
 
-Your own types are written in queue.config.json (taskTypes). off, on, set and reset write queue.json on this machine only.
+Your own types are written in queue.config.json (taskTypes). off, on, set and reset write queue.json instead.
 A task gets one with `ravenseat add --type <name>`, `ravenseat edit <id> --type <name>` or the field type.

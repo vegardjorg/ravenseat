@@ -1,11 +1,11 @@
 // =============================================================
 // cli/types.mjs: `ravenseat types`, the built-in task types and the project's own, with where each value comes from.
 //
-// The types are written in queue.config.json (taskTypes). off, on, set and reset change only this machine's override in
+// The types are written in queue.config.json (taskTypes). off, on, set and reset change only the override in
 // queue.json, under the lock, like the helper switches. As `ravenseat route`, a change is refused from a track worktree:
 // a type names the client that gets the code.
 //
-// Used by: queue.mjs. The rules are lib/taskTypes.js. Tested in: lib/__tests__/taskTypes.test.ts.
+// Used by: queue.mjs. The rules are lib/taskTypes.js. Tested in: lib/__tests__/taskTypes.test.ts and queueTaskEdit.test.ts.
 // =============================================================
 import { a, CLI, CONFIG, die, edit, read, require } from './context.mjs';
 import { trackBranchHere } from './settings.mjs';

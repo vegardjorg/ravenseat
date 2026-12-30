@@ -159,9 +159,9 @@ describe('queue.mjs: a task with a type', () => {
       QUEUE_ROOT: dir, QUEUE_FOLDER: dir, QUEUE_CONFIG: conf, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'),
       QUEUE_TRANSCRIPTS: path.join(dir, 'transcripts'), QUEUE_LOAD: 'free=100', QUEUE_DOCTOR_CHECKS: 'config', DISABLE_UPDATES: '1',
     });
-    const run = async (args: string[], fails = false) => {
+    const run = async (args: string[], fails = false, cwd = dir) => {
       const r = await new Promise<{ code: number | null; out: string }>((done, reject) => {
-        const p = spawn(process.execPath, [path.join(ORCH, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { cwd: dir, env, windowsHide: true });
+        const p = spawn(process.execPath, [path.join(ORCH, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { cwd, env, windowsHide: true });
         let out = '';
         p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
         p.stderr.setEncoding('utf8').on('data', (d: string) => (out += d));
@@ -179,6 +179,20 @@ describe('queue.mjs: a task with a type', () => {
   const fresh = (id: string, more: object = {}) => JSON.stringify({ ...task(id, 'waiting', { mission: 'Do it.' }), class: undefined, status: undefined, ...more });
   const TYPES = { payments: { base: 'D+', build: { model: 'opus' } }, notes: { base: 'K' } };
 
+  // e2e-ok: which tree a command stands in is read by the process itself, and nothing may be written before the refusal.
+  it('a track cannot change a type or its own task\'s type from its worktree; it can still list them', async () => {
+    const p = project(TYPES, { taskTypes: { payments: { effort: 'low' } } }, [task('EX-1', 'waiting', { type: 'notes', mission: 'Do it.' })]);
+    const track = path.join(p.dir, 'track');
+    copyRepo(track, { branch: 'queue/EX-1' });
+    const before = p.queue();
+    for (const args of [['set', 'payments', 'client', 'codex'], ['off', 'payments'], ['on', 'payments'], ['reset', 'payments']])
+      expect(await p.run(['types', ...args], true, track), args[0]).toContain('cannot change anything from inside a track worktree (branch queue/EX-1)');
+    expect(await p.run(['edit', 'EX-1', '--type', 'payments'], true, track)).toMatch(/track worktree \(queue\/EX-1\) cannot set type/);
+    expect(p.queue()).toEqual(before);
+    expect(await p.run(['types'], false, track)).toContain('payments: on top of D+');
+  }, 120_000);
+
+  // e2e-ok: the flags, the queue.json lock and what info prints meet only in the real commands.
   it('add and edit set and change it, info and types show it, and types changes its override', async () => {
     const p = project(TYPES);
     await p.run(['add', '--json', fresh('EX-1'), '--type', 'Payments', '--no-criteria-reason', 'a test', '--approved']);
@@ -201,6 +215,7 @@ describe('queue.mjs: a task with a type', () => {
     expect(p.queue()).not.toHaveProperty('taskTypes');
   }, 120_000);
 
+  // e2e-ok: that add, show, doctor and fill go on with a broken type, and what each prints, shows only in the real commands.
   it('a fault in a type is one line in add, show and doctor, and no command stops on it', async () => {
     const p = project(
       { broken: { base: 'X' }, partly: { base: 'K', colour: 'red' } },

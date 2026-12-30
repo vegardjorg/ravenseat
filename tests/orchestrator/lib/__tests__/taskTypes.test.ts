@@ -83,6 +83,13 @@ describe('a fault is one line, and the rest holds', () => {
     }
   });
 
+  it('a comment key beside the types is no type, in the raw file and the override', () => {
+    const cfg = { taskTypes: { _note: 'ours', $comment: 'x', payments: { base: 'D' } } };
+    const queue = { tasks: [], taskTypes: { _note: 'mine' } };
+    expect(TT.setupLines({ cfg, queue })).toEqual([]);
+    expect([...TT.typesOf({ cfg, queue }).types.keys()]).toEqual(['payments']);
+  });
+
   it('a damaged override leaves the type of the config', () => {
     const own = { payments: { base: 'D', build: { model: 'opus' } } };
     const whole = { name: 'payments', ...own.payments };
@@ -141,6 +148,15 @@ describe('ravenseat types', () => {
     expect(text).toContain('    model: opus (queue.json)');
     expect(text).toContain('    label: Payments (queue.config.json)');
     expect(text.at(-1)).toBe('Task type bad: it has no base (K, U, D or D+), so its tasks run as their class.');
+  });
+
+  it('shows the model a start would use: one the routed client does not take is left out', () => {
+    const shown = (build: unknown) => {
+      const cfg = { ...cfgOf({}), clientRoutes: { build }, models: { byClass: { K: 'sonnet' } } };
+      return (TT.listLines({ cfg }) as string[]).slice(2, 4);
+    };
+    expect(shown('codex')).toEqual(['    client: codex (clientRoutes.build)', "    model: the client's default (built in)"]);
+    expect(shown({ client: 'codex', model: 'gpt-5' })[1]).toBe('    model: gpt-5 (clientRoutes.build)');
   });
 
   it('changes the override and takes it away again, and stores no wrong value', () => {

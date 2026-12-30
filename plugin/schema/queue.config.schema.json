@@ -3227,6 +3227,9 @@
       "description": "Task types. Your own task types, each on top of a class: { \"payments\": { \"base\": \"D+\", \"label\": \"Payments\" } }. A task names one in its field type. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+.",
       "default": {},
       "type": "object",
+      "patternProperties": {
+        "^[_$]": {}
+      },
       "additionalProperties": {
         "type": "object",
         "properties": {

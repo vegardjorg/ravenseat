@@ -108,7 +108,10 @@ function leafSchema(row, def) {
   const list = [...types].sort();
   if (list.length === 1) out.type = list[0];
   else if (list.length > 1) out.type = list;
-  if (Object.hasOwn(MAP_OF, row?.key ?? '')) out.additionalProperties = MAP_OF[row.key]();
+  if (Object.hasOwn(MAP_OF, row?.key ?? '')) {
+    out.patternProperties = { '^[_$]': {} };
+    out.additionalProperties = MAP_OF[row.key]();
+  }
   return out;
 }
 

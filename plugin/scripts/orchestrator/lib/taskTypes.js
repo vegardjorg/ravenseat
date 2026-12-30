@@ -18,6 +18,8 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** A role is a reviewer's name, with the same limits as in lib/clientRoutes.js. */
 const ROLE = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const EVERY = /^[1-9]\d{0,3}[hd]$/;
+/** A key that is a comment, as everywhere in the config; doctor reads the raw file, so it is skipped here too. */
+const COMMENT = /^[$_]/;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** A value from the file as it is safe to print: quoted, on one line, cut. */
@@ -55,7 +57,7 @@ const fields = (spec, required = []) => (v, at, bad) => {
   if (!isObject(v)) return bad(`${at} must be an object`);
   const out = {};
   for (const [key, value] of Object.entries(v)) {
-    if (/^[$_]/.test(key) || value === null) continue;
+    if (COMMENT.test(key) || value === null) continue;
     const where = at ? `${at}.${key}` : key;
     if (!Object.hasOwn(spec, key)) {
       bad(`the field ${at ? `${at}.` : ''}${NAME.test(key.toLowerCase()) ? key : quote(key)} is unknown`);
@@ -144,6 +146,7 @@ function typesOf({ cfg, queue = null }) {
   const own = cfg?.taskTypes;
   if (own != null && !isObject(own)) problems.push({ name: null, text: 'the setting taskTypes must be an object, so no type is read' });
   for (const [name, raw] of Object.entries(isObject(own) ? own : {})) {
+    if (COMMENT.test(name)) continue;
     const at = problems.length;
     const bad = (t) => void problems.push({ name, text: `${t}, so it is left out` });
     const row = { type: null, base: null, off: false, broken: null, from: {} };
@@ -170,6 +173,7 @@ function override(own, types, problems) {
   if (own == null) return;
   if (!isObject(own)) return void problems.push({ name: null, text: 'taskTypes in queue.json must be an object, so no override is read' });
   for (const [name, raw] of Object.entries(own)) {
+    if (COMMENT.test(name)) continue;
     const row = types.get(name);
     if (!row) {
       problems.push({ name, text: 'queue.json changes it, but it is not in taskTypes, so the change does nothing' });
@@ -284,12 +288,12 @@ const listed = (rows) => rows.map(([key, value, from]) => `    ${key}: ${value} 
 
 /** One of the four, with the values of today's settings; they are not copied into taskTypes. */
 function shippedLines(base, cfg) {
-  const MR = require('./modelRouting.js');
   const { STANDARD } = require('./queueConfig.js');
   const task = { class: base, status: 'waiting' };
   const choice = require('./taskFields.js').clientChoice(task, { cfg });
   const kind = base === 'U' ? 'investigate' : 'build';
-  const { model, effort, explicitEffort } = MR.resolveTaskRouting(task, cfg?.models);
+  // The same function a start uses, so a model the client does not take is not shown.
+  const { model, effort, explicitEffort, from: modelFrom } = require('./routeTable.js').modelFor(task, { cfg });
   const from = (set, key) => (set ? key : 'built in');
   const reviewers = Array.isArray(cfg?.reviewers?.[base]) ? cfg.reviewers[base] : [];
   const changed = JSON.stringify(reviewers) !== JSON.stringify(STANDARD.reviewers[base]);
@@ -297,7 +301,7 @@ function shippedLines(base, cfg) {
     `  ${base}: built in`,
     ...listed([
       ['client', choice.client ?? 'the one that leads the queue', from(choice.client, `clientRoutes.${kind}`)],
-      ['model', choice.model ?? model ?? "the client's default", from(choice.model ?? model, choice.model ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
+      ['model', model ?? "the client's default", from(model, modelFrom === 'Routing' ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
       ['effort', effort, from(explicitEffort, 'models')],
       ['reviews', reviewers.map(valueText).join(', ') || 'none', from(changed, `reviewers.${base}`)],
     ]),
