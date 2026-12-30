@@ -6,13 +6,14 @@
 // no machine load, stop cause or suggestions. This is plain code on lib/awaySummary.js (no model, no new summary
 // engine), so the terminal, the board and Claude show the same numbers.
 //
-// THE LINES (briefLines, at most MAX_LINES, no wide tables). A line whose data is not logged is left out, never guessed:
+// THE LINES (briefLines, at most MAX_LINES, no wide tables). A line whose data is not logged is left out (Stops
+// says "not known"), never guessed:
 //   heading      "Morning brief (since HH:MM, X h Y min)"
 //   Work         done (rate per hour), done without a fix round, running, in review (queue.json)
 //   Cost         spend and per merge (session rows); the 7-day quota before -> after only from logged session rows
 //   Machine      mean and lowest free RAM, memory throttles (load rows), median quick gate time (gate rows)
-//   Stops        each idle stretch over 30 min (queue-idle to the next queue-start, or a dialog wait in the main
-//                session) with its start and cause, or "none, ran X h Y min"
+//   Stops        each stretch of 30 min or more with no agent, review, merge or gate run (findStops), with its start,
+//                length and cause; "none, ran X h Y min"; or "not known" when the window has no run at all
 //   Waiting      counts by kind -> `ravenseat decide` (never the list)
 //   Issues       "You have N new issues on GitHub: ravenseat issues review" while a source is on and the store has new
 //                ones (issuesLine); information, never counted as waiting
@@ -42,8 +43,22 @@ const STOP_MIN_MS = 30 * MIN;
 const MAX_STOPS = 3;
 /** At most this many suggestions. */
 const MAX_SUGGESTIONS = 3;
-/** The stop causes the brief names. */
-const CAUSES = Object.freeze(['queue-idle', 'dialog-wait', 'auto-parked', 'base-red', 'merge-gate-red', 'pause', 'full review queue']);
+/** The questions named under a stop (the rest is counted). */
+const MAX_IDS = 3;
+/** The stop causes that need no facts from the queue, in the owner's words. */
+const CAUSES = Object.freeze({
+  'queue-idle': 'nothing left to start',
+  'dialog-wait': 'a dialog waited for your click',
+  sleep: 'the computer slept',
+  'auto-parked': 'a task was parked',
+  'base-red': 'the base branch was red',
+  'merge-gate-red': 'a merge gate was red',
+  pause: 'the queue was paused',
+});
+/** The rows that show a run at their time (a gate row also for its length), besides the agents' start and done rows. */
+const RUN_EVENTS = new Set(['start', 'done', 'launched', 'gate', 'baseGate', 'mergeConflict']);
+/** A cloud session has no agent rows: these open and close its run. */
+const CLOUD_EVENTS = Object.freeze({ 'cloud-start': 'start', 'cloud-done': 'done', 'cloud-aborted': 'done' });
 /** How near a stop's start a row must be to explain it. */
 const CAUSE_NEAR_MS = 15 * MIN;
 /** The suggestion thresholds (fixed rules, BRIEF-1). */
@@ -94,72 +109,129 @@ function percentile(xs, p) {
   return s.length ? s[Math.floor(p * (s.length - 1))] : null;
 }
 
-/** The time of a row in ms, or null. */
-const timeOf = (r) => {
-  const t = Date.parse(r?.time ?? '');
+/** An ISO time in ms, or null. */
+const msOf = (iso) => {
+  const t = Date.parse(iso ?? '');
   return Number.isFinite(t) ? t : null;
 };
+
+/** The time of a row in ms, or null. */
+const timeOf = (r) => msOf(r?.time);
 
 /** Did this task run a fix round (lib/eventStatistics.js fixList counts the same `resumed` entries)? */
 const hadFixRound = (o) => (Array.isArray(o?.resumed) ? o.resumed : []).some((r) => r?.reason === 'fix');
 
 /**
- * The stops in the window: each idle stretch of at least 30 min (a queue-idle row to the next queue-start, or to the
- * window end), plus a main-session dialog wait of at least 30 min that no idle stretch covers. Also the total idle time.
- * @returns {{ stops: { start: number, ms: number, cause: string }[], idleMs: number }}
+ * The rows that show a run (and the sleep rows), for lib/timeGaps.js findGaps. `rows` is sorted by time. Three agent rows
+ * would hide a stop or make one up, so they are changed here:
+ *   - an unnamed helper of the client has only an end, with no length: left out,
+ *   - a killed agent's done row is written when somebody finds it: it ended at its start plus its length,
+ *   - an agent woken again has no new start row: its run is the active time since its last end.
  */
-function findStops(rows, from, to) {
-  const list = rows.filter((r) => r && typeof r === 'object' && timeOf(r) != null).sort((a, b) => timeOf(a) - timeOf(b));
-  const stretches = [];
-  for (let i = 0; i < list.length; i += 1) {
-    const r = list[i];
-    if (r.event !== 'queue-idle') continue;
-    const start = timeOf(r);
-    if (start < from || start > to) continue;
-    const next = list.slice(i + 1).find((x) => x.event === 'queue-start');
-    const end = Math.min(next ? timeOf(next) : to, to);
-    stretches.push({ start, end, row: r });
+function runRows(rows) {
+  const started = new Map();
+  for (const r of rows) if (r.event === 'start' && r.agent_id && !started.has(r.agent_id)) started.set(r.agent_id, timeOf(r));
+  const active = new Map(); // agent_id -> active_s at its last end, until it starts again
+  const out = [];
+  for (const r of rows) {
+    const id = r.agent_id;
+    if (r.event === 'sleep') out.push(r);
+    else if (r.track && Object.hasOwn(CLOUD_EVENTS, String(r.event))) out.push({ time: r.time, event: CLOUD_EVENTS[r.event], agent_id: `cloud ${r.track}` });
+    else if (!RUN_EVENTS.has(r.event)) continue;
+    else if (!id || (r.event !== 'start' && r.event !== 'done')) out.push({ time: r.time, event: r.event, duration_s: r.duration_s });
+    else if (r.event === 'start') {
+      active.delete(id);
+      out.push(r);
+    } else {
+      const length = num(r.duration_s);
+      if (!r.agent_type && !started.has(id) && !length) continue;
+      const before = active.get(id) ?? null;
+      const now = num(r.active_s);
+      active.set(id, now);
+      if (r.killed === true && started.has(id) && length != null)
+        out.push({ ...r, time: new Date(Math.min(timeOf(r), started.get(id) + length * 1000)).toISOString() });
+      else if (before != null && now != null) out.push({ time: r.time, event: 'run', duration_s: Math.max(0, now - before) });
+      else out.push(r);
+    }
   }
-  const idleMs = stretches.reduce((s, x) => s + Math.max(0, x.end - x.start), 0);
-  const stops = stretches
-    .filter((x) => x.end - x.start >= STOP_MIN_MS)
-    .map((x) => ({ start: x.start, ms: x.end - x.start, cause: stopCause(x, list) }));
-  for (const r of list) {
-    if (r.event !== 'dialog-wait' || r.who === 'agent') continue;
-    const start = Date.parse(r.start ?? '');
-    const end = Date.parse(r.end ?? r.time ?? '');
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < from || start > to || end - start < STOP_MIN_MS) continue;
-    if (stops.some((s) => start < s.start + s.ms && end > s.start)) continue; // an idle stop covers it
-    stops.push({ start, ms: Math.min(end, to) - start, cause: 'dialog-wait' });
-  }
-  stops.sort((a, b) => a.start - b.start);
-  return { stops, idleMs };
+  return out;
 }
 
 /**
- * The cause of an idle stretch, from the rows near its start: an explicit `cause` on the queue-idle row wins, then a
- * dialog wait over the start, an auto-park, a red base (the latest base verdict before the start), a red merge gate, a
- * pause; otherwise plain queue-idle (nothing left to start).
+ * The stops in the window: each stretch of at least 30 min in which nothing ran, worked out from the runs themselves (no
+ * row has to be written when a stop begins). Null when no run touches the window: then nothing is known. An agent
+ * without an end counts as running (at most 12 h), so one that died unseen can hide a stop.
+ * @returns {{ start: number, ms: number, cause: string }[] | null}
  */
-function stopCause(stretch, list) {
-  if (CAUSES.includes(stretch.row?.cause)) return stretch.row.cause;
-  const near = (r) => {
-    const t = timeOf(r);
-    return t != null && Math.abs(t - stretch.start) <= CAUSE_NEAR_MS;
+function findStops(rows, from, to, queue = null) {
+  const list = rows.filter((r) => r && typeof r === 'object' && timeOf(r) != null).sort((a, b) => timeOf(a) - timeOf(b));
+  // findGaps knows nothing before its first row and after its last one: a mark on each side of the window opens it.
+  const mark = (ms) => ({ time: new Date(ms).toISOString(), event: 'mark' });
+  const gaps = require('./timeGaps.js').findGaps([...runRows(list), mark(from - H), mark(to + H)]);
+  if (gaps.some((g) => g.from <= from && g.to >= to)) return null;
+  return gaps
+    .map((g) => ({ start: Math.max(g.from, from), end: Math.min(g.to, to) }))
+    .filter((x) => x.end - x.start >= STOP_MIN_MS)
+    .map((x) => ({ start: x.start, ms: x.end - x.start, cause: stopCause(x, list, queue) }));
+}
+
+/** Does [from, to] (ms) cover at least half of the stop? Less than that does not explain it. */
+const covers = (stop, from, to) => from != null && to != null && Math.min(to, stop.end) - Math.max(from, stop.start) >= (stop.end - stop.start) / 2;
+
+/**
+ * The open work during a stop, from the queue as it is now with its times: `ids`, the open questions that held a task,
+ * and `free`, how many tasks nothing held: no question, no block, no unfinished task before it, no file a task that
+ * waits on the owner has.
+ */
+function workDuring(stop, queue) {
+  const L = require('./queueLogic.js');
+  const list = (x) => (Array.isArray(x) ? x : []);
+  const all = list(queue?.tasks).filter((o) => o && typeof o === 'object');
+  const ended = (o) => o.status === 'cancelled' || (o.status === 'done' && (msOf(o.done) ?? 0) <= stop.start);
+  const tasks = all.filter((o) => o.external !== true && o.status !== 'proposed' && !ended(o) && (msOf(o.added_at ?? o.started) ?? 0) <= stop.start);
+  const blocked = (o) => list(o.blocks).filter((b) => covers(stop, msOf(b?.from), b?.to ? msOf(b.to) : Infinity));
+  const open = (id) => {
+    const answer = queue?.resolutions?.[id];
+    const answered = Boolean(answer) || list(queue?.resolved).includes(id);
+    if (!answered && L.questionHidden(queue, id)) return false;
+    const asked = msOf(queue?.question?.[id]?.added_at);
+    return covers(stop, asked ?? (answered ? null : -Infinity), answered ? msOf(answer?.time) : Infinity);
   };
-  const dialog = list.some((r) => {
-    if (r.event !== 'dialog-wait' || r.who === 'agent') return false;
-    const s = Date.parse(r.start ?? '');
-    const e = Date.parse(r.end ?? r.time ?? '');
-    return Number.isFinite(s) && Number.isFinite(e) && s <= stretch.start + CAUSE_NEAR_MS && e >= stretch.start;
-  });
-  if (dialog) return 'dialog-wait';
-  if (list.some((r) => r.event === 'auto-parked' && near(r))) return 'auto-parked';
-  const base = list.filter((r) => r.event === 'baseGate' && timeOf(r) <= stretch.start).pop();
-  if (base?.ok === false) return 'base-red';
-  if (list.some((r) => r.event === 'gate' && r.ok === false && ['merge', 'batch', 'full'].includes(r.kind) && near(r))) return 'merge-gate-red';
-  if (list.some((r) => (r.event === 'pause' || (r.event === 'setting-changed' && /pause/i.test(String(r.key ?? r.setting ?? '')))) && near(r))) return 'pause';
-  return 'queue-idle';
+  const held = new Map(); // the task -> the questions it waited on
+  for (const o of tasks) {
+    const asks = [...list(o.waiting_on), ...list(o.merge_waiting_on), ...blocked(o).flatMap((b) => (b.code === 'owner-question' ? list(b.registered) : []))];
+    const ids = asks.filter((id) => open(id));
+    if (ids.length) held.set(o, ids);
+  }
+  const files = new Set([...held.keys()].flatMap((o) => list(o.owned_files)));
+  const before = new Map(tasks.map((o) => [o.id, o]));
+  const free = tasks.filter(
+    (o) => !held.has(o) && !blocked(o).length && !list(o.depends_on).some((id) => before.has(id)) && !list(o.owned_files).some((f) => files.has(f)),
+  ).length;
+  return { ids: [...new Set([...held.values()].flat())], free };
+}
+
+/**
+ * The cause of a stop in plain words. A dialog or a sleep over most of it comes first, then "waiting on you" when the
+ * owner's answers held all the work that was left, then what the rows near its start tell (an auto-park, a red base, a
+ * red merge gate, a pause), then the open work itself.
+ */
+function stopCause(stop, list, queue) {
+  const near = (r) => Math.abs(timeOf(r) - stop.start) <= CAUSE_NEAR_MS;
+  if (list.some((r) => r.event === 'dialog-wait' && r.who !== 'agent' && covers(stop, msOf(r.start), msOf(r.end ?? r.time)))) return CAUSES['dialog-wait'];
+  if (list.some((r) => r.event === 'sleep' && covers(stop, msOf(r.from), msOf(r.to)))) return CAUSES.sleep;
+  const { ids, free } = workDuring(stop, queue);
+  const you = `waiting on you: ${ids.slice(0, MAX_IDS).join(', ')}${ids.length > MAX_IDS ? ` +${ids.length - MAX_IDS}` : ''}`;
+  if (ids.length && !free) return you;
+  if (list.some((r) => r.event === 'auto-parked' && near(r))) return CAUSES['auto-parked'];
+  const base = list.filter((r) => r.event === 'baseGate' && timeOf(r) <= stop.start).pop();
+  if (base?.ok === false) return CAUSES['base-red'];
+  const mergeRed = (r) => r.event === 'merge-gate-red' || (r.event === 'gate' && r.ok === false && ['merge', 'batch', 'full'].includes(r.kind));
+  if (list.some((r) => mergeRed(r) && near(r))) return CAUSES['merge-gate-red'];
+  if (list.some((r) => (r.event === 'pause' || (r.event === 'setting-changed' && /pause/i.test(String(r.key ?? r.setting ?? '')))) && near(r))) return CAUSES.pause;
+  if (!free) return CAUSES['queue-idle'];
+  const left = `${free} open task${free === 1 ? '' : 's'} nobody picked up`;
+  return ids.length ? `${you} (and ${left})` : left;
 }
 
 /** The red gate commands in the window and how often each was red, most first. */
@@ -174,7 +246,7 @@ function redGates(rows) {
 
 /**
  * The facts behind the brief, from the queue, the time log rows and awaySummary's result. Each part is null when its
- * data is not logged in the window.
+ * data is not logged in the window (stops: when no run touches it).
  * @param {{ queue: object, rows: object[], summary: object, from: number, to: number, groups?: object[]|null,
  *   waiting?: number|null, unpushed?: number|null, issues?: string|null, update?: string|null }} o
  */
@@ -219,9 +291,8 @@ function briefFacts({ queue, rows, summary, from, to, groups = null, waiting = n
         }
       : null;
 
-  // Stops come from the queue's own start and idle rows: without any row in the window nothing is known.
-  const stops = win.length ? { ...findStops(all, from, to), ranMs: 0 } : null;
-  if (stops) stops.ranMs = Math.max(0, to - from - stops.idleMs);
+  const found = findStops(all, from, to, queue);
+  const stops = found && { stops: found, ranMs: to - from - found.reduce((s, x) => s + x.ms, 0) };
 
   const kinds = [];
   for (const g of Array.isArray(groups) ? groups : []) {
@@ -278,11 +349,12 @@ function briefLines(f, { cli = 'ravenseat' } = {}) {
     if (m.quickMedianS != null) parts.push(`quick gate median ${secondsText(m.quickMedianS)}`);
     lines.push(`Machine: ${parts.join(', ')}`);
   }
-  if (f.stops) {
+  if (!f.stops) lines.push(`Stops: not known, the log has no run in these ${spanText(f.to - f.from)}`);
+  else {
     const s = f.stops.stops;
     if (!s.length) lines.push(`Stops: none, ran ${spanText(f.stops.ranMs)}`);
     else {
-      lines.push(`Stops: ${s.length} over 30 min`);
+      lines.push(`Stops: ${s.length} over 30 min, ran ${spanText(f.stops.ranMs)}`);
       for (const x of s.slice(0, MAX_STOPS)) lines.push(`  ${clock(x.start)} ${spanText(x.ms)}, ${x.cause}`);
       if (s.length > MAX_STOPS) lines[lines.length - 1] += ` (+${s.length - MAX_STOPS} more)`;
     }
