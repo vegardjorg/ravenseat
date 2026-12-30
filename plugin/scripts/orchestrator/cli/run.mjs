@@ -774,6 +774,9 @@ export function cmdStart() {
   const machines = a.includes('--machine') ? require('./lib/machineShare.js').namesOf(val('--machine')) : [];
   if (!machines)
     die('start <id> --machine <name>: the name of the other machine has only a-z, 0-9 and -, and at most 32 characters. Nothing was started.');
+  // A start here takes one task (one guard answer, one agent line); fill is the command that starts several.
+  if (!machines.length && ids.length > 1)
+    die(`start takes one task at a time without --machine, and got ${ids.length}: ${ids.join(', ')}. Nothing was started. To start them all: ${CLI} fill --ids ${ids.join(',')}`);
   const oneList = machines.length === 1 && a.includes('--one-list');
   if (!oneList && (machines.length > 1 || (machines.length && ids.length > 1))) return void sendMany(ids, machines).catch((e) => die(e?.message ?? String(e)));
   GB.ensure(FOLDER, GIT_ROOT);

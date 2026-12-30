@@ -299,6 +299,17 @@ describe('the checks before a task starts, at add and start', () => {
     expect(r.out).toContain('WARNING: D1: class D with no owned_files');
   });
 
+  // e2e-ok: the ids are read from the real command line
+  it('start with two ids and no --machine starts none, and names the command that starts both', () => {
+    const p = setup();
+    expect(p.run('add', '--json', JSON.stringify([dTask(), dTask({ id: 'D2' })])).code).toBe(0);
+    const r = p.run('start', 'D1', 'D2', '--force');
+    expect(r.error).toContain('ravenseat fill --ids D1,D2');
+    expect(r.error).toContain('Nothing was started.');
+    expect(r.code).toBe(1);
+    expect(p.tasks().map((x) => x.status)).toEqual(['waiting', 'waiting']);
+  });
+
   // e2e-ok: only the real start writes the prompt file, and only git itself says what it ignores
   it('start with no scratchpad writes the prompt in the data folder, git status stays clean, and the work folder is in temp (SCRATCH-OUT-TEMP)', () => {
     const p = setup({}, { dataInRepo: true });
