@@ -164,21 +164,32 @@ describe('the wiring goes on the branch before it is sent (E2E)', () => {
   const ROUTES = 'export const routes = [\n];\n';
   const WIRE = 'WIRE src/routes.ts | after `export const routes = [`: `  "a",`';
   /** A project with a shared file on the remote base, and a delivery that asks for a line in it. */
-  function wired(config: Record<string, unknown> = {}, wire = WIRE) {
-    const t = team({ hotspots: ['src/routes.ts'], ...config });
-    t.commit('src/routes.ts', ROUTES, t.repo);
+  function wired(config: Record<string, unknown> = {}, wire = WIRE, file = 'src/routes.ts', item: object = { file }) {
+    const t = team({ hotspots: [file], ...config });
+    t.commit(file, ROUTES, t.repo);
     t.git(['--git-dir', t.bare, 'fetch', '-q', t.repo, 'develop:develop']);
     t.g(['update-ref', 'refs/remotes/origin/develop', 'develop']);
     t.g(['merge', '-q', '--no-edit', 'develop'], t.worktree);
     t.commitOk();
     t.receive(3, [wire]);
-    expect(t.find().wiring).toMatchObject([{ id: 'W1', status: 'open', file: 'src/routes.ts' }]);
+    expect(t.find().wiring).toMatchObject([{ id: 'W1', status: 'open', ...item }]);
     return { ...t, base: t.remote().develop };
   }
 
   it('sends the wired commit, goes on after a failed run with the same one, and a fix round passes the guard', async () => {
-    const t = wired();
+    const t = wired({}, WIRE.replace('"a"', '"old"'));
     const reviewed = t.tip();
+    // The send fails, and a new report on the same commit changes the line: what goes out is the new one.
+    const hook = path.join(t.bare, 'hooks', 'pre-receive');
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    expect(t.merge1().code).toBe(1);
+    nothingSent(t, t.base);
+    fs.rmSync(hook);
+    t.receive(3, [WIRE]);
+    expect(t.find()).toMatchObject({ wiring: [{ id: 'W1', status: 'open' }], pr: { next: { from: reviewed } } });
+    expect(t.tip()).toBe(reviewed);
+    await loopTurn();
     t.setGh({ prs: [], createFails: true });
     expect(t.merge1().out).toContain('is sent, but no pull request is recorded yet');
     const sent = t.remote()['queue/A'];
@@ -200,14 +211,19 @@ describe('the wiring goes on the branch before it is sent (E2E)', () => {
     await loopTurn();
     // A fix round on top of it: the shared file still holds only that wiring, so the guard lets it through.
     t.commit('lib/A.ts', 'export const a = 2;\n');
-    t.receive(5);
+    t.receive(5, ['WIRE src/routes.ts | after `  "a",`: `  "c",`']);
     const fixed = t.merge1();
     expect(fixed.code, fixed.out).toBe(0);
-    expect(t.remote()['queue/A']).toBe(t.tip());
+    const second = t.tip();
+    expect(t.remote()['queue/A']).toBe(second);
+    // The open pull request names the new wiring too, under the text it had.
+    const edit = t.ghCalls().find((c) => c[1] === 'edit');
+    expect(edit?.slice(0, 3)).toEqual(['pr', 'edit', '7']);
+    expect(edit?.at(-1)).toBe(`${body}\n\nWiring added by Ravenseat after the review, in ${second.slice(0, 7)}: \`src/routes.ts\``);
     await loopTurn();
     // One line more in the shared file is the track's own.
     t.commit('src/routes.ts', 'export const routes = [\n  "a",\n  "b",\n];\n');
-    t.receive(6);
+    t.receive(7);
     const own = t.merge1();
     expect(own.code).not.toBe(0);
     expect(own.out).toContain('HOTSPOT: queue/A changes shared config');
@@ -236,6 +252,19 @@ describe('the wiring goes on the branch before it is sent (E2E)', () => {
     expect(stop.code).toBe(1);
     expect(stop.out).toContain('a protected path');
     nothingSent(guarded, guarded.base);
+  });
+
+  // The merge guard judges what git says the wiring changed, not how the WIRE line spells it.
+  const CI = '.github/workflows/ci.yml';
+  it.each([
+    ['a workflow file that protectedPaths does not name', CI, CI, { file: CI }, `it changes ${CI}`],
+    ['a protected path spelled with a dot in it', 'src/routes.ts', 'src/./routes.ts', { file: null }, 'no valid file'],
+  ])('sends nothing for %s', (_what, file, spelled, item, why) => {
+    const t = wired({ protectedPaths: ['src/routes.ts'] }, WIRE.replace('src/routes.ts', spelled), file, item);
+    const r = t.merge1();
+    expect(r.out).toContain(why);
+    expect(r.code).toBe(1);
+    nothingSent(t, t.base);
   });
 });
 

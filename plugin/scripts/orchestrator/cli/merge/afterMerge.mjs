@@ -494,8 +494,11 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
   if (tip && tip !== mergedHead) {
     const n = git(['rev-list', '--count', tip, `^${mergedHead}`]);
     console.log(
-      `Branch: ${branch} and its worktree kept: ${n === null ? 'its tip is not the commit that was merged' : `it has ${n} commit(s) that are not in the pull request`}. ` +
-        `Look before you delete it: git log ${BASE}..${branch}`,
+      `Branch: ${branch} and its worktree kept: ` +
+        (n === '0' // GitHub's "Update branch" put a commit on top of it
+          ? 'its tip is older than the commit that was merged, and all its work is in it. It is safe to delete.'
+          : `${n === null ? 'its tip is not the commit that was merged' : `it has ${n} commit(s) that are not in the pull request`}. ` +
+            `Look before you delete it: git log ${BASE}..${branch}`),
     );
     return;
   }

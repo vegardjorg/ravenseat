@@ -8,6 +8,7 @@
 // in lib/pullRequest.js. Tested in tests/orchestrator/__tests__/prFlow.test.ts and prFlowFinish.test.ts.
 // =============================================================
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -137,9 +138,9 @@ function liftReceiveSecret(id, o) {
 /**
  * What may not leave the machine: private files and secrets in any commit the pull request would carry. True when only the
  * owner's recorded yes let the findings through. `ask`: before the gates, where this call's own yes is taken; the check
- * right before the push only reads the record.
+ * right before the push only reads the record. `items`: the WIRE items `tip` was made from, which no yes covers.
  */
-function outboundOrStop({ id, tip, from, ask = false }) {
+function outboundOrStop({ id, tip, from, ask = false, items = null }) {
   const kept = shareDetail({ root: GIT_ROOT, folder: FOLDER, cfg: CONFIG, from, to: tip });
   if (kept) die(`${LABEL}: ${id}: ${kept} Nothing was sent.`);
   if (CONFIG.secretScan?.enabled === false) return false;
@@ -157,6 +158,11 @@ function outboundOrStop({ id, tip, from, ask = false }) {
   const code = SS.holdCode(scan, tip);
   if (ask && found !== null && takeSecretYes({ id, scan, tip, code })) return true;
   const shown = found ?? `${scan.hits.slice(0, 5).map(SS.hitText).join(', ')} and ${scan.hits.length - 5} more`;
+  if (items)
+    die(
+      `${LABEL}: ${id}: possible secret(s) in the wiring (${items.join(', ')}): ${shown}. Nothing was sent. ` +
+        `Change the WIRE line in the track's report and run ${CLI} receive ${id} again, or close the item: ${CLI} wiring ${id} <W> --reject "<reason>".`,
+    );
   die(
     `${LABEL}: ${id}: possible secret(s) in its commits: ${shown}. Nothing was sent. ` +
       `Take it out of the commits: ${CLI} resume ${id} --reason fix; a real key must be changed too. ` +
@@ -205,13 +211,26 @@ function wireOrStop({ id, branch, tip, from, gate }) {
   if (!items.length) return null;
   const stop = (why, next = `Put it on ${branch} in a fix round (${CLI} resume ${id} --reason fix), then close the item: ${CLI} wiring ${id} <W> --done "<what>"`) =>
     die(`${LABEL}: ${id}: the wiring could not be put on ${branch}: ${why}. ${next}. Nothing was sent; the items stay open.`);
-  const ids = items.map((x) => x.id);
-  const last = o.pr?.next;
-  if (last?.from === tip && ids.join() === last.items?.join() && git(['rev-parse', '-q', '--verify', `${last.sha}^`]) === tip) return last;
-
   const report = WA.needsReport(items) ? trackReport(o).report?.path : null;
   const reportText = report ? fs.readFileSync(report, 'utf8') : '';
   const protectedPaths = MG.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined, HELP.customPaths(HELP.helperSetup(CONFIG, read())));
+  /** Why the merge guard keeps this wiring commit back, or null: judged on git's own diff, as if the task owned nothing. */
+  const guardWhy = (sha) => {
+    const diff = git(['diff', '--name-status', '-z', '-M', tip, sha, '--']);
+    if (!diff) return 'git could not tell what it changes';
+    const g = MG.assessGuard({ changes: MG.readDiff(diff), protectedPaths, migrations: CONFIG.migrations });
+    const kept = [...g.violations, ...g.guardWarned].map((x) => x.path);
+    return kept.length ? `it changes ${kept.join(', ')}, which the merge guard protects` : null;
+  };
+  // The lines themselves, not only their ids: a new report can change an open item, which keeps its id.
+  const lines = createHash('sha256').update(JSON.stringify([items.map((x) => [x.id, x.file, x.text, x.full]), reportText])).digest('hex');
+  const last = o.pr?.next;
+  if (last?.from === tip && last.lines === lines && git(['rev-parse', '-q', '--verify', `${last.sha}^`]) === tip) {
+    const why = guardWhy(last.sha);
+    if (why) stop(why);
+    return last;
+  }
+
   const gated = require('./lib/controls.js').commandsOf(CONFIG.gates?.quick).length > 0;
   const copy = stagingCopy({ what: 'wiring' });
   let r;
@@ -228,13 +247,17 @@ function wireOrStop({ id, branch, tip, from, gate }) {
       io: {
         ...WA.copyIo({ git: WA.gitRun, dir, preSha: tip, config: CONFIG }),
         // The whole branch change against the remote base, not the wiring alone: the new tip is what the team gets.
-        gate: (sha) =>
-          gated
+        // The guard first: the gates would run what a protected file says.
+        gate: (sha) => {
+          const why = guardWhy(sha);
+          if (why) return { ok: false, why };
+          return gated
             ? WA.gateRun({
                 id, folder: dir, preSha: from, sha, log: path.join(FOLDER, `pr-wire-${id}.log`),
                 timeoutMs: gateChildTimeoutMs(require('./lib/gateBudget.js').capSec(CONFIG, BASE_SETUP.timeoutSec)),
               })
-            : { ok: true },
+            : { ok: true };
+        },
         headNow: () => git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]),
         fastForward: () => ({ ok: true }), // the branch follows once the commit is sent (bringWiringHome)
       },
@@ -247,7 +270,7 @@ function wireOrStop({ id, branch, tip, from, gate }) {
   if (r.kind === 'notrun') stop(r.reason, `Run ${CLI} merge ${id} again`);
   if (r.kind === 'moved') stop(`${branch} moved meanwhile`, `Run ${CLI} receive ${id}, then ${CLI} merge ${id}`);
   if (r.kind !== 'applied') stop(r.reason);
-  const next = { from: tip, sha: r.sha, items: ids, files: r.files, gate: gated ? 'green' : gate };
+  const next = { from: tip, sha: r.sha, items: items.map((x) => x.id), lines, files: r.files, gate: gated ? 'green' : gate };
   edit((queue) => {
     const t = queue.tasks.find((x) => x.id === id);
     if (t) t.pr = { ...t.pr, next };
@@ -297,6 +320,20 @@ function textOrStop({ o, tip, repo, gate, doneRan, wiring }) {
   return text;
 }
 
+/** Puts the wiring's line under the text of a pull request that was open already; the team may have edited that text, so it stays. */
+function nameWiring({ run, repo, number, line }) {
+  const at = [String(number), '--repo', repo];
+  const r = run(['pr', 'view', ...at, '--json', 'body']);
+  let body = null;
+  try {
+    body = r.code === 0 ? JSON.parse(r.out).body : null;
+  } catch {
+    body = null; // error-ignored: an answer that does not parse is no answer (false below)
+  }
+  if (typeof body !== 'string') return false;
+  return body.includes(line) || run(['pr', 'edit', ...at, '--body', `${body}\n\n${line}`]).code === 0;
+}
+
 /**
  * Delivers one checked task (what mergeChecks returned). The merge lock is held throughout, so two runs of the same task
  * can not both open a pull request.
@@ -311,7 +348,7 @@ export async function deliverPullRequest({ id, o, branch, trackTip: reviewed, al
   outboundOrStop({ id, tip: reviewed, from });
   const wiring = wireOrStop({ id, branch, tip: reviewed, from, gate: reviewedGate });
   // On its own: the owner's yes to a finding names the reviewed commit and never covers this one.
-  if (wiring) outboundOrStop({ id, tip: wiring.sha, from: reviewed });
+  if (wiring) outboundOrStop({ id, tip: wiring.sha, from: reviewed, items: wiring.items });
   const tip = wiring?.sha ?? reviewed;
   const gate = wiring?.gate ?? reviewedGate;
   const text = textOrStop({ o, tip, repo, gate, doneRan, wiring });
@@ -336,6 +373,8 @@ export async function deliverPullRequest({ id, o, branch, trackTip: reviewed, al
     for (const item of wiring?.items ?? []) WI.closeItem(t, item, { commit: wiring.sha, now, by: 'merge' });
   });
   if (wiring) bringWiringHome({ branch, pr: { delivered: reviewed, head: tip, wired: [tip] } });
+  if (wiring && updated && !nameWiring({ run, repo, number: pr.number, line: text.wiringLine }))
+    console.log(`NB: ${pr.url} does not name the new wiring yet. Add this to its text on GitHub: ${text.wiringLine}`);
   logTime(id, updated ? 'pr-updated' : 'pr-opened', `#${pr.number}, tip ${tip.slice(0, 12)}`);
   const seen = updated ? null : { public: 'the repo is public, so anyone can read it', unknown: 'the repo may be public' }[visibilityOf(run)];
   console.log(

@@ -69,8 +69,9 @@ function fullText(text) {
 }
 
 /**
- * The target file as a repo path, or the reason it is not one. Relative, inside the repo, no `..`, no drive or leading
- * slash, no spaces, quotes or shell characters: letters, digits and . _ - + @ / only.
+ * The target file as a repo path, or the reason it is not one. Relative, inside the repo, no `..` or inner `.` (the
+ * same file under a name no path rule knows), no drive or leading slash, no spaces, quotes or shell characters: letters,
+ * digits and . _ - + @ / only.
  * @returns {{ file: string } | { error: string }}
  */
 function checkPath(raw) {
@@ -78,7 +79,7 @@ function checkPath(raw) {
   if (!p) return { error: 'no file' };
   if (p.length > MAX_PATH) return { error: 'the path is too long' };
   if (p.startsWith('/') || /^[A-Za-z]:/.test(p)) return { error: 'not a relative path in the repo' };
-  if (p.split('/').some((s) => s === '..' || s === '')) return { error: 'the path leaves the repo or has an empty part' };
+  if (p.split('/').some((s) => s === '..' || s === '.' || s === '')) return { error: 'the path leaves the repo or has an empty or "." part' };
   if (!/^[\p{L}\p{N}._+@/-]+$/u.test(p)) return { error: 'the path has characters a repo path here cannot have' };
   if (p.startsWith('-')) return { error: 'the path starts with a dash' };
   return { file: p };

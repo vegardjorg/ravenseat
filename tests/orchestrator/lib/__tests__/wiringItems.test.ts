@@ -31,8 +31,8 @@ describe('parseWiring', () => {
     expect(W.parseWiring(`${report}\nWIRE src/a.ts | add A`).items).toEqual([{ file: 'src/a.ts', text: 'add A' }]);
   });
   it('a line that is not file | text still becomes an item, without a file, so it is not lost', () => {
-    const r = W.parseWiring(['WIRE src/a.ts add it', 'WIRE src/a.ts |', 'WIRE ../x.ts | y', 'WIRE /etc/x | y', 'WIRE C:/x | y', 'WIRE a;rm -rf b | y'].join('\n'));
-    expect(r.items).toHaveLength(6);
+    const r = W.parseWiring(['WIRE src/a.ts add it', 'WIRE src/a.ts |', 'WIRE ../x.ts | y', 'WIRE /etc/x | y', 'WIRE C:/x | y', 'WIRE a;rm -rf b | y', 'WIRE a/./x.ts | y'].join('\n'));
+    expect(r.items).toHaveLength(7);
     for (const x of r.items) {
       expect(x.file).toBeNull();
       expect(x.invalid).toBeTruthy();
