@@ -1,6 +1,7 @@
 // =============================================================
 // clients/table.js: what each client is, as plain data: its names, company, program, sign-in, models and settings folders.
-// Every list of clients outside this folder is read from here, so a new client is one entry here and one in ./index.js.
+// Every list of clients outside this folder is read from here, so a new client is one entry here and one in ./index.js. The
+// agents a user adds in queue.config.json come after them (ownClients).
 //
 // The hooks load this file with lib/queueConfig.js on every tool call, so it loads nothing by itself and never an adapter;
 // `models` is a function for that reason. What a client does is code and stays in its adapter.
@@ -29,8 +30,9 @@
  *   reviewOrder      its place when Ravenseat picks who reads the external review; left out: after those that have one
  *   reviewWhere      where the code goes in such a review, for the board; reviewAccess: what the run can reach, for the terminal
  *   reviewerNote     what one of its reviewers can read, in plain words; left out: the adapter's reviewNote is shown
+ *   own              the user added it in queue.config.json (./acp/own.js); never set here
  */
-const CLIENTS = Object.freeze({
+const SHIPPED = Object.freeze({
   claude: {
     name: 'Claude',
     fullName: 'Claude Code',
@@ -81,4 +83,47 @@ const CLIENTS = Object.freeze({
   },
 });
 
-module.exports = { CLIENTS };
+let readConfig = null; // lib/queueConfig.js config(), which that file hands over once it is loaded: it needs SHIPPED before that
+let reading = false;
+
+/**
+ * The agents the project's own config adds (./acp/own.js), by id. None while that config is being read, since reading it can
+ * load a file that asks for them, and none when it cannot be read: the clients above work without it.
+ */
+function ownClients() {
+  if (reading) return {};
+  reading = true;
+  try {
+    if (!readConfig) require('../queueConfig.js');
+    return readConfig ? require('./acp/own.js').ownOf(readConfig()).clients : {};
+  } catch {
+    return {}; // error-ignored: a config that cannot be read is said where it is read, and adds no client
+  } finally {
+    reading = false;
+  }
+}
+
+const find = (id) => (Object.hasOwn(SHIPPED, id) ? SHIPPED[id] : typeof id === 'string' && Object.hasOwn(ownClients(), id) ? ownClients()[id] : undefined);
+
+/**
+ * Every client by id: SHIPPED, then the user's own. Read it when it is needed and keep no list made from it, since the board's
+ * server outlives a change of the config. Code that runs while its file loads, or for the defaults of the config, uses SHIPPED.
+ * One of SHIPPED is answered without the config, so the hooks do not pay for it.
+ */
+const CLIENTS = new Proxy(
+  {},
+  {
+    get: (_, id) => find(id),
+    has: (_, id) => find(id) !== undefined,
+    ownKeys: () => [...Object.keys(SHIPPED), ...Object.keys(ownClients())],
+    getOwnPropertyDescriptor: (_, id) => {
+      const value = find(id);
+      return value && { value, enumerable: true, configurable: true, writable: false };
+    },
+    set: () => false,
+    defineProperty: () => false,
+    deleteProperty: () => false,
+  },
+);
+
+module.exports = { CLIENTS, SHIPPED, ownClients, useConfig: (read) => void (readConfig = read) };

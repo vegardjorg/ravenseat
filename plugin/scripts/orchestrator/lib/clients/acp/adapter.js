@@ -9,7 +9,7 @@
 // =============================================================
 'use strict';
 
-const { CLIENTS } = require('../table.js');
+const { CLIENTS, SHIPPED = CLIENTS } = require('../table.js');
 const S = require('../shared.js');
 const E = require('./events.js');
 
@@ -61,16 +61,17 @@ function lead(d) {
 const NOTE = 'You run as a command, and you only read: change no file, commit nothing and start no agent. A tool call that edits a file is refused. Use your shell to search and to ask git. Your last message is your whole answer.';
 
 /**
- * @param {{ id: string, args: string[], script?: string|null, envPass?: string[], envDefaults?: object, settings?: string[],
- *   auth?: { methodId: string, _meta?: object }|null, modelOption?: string|null, effortOption?: string|null, meta?: object|null }} spec
- *   id: its entry in ../table.js. args: what makes it speak ACP. script: the file an npm install runs behind the .cmd file on Windows,
- *   a script for node or a .exe.
+ * @param {{ id: string, args: string[], fullAccessArgs?: string[], script?: string|null, envPass?: string[], envDefaults?: object, settings?: string[],
+ *   auth?: { methodId: string, _meta?: object }|null, modelOption?: string|null, effortOption?: string|null, meta?: object|null, about?: object }} spec
+ *   id: its entry in ../table.js; about: that entry, for an agent the user added (./own.js). args: what makes it speak ACP.
+ *   fullAccessArgs: more of them for a builder, never for a reviewer. script: the file an npm install runs behind the .cmd file on
+ *   Windows, a script for node or a .exe.
  *   envPass: the variables that name its own folders; a provider's key is one the user names in tracks.launchEnvPass. settings: the
  *   files and folders it reads project settings from. auth: only a sign-in the user chose. The rest: ./transport.js `session`
  * @returns {object} the adapter
  */
-function acpClient({ id, args, script = null, envPass = [], envDefaults = {}, settings = [], auth = null, modelOption = null, effortOption = null, meta = null }) {
-  const { name, company, program, signInWith, install } = CLIENTS[id];
+function acpClient({ id, args, fullAccessArgs = [], script = null, envPass = [], envDefaults = {}, settings = [], auth = null, modelOption = null, effortOption = null, meta = null, about = SHIPPED[id] }) {
+  const { name, company, program, signInWith, install } = about;
   const { CLI_NAME: cli } = require('../../productNames.js');
 
   const shared = {
@@ -91,7 +92,7 @@ function acpClient({ id, args, script = null, envPass = [], envDefaults = {}, se
     ...shared,
     settings: Object.freeze([...settings]),
     /** @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload) */
-    command: (p) => ({ args: [...args], input: `${lead(p)}\n\n${require('node:fs').readFileSync(p.prompt_file, 'utf8')}`, ...session(p, 'full') }),
+    command: (p) => ({ args: [...args, ...fullAccessArgs], input: `${lead(p)}\n\n${require('node:fs').readFileSync(p.prompt_file, 'utf8')}`, ...session(p, 'full') }),
   });
 
   const helper = Object.freeze({
@@ -128,6 +129,7 @@ function acpClient({ id, args, script = null, envPass = [], envDefaults = {}, se
   function notFound({ env = process.env, platform = process.platform } = {}) {
     const { bin } = program;
     const onPath = platform === 'win32' && require('../../clientPresence.js').presence(id, { env, platform, savedPath: () => null }).where !== 'missing';
+    if (onPath && !script) return `${bin} is on PATH, but Ravenseat cannot start it: there is no ${bin}.exe beside it. In clients.${id}.acp, give "node" as the command and the full path of the script it runs as the first of args`;
     if (onPath) return `${bin} is on PATH, but Ravenseat cannot start it: there is no ${bin}.exe beside it, and the file it runs (node_modules/${script}) was not found`;
     return `${id} is not installed (no ${bin} to start on PATH)${install ? `; install it with ${install}` : ''}`;
   }

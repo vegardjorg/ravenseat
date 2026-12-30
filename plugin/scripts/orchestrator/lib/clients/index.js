@@ -11,8 +11,8 @@
 //
 // Why one file: adding a client is a new folder lib/clients/<client>/ (index.js, its facts with source and date, and
 // a sample descriptor in tests/fixtures/clients/<client>/descriptor.json) plus ONE line in ENTRIES below (the adapter and its execution facts) and one entry in
-// ./table.js (its names, company, program, sign-in and settings folders, which the hooks may load). The core asks an adapter for its format and its
-// capabilities, never for the client name (the gate in lib/__tests__/clientNameGate.test.ts).
+// ./table.js (its names, company, program, sign-in and settings folders, which the hooks may load). An agent a user adds in
+// queue.config.json needs neither (ownAdapters). The core asks an adapter for its format and its capabilities, never for the client name (the gate in lib/__tests__/clientNameGate.test.ts).
 //
 // Every adapter exports { id, capabilities: { sandbox, resume, usage, hooks, cloud, structuredOutput } (booleans),
 // dispatch(descriptor), fillEntry(descriptor), agentLabel(descriptor), startLine(descriptor),
@@ -74,9 +74,26 @@ const ENTRIES = Object.freeze([
 /** The adapters, in registry order. */
 const ADAPTERS = Object.freeze(ENTRIES.map((x) => x.adapter));
 
-/** The registered client ids, in registry order. */
+/** An agent the user added cannot lead a queue, and is no agent of a host, as OpenCode above. */
+const OWN_EXECUTION = Object.freeze({ host: false, agentOf: Object.freeze([]), legacySource: false });
+const made = new WeakMap(); // an entry of ./table.js ownClients -> its adapter
+
+/** The adapters of the agents the user added in queue.config.json (./acp/own.js), as the config is now. */
+function ownAdapters() {
+  return Object.values(require('./table.js').ownClients?.() ?? {}).map((c) => {
+    if (!made.has(c)) made.set(c, require('./acp/adapter.js').acpClient({ ...c.acp, about: c }));
+    return made.get(c);
+  });
+}
+
+/** Every adapter: the registry, then the user's own. */
+const allAdapters = () => [...ADAPTERS, ...ownAdapters()];
+/** The adapter with this id, or undefined. The user's own are only looked for when the registry has none. */
+const adapterWith = (id) => ADAPTERS.find((x) => x.id === id) ?? ownAdapters().find((x) => x.id === id);
+
+/** The registered client ids, in registry order, then the user's own. */
 function clientIds() {
-  return ADAPTERS.map((x) => x.id);
+  return allAdapters().map((x) => x.id);
 }
 
 /**
@@ -85,7 +102,7 @@ function clientIds() {
  */
 function clientFor(id) {
   if (id == null || id === '') return ADAPTERS[0];
-  const found = ADAPTERS.find((x) => x.id === String(id).trim().toLowerCase());
+  const found = adapterWith(String(id).trim().toLowerCase());
   if (!found)
     throw new Error(`Unknown client "${id}" (known: ${clientIds().join(', ')}). Fix the task's client field or leave it out.`);
   return found;
@@ -125,7 +142,7 @@ function sameTurnLines(descriptors = [], helpers = [], { hostAdapter = null } = 
  */
 function execution(id) {
   const a = clientFor(id);
-  return ENTRIES.find((x) => x.adapter === a).execution;
+  return ENTRIES.find((x) => x.adapter === a)?.execution ?? OWN_EXECUTION;
 }
 
 /**
@@ -348,7 +365,7 @@ function source(rowOrId) {
   const raw = rowOrId != null && typeof rowOrId === 'object' ? rowOrId.client : rowOrId;
   const id = raw == null ? '' : String(raw).trim().toLowerCase();
   if (!id) return ENTRIES.find((x) => x.execution.legacySource).adapter;
-  return ADAPTERS.find((x) => x.id === id) ?? null;
+  return adapterWith(id) ?? null;
 }
 
 /**
@@ -476,7 +493,9 @@ function capacityThroughClient(cfg, opts = {}) {
 }
 
 module.exports = {
-  adapters: ADAPTERS,
+  get adapters() {
+    return allAdapters();
+  },
   clientIds,
   clientFor,
   execution,

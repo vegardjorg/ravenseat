@@ -53,14 +53,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const XR = require('./xreview.js');
-const { CLIENTS } = require('./clients/table.js');
+const { CLIENTS, SHIPPED = CLIENTS } = require('./clients/table.js');
 
 const AV = () => require('./advVerify.js');
 
 const FAMILY = require('./store/families.js').family('adv-review');
 
-/** The agents that can be chosen, and the reviewer a Claude Code session starts. */
-const AGENTS = Object.freeze(Object.keys(CLIENTS).filter((id) => !CLIENTS[id].noReview));
+/** The agents that can be chosen (none the user added: they have no review run), and the reviewer a Claude Code session starts. */
+const AGENTS = Object.freeze(Object.keys(SHIPPED).filter((id) => !SHIPPED[id].noReview));
 const REVIEWER = 'reviewer-challenger';
 const MAX_AGENTS = 2;
 /** The starts besides the count of commits (adversarialReview.starts), and how each names what it reviews. */
