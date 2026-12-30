@@ -184,6 +184,7 @@ ravenseat issues import 12 14       # proposes each: a plan in the Inbox, or wit
 ravenseat issues report [--post]    # after a push: preview, then comment on or close the linked issues (issues.onPush, off); asks first
 ravenseat push-check --feature <n>  # is this feature done, what is open in it, and what else a push sends now (never the verdict)
 ravenseat pr [--name <n>] [--post]  # one draft pull request per batch from ravenseat/batch-<date>[-<n>] (push.pr, off); preview, then asks
+ravenseat pr follow                 # merge.deliver pull-request: ask GitHub about each task's open pull request now (the pulse does it by itself)
 ravenseat release-notes [<tag>]     # local notes since a tag, Added/Changed/Fixed/Hardened; --github --tag <t> --post creates a draft release
 ```
 

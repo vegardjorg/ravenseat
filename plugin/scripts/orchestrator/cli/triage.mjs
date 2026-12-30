@@ -22,7 +22,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, CONFIG, CLI, die, edit, FOLDER, git, L, MAIN_TREE, missionFile, PLUGIN_BY, positional, pulseCursor, read, readMission, require, val } from './context.mjs';
+import { a, BASE, CONFIG, CLI, die, edit, FOLDER, git, L, MAIN_TREE, missionFile, PLUGIN_BY, positional, pulseCursor, read, readMission, readPlans, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
 
 export const T = require('./lib/queueTriage.js');
@@ -385,7 +385,7 @@ export function cmdTriage() {
     let o = null;
     let closed = null;
     if (verdict) {
-      const s = T.recordVerdict(queue, id, { verdict, note: val('--note'), by: val('--by'), head, evidence });
+      const s = T.recordVerdict(queue, id, { verdict, note: val('--note'), by: val('--by'), head, evidence, plans: readPlans });
       if (s.error) die(`No verdict recorded: ${s.error}`);
       question = s.question;
       closed = s.closed ? T.closedLine(s.task, s.closed, { cli: CLI }) : null;

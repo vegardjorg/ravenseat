@@ -3,6 +3,8 @@
 // anchor twice, the forms that are and are not exact text, the full text from the report, and the merge guard's lines.
 // The real command is in __tests__/wiringApplyFlow.test.ts.
 // =============================================================
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /* eslint-disable-next-line @typescript-eslint/no-require-imports */
@@ -415,6 +417,19 @@ describe('batchWiring and receiveLines (WIRE-BATCH-1)', () => {
     expect(lines[0]).toContain('replace `<old>` with `<new>`');
     expect(lines[1]).toMatch(/^WIRE GUARD W3: a guard change/);
     expect(WA.receiveLines(itemsOf(exact))).toEqual([]);
+  });
+});
+
+describe('copyIo', () => {
+  it('reads only a plain file git tracks: a link in the branch could point the write outside the copy', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const file = path.basename(fileURLToPath(import.meta.url));
+    // `plain`: what lstat says of the target; a link to a file is not one, though the file behind it can be read.
+    const read = ({ tracked = true, plain = true }) =>
+      WA.copyIo({ git: () => ({ code: 0, out: tracked ? file : '' }), dir: here, preSha: '', config: {}, lstat: () => ({ isFile: () => plain }) }).readFile(file);
+    expect(read({})).toContain('copyIo');
+    expect(read({ plain: false })).toBeNull();
+    expect(read({ tracked: false })).toBeNull();
   });
 });
 

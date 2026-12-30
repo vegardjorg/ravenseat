@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const GI = require('../../lib/githubIssues.js');
 const HW = require('../../lib/hideWindows.cjs');
+const IA = require('../../lib/issueAssess.js');
 const IC = require('../../lib/issueCheck.js');
 const IS = require('../../lib/issueSources.js');
 const KK = require('../../lib/queueConfig.js');
@@ -63,7 +64,8 @@ export function issueAction(type, b, c) {
     }
     const as = String(b.as ?? 'plan');
     if (as !== 'plan' && as !== 'task') return no('import as plan or task');
-    return run(['issues', 'import', ...words, '--as', as], `issues import ${names} as ${as}`);
+    // anyway: the owner chose to go on when the text or the code could not be compared (lib/issueAssess.js stopBefore).
+    return run(['issues', 'import', ...words, '--as', as, ...(b.anyway === true ? ['--anyway'] : [])], `issues import ${names} as ${as}`);
   }
   if (type === 'issues-check') {
     // Named issues, or all that wait. In the background: a check takes minutes.
@@ -124,5 +126,5 @@ export async function getIssues(ctx, req, res) {
   const held = now - lastKick < KICK_HOLD_MS || (Number.isFinite(kickedAt) && now - kickedAt < KICK_HOLD_MS);
   if (!held && sources.some((s) => IS.isDue(store, s, now)) && kickPoll(ctx)) lastKick = now;
   const checks = sources.length ? IC.pageInfo({ folder: ctx.FOLDER, config, store, sources: sources.map((s) => s.id), now }) : null;
-  return json(res, 200, { ok: true, page: IS.pageData(store, sources, undefined, checks) });
+  return json(res, 200, { ok: true, page: IS.pageData(store, sources, undefined, checks, sources.length ? IA.packagesIn(ctx.MAIN_TREE) : null) });
 }

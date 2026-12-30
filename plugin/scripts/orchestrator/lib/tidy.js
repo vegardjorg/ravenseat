@@ -136,11 +136,16 @@ function forceDeleteAtTip(git, name, tip, moved = 'the branch moved after the sc
  * GITFLOW-2B, the merge's own branch (cli/merge/afterMerge.mjs): `git branch -d`, and when git refuses, `git branch -D`
  * only when lib/batchMerge.js squashedInto finds the branch's tip in a squash commit on `base` (merge.strategy squash).
  * `run(args)` gives git's stdout or null on a failure (cli/context.mjs git). Never a protected branch (branchKeepReason,
- * as every other tidy delete; the prefix is the caller's check). Returns { deleted, squash }.
+ * as every other tidy delete; the prefix is the caller's check). `mergedHead`: the head a pull request merged, the only
+ * tip the branch may then go at. Returns { deleted, squash }.
  */
-function deleteMergedBranch(run, branch, { base, cfg } = {}) {
+function deleteMergedBranch(run, branch, { base, cfg, mergedHead = null } = {}) {
   const keep = protectedBranches({ base, production: cfg?.productionBranch, exclude: cfg?.excludeBranches });
   if (branchKeepReason(branch, { keep, anyPrefix: true })) return { deleted: false, squash: false };
+  if (mergedHead) {
+    // `git branch -d` asks HEAD, not the pull request, so it is never used here; update-ref -d is atomic on the old tip.
+    return { deleted: run(['update-ref', '-d', `refs/heads/${branch}`, mergedHead]) != null, squash: false };
+  }
   if (run(['branch', '-d', branch]) != null) return { deleted: true, squash: false };
   const tip = run(['rev-parse', '--verify', '-q', `refs/heads/${branch}`]);
   let squashed = false;
@@ -608,8 +613,12 @@ function scan(o) {
     return squashCfg;
   };
   const squashCache = shared ? (shared.squashCache ??= new Map()) : null;
+  // A pull request merged on GitHub (task.pr): exactly the head GitHub merged counts as merged, whatever the merge button
+  // did to its commits. A tip that moved after it is not in the set, so its branch and worktree stay.
+  const prHeads = new Set((o.tasks ?? []).filter((t) => t?.pr?.state === 'merged' && t.pr.head).map((t) => t.pr.head));
   const squashed = (rev) => {
     if (!rev) return false;
+    if (prHeads.has(rev)) return true;
     const key = `${base}\0${rev}`;
     if (squashCache?.has(key)) return squashCache.get(key);
     const ok = squashMergedIn(git, rev, base, { cfg: cfgOf() });
@@ -710,8 +719,9 @@ function scan(o) {
   const branches = (merged.ok ? merged.out.split('\n').map((s) => s.trim()).filter(Boolean) : [])
     .filter((b) => !branchKeepReason(b, { prefix, keep, checkedOut, tasks: o.tasks }))
     .map((name) => ({ name }));
-  // GITFLOW-2B: under merge.strategy squash, also the unmerged ones whose tip a squash commit on the base holds.
-  if (require('./batchMerge.js').mergeStrategyOf(cfgOf()) === 'squash') {
+  // GITFLOW-2B: under merge.strategy squash, also the unmerged ones whose tip a squash commit on the base holds; and those
+  // whose tip a pull request merged.
+  if (prHeads.size || require('./batchMerge.js').mergeStrategyOf(cfgOf()) === 'squash') {
     const rest = git(['branch', '--format=%(refname:short)|%(objectname)', '--no-merged', base, '--list', `${prefix}*`]);
     for (const line of rest.ok ? rest.out.split('\n') : []) {
       const [name, tip] = line.trim().split('|');

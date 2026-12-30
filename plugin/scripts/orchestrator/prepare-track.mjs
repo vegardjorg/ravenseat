@@ -75,7 +75,7 @@ if (!TRACK) {
   process.exit(2);
 }
 const BRANCH = val('--branch', `${K.branchPrefix}${TRACK}`);
-const BASE = val('--base', K.baseBranch);
+const BASE = val('--base', require('./lib/pullRequest.js').trackBaseOf(K));
 const CONTINUE = a.includes('--continue');
 const SCRATCH = path.resolve(val('--scratchpad', path.join(os.tmpdir(), 'queue-track')), TRACK);
 
@@ -205,7 +205,11 @@ const readOrDeny = (r, what) => {
   return r.out;
 };
 const dirty = readOrDeny(git('status', '--porcelain', '--untracked-files=no'), 'the worktree status').length > 0;
-const ownCommits = Number(readOrDeny(git('rev-list', '--count', `${BASE}..HEAD`), `the commits on HEAD`)) || 0;
+// PR-FLOW-1: with the remote's base as BASE, a new worktree still opens at the local base. Commits that are only there are
+// the local base's, not this worktree's own, so leaving them behind loses nothing.
+const localBase = `refs/heads/${K.baseBranch}`;
+const kept = BASE.startsWith('refs/remotes/') && git('rev-parse', '--verify', '--quiet', localBase).ok ? [`^${localBase}`] : [];
+const ownCommits = Number(readOrDeny(git('rev-list', '--count', `${BASE}..HEAD`, ...kept), `the commits on HEAD`)) || 0;
 // If the target branch already exists with commits ahead of the base (after `queue.mjs release`, or a continuation in a new
 // worktree), we switch to it and never reset it with -B: the commits would then only remain in the reflog.
 const measureExists = git('rev-parse', '--verify', '--quiet', `refs/heads/${BRANCH}`).ok;
@@ -222,7 +226,7 @@ const b = CONTINUE
       // Only commits that would be left dangling count: those on neither the base nor the branch we switch to. A
       // worktree that `resume` detached sits exactly on the branch tip, and was once refused here (R5, 2026-11-08).
       ownCommits: measureExists
-        ? Number(readOrDeny(git('rev-list', '--count', 'HEAD', `^${BASE}`, `^refs/heads/${BRANCH}`), 'the commits only on HEAD')) || 0
+        ? Number(readOrDeny(git('rev-list', '--count', 'HEAD', `^${BASE}`, `^refs/heads/${BRANCH}`, ...kept), 'the commits only on HEAD')) || 0
         : ownCommits,
       base: BASE,
     })
@@ -249,7 +253,8 @@ if (b.action === 'switch') {
     );
 }
 if (b.action === 'checkout') {
-  const r = git('checkout', '-B', BRANCH, BASE);
+  // --no-track: from a remote's branch git would set that branch as the upstream, and a plain `git push` could aim at it.
+  const r = git('checkout', ...(BASE.startsWith('refs/remotes/') ? ['--no-track'] : []), '-B', BRANCH, BASE);
   if (!r.ok) deny(`git checkout -B ${BRANCH} ${BASE} failed: ${r.error}`);
 }
 const sha = git('rev-parse', '--short', 'HEAD').out;

@@ -391,7 +391,44 @@ function verifyPushArgs(argv, { base, template = guardTemplate() } = {}) {
   return { ok: true, reason: 'a plain push of the base' };
 }
 
+/**
+ * The git argv that sends one task's branch for its pull request (merge.deliver pull-request): the checked commit by its
+ * sha to that branch on the remote, so a commit that lands meanwhile is not sent. The two flags keep a user's git config
+ * from adding tags or submodules. Throws for a name that is not plain.
+ */
+function branchPushArgs({ remote = 'origin', branch, sha } = {}) {
+  for (const [what, v] of [['remote', remote], ['branch', branch]])
+    if (typeof v !== 'string' || !SAFE_NAME.test(v)) throw new Error(`${what} "${v}" is not a plain name`);
+  if (!/^[0-9a-f]{40,64}$/.test(String(sha ?? ''))) throw new Error(`"${sha}" is not a commit id`);
+  return ['push', '--no-follow-tags', '--recurse-submodules=no', remote, `${sha}:refs/heads/${branch}`];
+}
+
+/**
+ * That argv read back by the push guard's parser: ok only for exactly this commit to exactly this branch, a queue branch
+ * (`prefix`) that is none of `never` (the base, the production branch), with no force, --all, --tags or delete.
+ * @param {string[]} argv
+ * @param {{ branch: string, sha: string, prefix: string, never?: (string|null|undefined)[], template?: Function|null }} o
+ * @returns {{ ok: boolean, reason: string }}
+ */
+function verifyBranchPushArgs(argv, { branch, sha, prefix, never = [], template = guardTemplate() } = {}) {
+  if (typeof template !== 'function') return { ok: false, reason: 'the push guard parser is not available' };
+  if (!Array.isArray(argv) || argv[0] !== 'push') return { ok: false, reason: 'not a git push' };
+  const lower = (v) => String(v ?? '').toLowerCase(); // one branch on Windows and macOS, whatever the case
+  if (!prefix || !String(branch).startsWith(prefix) || branch.length === prefix.length) return { ok: false, reason: `not a ${prefix || 'queue'} branch` };
+  if (never.filter(Boolean).some((b) => lower(b) === lower(branch))) return { ok: false, reason: 'the base branch' };
+  const t = template(argv.slice(1), '');
+  if (t.force) return { ok: false, reason: 'a forced push' };
+  if (t.all) return { ok: false, reason: 'a push of all branches' };
+  if (t.tags) return { ok: false, reason: 'a tag push' };
+  if (t.deletes?.length) return { ok: false, reason: 'a delete' };
+  if (t.template?.length !== 1 || t.template[0] !== branch) return { ok: false, reason: `another branch than ${branch}` };
+  if (t.sources?.length !== 1 || t.sources[0] !== sha) return { ok: false, reason: 'another commit than the checked one' };
+  return { ok: true, reason: 'a plain push of one queue branch' };
+}
+
 module.exports = {
+  branchPushArgs,
+  verifyBranchPushArgs,
   MODE,
   STATUS_FILE,
   LOCK_NAME,

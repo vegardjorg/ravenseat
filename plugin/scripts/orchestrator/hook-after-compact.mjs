@@ -177,16 +177,22 @@ function unpushed() {
 /**
  * HANDOVER-PRUNE-1: the handover block (lib/queueHandover.js handoverBlock): handover.json's age, rules and notes, a
  * warning when it is older than the newest merge or owner-log row, and (round) the last round from queue.json. Without
- * a round (an unbound session) only when there are rules or notes. '' on any error (fails open).
+ * a round (an unbound session) only when there are rules or notes, or a file that cannot be read: a warning line then
+ * says so. '' on any other error (fails open).
  */
 function handoverBlockFor({ queue, round, questions = [], unpushed: behind = null }) {
   try {
     const HO = require('./lib/queueHandover.js');
     const now = Date.now();
     const file = HO.readHandover(QUEUE_FOLDER, new Date(now));
-    if (!round && !(file && file.data.rules.length + file.data.notes.length)) return '';
+    if (!round && !file?.broken && !(file && file.data.rules.length + file.data.notes.length)) return '';
     const r = round ? HO.lastRound(queue) : null;
-    return HO.handoverBlock({
+    // The parse error can quote the file, so it is put on one line and cut.
+    const warning = file?.broken
+      ? `WARNING: the owner rules and notes are missing here: ${file.broken.why.replace(/\s+/g, ' ').slice(0, 400)}. Tell the owner.\n`
+      : '';
+    const block = HO.handoverBlock({
+      max: HO.BLOCK_MAX - warning.length,
       data: file?.data ?? null,
       updatedMs: file?.updatedMs ?? null,
       round: r ? { ...r, questions, unpushed: behind } : null,
@@ -194,6 +200,8 @@ function handoverBlockFor({ queue, round, questions = [], unpushed: behind = nul
       now,
       cli: require('./lib/projectRoot.js').cliCommand(),
     });
+    // A file that cannot be read is given as empty data, so the block's last line would say there are none.
+    return file?.broken ? warning + block.replace(/\nNo owner rules or notes\.$/, '') : block;
   } catch {
     return '';
   }

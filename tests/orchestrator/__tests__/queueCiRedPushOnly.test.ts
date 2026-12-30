@@ -195,7 +195,9 @@ function project(push: Record<string, unknown>) {
     expect(r.status).toBe(0);
     return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
   };
-  return { folder, setGh, watch, pushCheck, merge, queue, ci: () => readJson('ci-health.json'), health: () => readJson('base-health.json'), ghCalls, tip, commit, track, hook };
+  const pulse = () => node(QUEUE, 'pulse-check');
+  const wakeStep = () => node(QUEUE, 'wait', '--pulse-step');
+  return { folder, setGh, watch, pushCheck, pulse, wakeStep, merge, queue, ci: () => readJson('ci-health.json'), health: () => readJson('base-health.json'), ghCalls, tip, commit, track, hook };
 }
 
 describe('JAM-2: a red CI stops the push, not the merges', { timeout: 240_000 }, () => {
@@ -273,6 +275,25 @@ describe('JAM-2: a red CI stops the push, not the merges', { timeout: 240_000 },
     const n = p.ghCalls().length;
     p.pushCheck();
     expect(p.ghCalls().length).toBe(n);
+  });
+
+  it('CI-SCHEDULED-1: the pulse tells a red scheduled run once, asks GitHub once, and nothing is stopped', () => {
+    const p = project({});
+    p.setGh({ lists: [[run({ event: 'schedule', headBranch: 'develop', workflowName: 'CI weekly', createdAt: '2026-12-28T03:17:09Z' })]], log: RED_LOG });
+    const first = p.pulse();
+    expect(first.out).toMatch(/SCHEDULED CI RED: CI weekly on develop.*src\/a\.test\.ts/);
+    expect(first.code).toBe(13);
+    const calls = p.ghCalls();
+    expect(calls.map((c) => c.split(' ').slice(0, 2).join(' '))).toEqual(['run list', 'run view']);
+    expect(p.pulse().out).not.toContain('SCHEDULED CI RED');
+    expect(p.wakeStep().out).not.toContain('SCHEDULED CI RED');
+    expect(p.ghCalls()).toEqual(calls);
+    expect(p.ci().current).toBeNull();
+    expect(p.health().current).toBeNull();
+    expect(p.queue().tasks).toHaveLength(0);
+    // The event pulse of `wait` tells it as well, when it is the first to see it.
+    fs.rmSync(path.join(p.folder, 'ci-scheduled.json'));
+    expect(p.wakeStep().out).toContain('SCHEDULED CI RED: CI weekly');
   });
 
   it('a cancelled run alone is not red', () => {

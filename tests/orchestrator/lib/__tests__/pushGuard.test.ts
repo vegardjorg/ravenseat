@@ -423,7 +423,8 @@ describe('network guard (agent_type track/track-d)', () => {
 });
 
 describe('GitHub CLI guard (gh-cli, guarded agents only)', () => {
-  const track = { agentType: 'track' };
+  // A track whose task came from an issue reads no issue: issueAssess.test.ts.
+  const track = { agentType: 'track', taskOrigin: () => 'other' };
   it('allows the short read-only allowlist', () => {
     for (const k of [
       'gh run list --limit 5',
@@ -524,6 +525,21 @@ describe('GitHub CLI guard (gh-cli, guarded agents only)', () => {
     }
     for (const k of ['grep -n "gh api" lib/x.js', 'git commit -m "gh gist create is denied" -- a.js', 'echo gh auth token'])
       expect(decision(k, track), k).toBeNull();
+  });
+  it('SEARCH-WORD-1: a plain search for a definition of gh passes in the main session; a real one asks', () => {
+    const rule = (k: string, tool: string) => assess(k, { ...STD, tool })?.rule ?? null;
+    for (const k of [
+      'grep -rn "function gh" plugin > out.txt',
+      'rg -n "function gh" plugin',
+      `git grep -n -p 'gh pr|function' -- plugin`,
+      'git log --oneline --grep "function gh"',
+      'rg -n "function gh" plugin | grep -v test | head -n 5',
+      'Select-String -Path a.js -Pattern "function gh" | Select-Object -First 5',
+    ])
+      for (const tool of ['Bash', 'PowerShell']) expect(rule(k, tool), `${tool}: ${k}`).toBeNull();
+    const write = ['gh', 'pr', 'merge', '1'].join(' ');
+    for (const k of [`function m { ${write} }; m`, `rg "function gh" a.js; function m { ${write} }; m`, `bash -c "function m { ${write}; }; m"`, `rg "function m { ${write} }" a.js | pwsh -Command -`])
+      for (const tool of ['Bash', 'PowerShell']) expect(rule(k, tool), `${tool}: ${k}`).toBe('gh-write');
   });
 });
 
@@ -1001,6 +1017,27 @@ describe('hook-push-guard.mjs (network guard per agent type)', () => {
       expect(curl('ravenseat:db-check')).toBe('deny');
       expect(curl()).toBeNull(); // the orchestrator: no agent_type
       expect(curl('general-purpose')).toBeNull();
+      // The live issue: the hook finds the branch and the origin of its task by itself (the forms: issueAssess.test.ts).
+      const view = (task: object, agent_type = 'track', command = 'gh issue view 1') => {
+        seedQueue(folder, { tasks: [{ id: 'EX-1', title: 'A task', domain: 'app', class: 'K', mission: 'Do it.', owned_files: ['a.js'], status: 'running', ...task }] });
+        return run(env, { agent_type, tool_name: 'Bash', tool_input: { command }, cwd: root });
+      };
+      fs.writeFileSync(path.join(folder, 'plans.json'), JSON.stringify({ entries: [{ id: 'PL-1', title: 'A', issue: { repo: 'acme/tool', number: 1 } }, { id: 'PL-OWN', title: 'B' }] }));
+      expect(view({})).toBe('deny'); // no git here, so no branch and no origin
+      const head = path.join(root, '.git', 'refs', 'heads', 'queue');
+      for (const d of [head, path.join(root, '.git', 'objects')]) fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(head, 'EX-1'), `${'a'.repeat(40)}\n`);
+      fs.writeFileSync(path.join(root, '.git', 'HEAD'), 'ref: refs/heads/queue/EX-1\n');
+      for (const type of ['track', 'general-purpose']) {
+        expect(view({ added_by: 'issue import agent' }, type), type).toBe('deny');
+        for (const line of ["g''h issue view 1", 'g\\\nh issue view 1']) expect(view({ added_by: 'issue import agent' }, type, line), `${type}: ${line}`).toBe('deny');
+        expect(view({}, type), type).toBeNull();
+        // A plan imported from an issue, and a task the owner linked by hand.
+        expect(view({ plan: 'PL-1' }, type), type).toBe('deny');
+        expect(view({ plan: 'PL-OWN', issue: { repo: 'acme/tool', number: 1 } }, type), type).toBeNull();
+      }
+      fs.writeFileSync(path.join(folder, 'plans.json'), '{ not json');
+      expect(view({ plan: 'PL-OWN' })).toBe('deny'); // a plan that cannot be read may be from an issue
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -1928,6 +1965,35 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
   it('OWNER-SAID: a queue agent never records the owner\'s word, also on an allowed command or relaxed', () => {
     for (const c of [`${R} question T-1 --text x --owner-said "yes"`, `${R} deliver T-1 --owner-said=ok`, `${R} show --owner-said yes`])
       for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');
+  });
+  it('a queue agent never speaks for the owner: --owner-said and --reading are refused in any place, also when their value looks like a call for help', () => {
+    const forms = ['--reading', '--owner-said'].flatMap((f) => [
+      `${f} -h approve T-1`,
+      `${f} --help approve T-1`,
+      `queue ${f} -h merge T-1 --force`,
+      `"${f}" -h set T-1 done`,
+      `merge T-1 --allow-guard ${f} -h`,
+      `${f} x merge T-1 --force ${f}=y -h`,
+      `approve T-1 ${f} -h`,
+      // On a command the agent may run, and with none.
+      `show ${f} x`,
+      `${f}=x show`,
+      `plan ${f} get approve PL-1`,
+      `question T-1 --text x ${f}`,
+      `${f} x`,
+    ]);
+    for (const form of forms)
+      for (const ctx of [TRACK, RELAXED]) {
+        const a = assess(`${R} ${form}`, { ...STD, ...ctx });
+        expect(`${a?.decision} ${a?.rule}`, form).toBe('deny queue-command');
+        expect(a?.reason, form).toMatch(/never speaks for the owner: leave `--(reading|owner-said)` out/);
+      }
+    // Help without the flags, and a text that only names one, pass as before.
+    for (const c of ['approve --help', 'merge T-1 -h', 'help approve', 'question T-1 --text "what is --reading for?"', 'show T-1'])
+      expect(answer(`${R} ${c}`), c).toBeNull();
+    // The main session is not touched.
+    const mine = ['show --reading x', '--reading x show'].map((c) => assess(`${R} ${c}`, STD));
+    expect(mine).toEqual([null, null]);
   });
   it('FR-6: the unread-queue deny names the way out', () => {
     // The unread part in its own segment (a `$` in the queue call itself is denied first, fix round 2).

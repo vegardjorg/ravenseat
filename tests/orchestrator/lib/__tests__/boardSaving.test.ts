@@ -1,8 +1,9 @@
 // =============================================================
-// boardSaving.test.ts (BOARD-SAVING-1): two small things a user sees on the board.
+// boardSaving.test.ts : saving and plugins without events, as a user sees them on the board.
 //
 // 1. board/api.js: a write without an answer after about 5 seconds gives one line that it is still saving. The real
 //    api(), writeWithGuard() and message() are cut out of the scripts and run on a clock the test moves by hand.
+//    1b: a task form's save shows at once and is sent in the background (board/edit.js), on a stand-in server.
 // 2. board/hooks.js: a plugin without events has no empty "Runs when" line, and its entry is not one of the user's hooks.
 // =============================================================
 import { describe, expect, it } from 'vitest';
@@ -182,6 +183,232 @@ describe('a write that has had no answer for about 5 seconds', () => {
     expect(p.shown()).toBe(A11Y.STALE_BLOCKED);
     p.pass(60_000);
     expect(p.shown()).toBeNull();
+  });
+});
+
+// ---- 1b. Edit, cancel and decline are saved in the background ----
+
+/** One element of a stand-in document: only what the task form and these tests use. */
+class Elem {
+  kids: (Elem | string)[] = [];
+  attrs: Record<string, string> = {};
+  on: Record<string, (e: object) => void> = {};
+  style = { setProperty() {} };
+  className = '';
+  own: string | null = null;
+  constructor(public tag: string) {}
+  get tagName() { return this.tag.toUpperCase(); }
+  get id() { return this.attrs.id ?? ''; }
+  get value() { return this.own ?? this.attrs.value ?? ''; }
+  set value(v: string) { this.own = v; }
+  get textContent(): string { return this.kids.map((c) => (typeof c === 'string' ? c : c.textContent)).join(''); }
+  set textContent(v: string) { this.kids = [v]; }
+  setAttribute(k: string, v: unknown) { this.attrs[k] = String(v); }
+  append(x: Elem | string) { this.kids.push(x); }
+  addEventListener(type: string, f: (e: object) => void) { this.on[type] = f; }
+  fire(type: string) { this.on[type]({ target: this, preventDefault() {} }); }
+  all(): Elem[] { return [this, ...this.kids.flatMap((c) => (typeof c === 'string' ? [] : c.all()))]; }
+  contains(x: unknown) { return this.all().includes(x as Elem); }
+  querySelector(css: string) { return this.all().find((x) => (css.startsWith('#') ? x.id === css.slice(1) : x.className.split(' ').includes(css.slice(1)))) ?? null; }
+  querySelectorAll() { return [] as Elem[]; }
+  closest() { return null; }
+  focus() {}
+}
+
+/**
+ * The board with cards A (waiting) and P (proposed) and A open in the panel: the real task form and saves (edit.js),
+ * fetching (api.js, lazyParts.js, getDetails) and card footer. A save waits in `writes` until the test answers it.
+ */
+async function cards() {
+  const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
+  const cut = (name: string, f: string) => {
+    const s = source(name);
+    const at = s.search(new RegExp(`^(async )?function ${f}\\(`, 'm'));
+    if (at < 0) throw new Error(`${f} not found in ${name}`);
+    return s.slice(at, s.indexOf('\n}\n', at) + 3);
+  };
+  const card = (id: string, status: string) => ({ id, status, class: 'K', value: 5, content_min: 30, estimate: 30 });
+  const server = {
+    version: 1,
+    columns: { queue: [card('A', 'waiting')], proposed: [card('P', 'proposed')] } as Record<string, any[]>,
+    description: 'Old text',
+    hold: null as Promise<void> | null,
+  };
+  const writes: { body: any; ok: () => Promise<void>; refuse: (message: string) => Promise<void> }[] = [];
+  const answer = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body });
+  const fetch = async (url: string, init: any) => {
+    if (url === '/api/task-edit')
+      return new Promise((done) => {
+        const end = (body: object, status?: number) => (done(answer(body, status)), settle());
+        writes.push({ body: JSON.parse(init.body), ok: () => end({ ok: true, log: writes.length }), refuse: (message) => end({ message }, 409) });
+      });
+    // What the server had when it was asked; the answer can be late.
+    const now = url.startsWith('/api/state')
+      ? { version: `v${server.version}`, data: { columns: structuredClone(server.columns) } }
+      : { mission: { text: 'Do it.' }, description: server.description, run: { model: null, effort: null, models: [], efforts: [], text: 'Model x' } };
+    await server.hold;
+    return answer(now);
+  };
+  const box = () => ({ hidden: true, textContent: '', style: {}, setAttribute() {}, classList: { toggle() {} } });
+  const boxes: Record<string, any> = { message: box(), 'undo-message': box() };
+  const undo: string[] = [];
+  let leave: (e: object) => void = () => {};
+  const t: any = { key: 'fake-key', view: 'flat', version: null, data: null, stale: null, selected: null, taskForm: null, marked: new Set(), perId: new Map(), details: new Map() };
+  const panel = new Elem('aside');
+  const given: Record<string, unknown> = {
+    t, panel, fetch, window: { QueueA11y: A11Y, addEventListener: (_type: string, f: typeof leave) => (leave = f) }, $: (id: string) => boxes[id], document: { createElement: (tag: string) => new Elem(tag), activeElement: null },
+    undoToast: (_nr: number, text: string) => undo.push(text), clientField: () => ({ field: new Elem('div'), explain() {}, value: () => '' }),
+    ...Object.fromEntries(['applyFeatures', 'drawLogo', 'drawUpdateBanner', 'drawDemoBanner', 'drawWaitingButton', 'drawStale', 'drawStatus', 'tlHeld', 'markable', 'showKeyBanner', 'cliChip', 'statusSignal'].map((n) => [n, () => null])),
+    busyButton: () => () => undefined,
+  };
+  const page = new Function(...Object.keys(given), `
+    let lastButton = null, drag = null, boosted = null, fetching = false, forceAfter = false;
+    const detailsAsked = new Map();
+    const draw = () => { if (t.selected) drawPanel(); };
+    function drawPanel() {
+      const x = t.perId.get(t.selected);
+      panel.kids = x ? [el('p', { class: 'text', text: t.details.get(t.selected)?.description }), ...[taskEditActions(x.k)].flat().filter(Boolean)] : [];
+    }
+    ${part('core.js', '// ---- The toast stack ----', '/**\n * A CLI command')}
+    ${part('api.js', '// The write calls that are the owner', '// ---- The confirmation on a warning ----')}
+    ${cut('core.js', 'el')}${cut('api.js', 'update')}${cut('api.js', 'indexes')}${cut('panel.js', 'getDetails')}${cut('cards.js', 'footerFor')}
+    ${cut('lazyParts.js', 'stateAnswer')}${cut('lazyParts.js', 'applyStateDelta')}${source('edit.js')}
+    ${part('api.js', "window.addEventListener('beforeunload'", '/** The cards by id')}
+    return { update, getDetails, drawPanel, footerFor };`)(...Object.values(given));
+  const press = (text: string) => panel.all().find((x) => x.tag === 'button' && x.textContent === text)!.fire('click');
+  const open = async (id: string) => {
+    t.selected = id;
+    t.taskForm = null;
+    page.drawPanel();
+    await page.getDetails(id);
+    await settle();
+  };
+  await page.update();
+  await open('A');
+  return {
+    server, writes, undo, t, open, press, settle,
+    poll: async () => (await page.update(true), settle()),
+    field: (id: string) => panel.querySelector(`#${id}`),
+    type(id: string, value: string) { const f = this.field(id)!; f.value = value; f.fire('input'); },
+    send: () => panel.all().find((x) => x.tag === 'form')!.fire('submit'),
+    card: (id: string) => t.perId.get(id)?.k,
+    /** The mark on the card and in the panel. */
+    marks: (id: string) => [page.footerFor(t.perId.get(id).k, 'queue')?.[0]?.textContent ?? null, panel.querySelector('.task-saving')?.textContent ?? null],
+    /** Does the browser ask before the page is closed? */
+    asksToStay() { let asks = false; leave({ preventDefault: () => (asks = true) }); return asks; },
+    text: () => panel.querySelector('.text')?.textContent,
+    said: () => (boxes.message.hidden ? '' : (boxes.message.textContent as string)),
+    /** The owner's change is in the queue: the next state has it. */
+    stored(id: string, change: object) {
+      server.version += 1;
+      for (const list of Object.values(server.columns)) for (const k of list) if (k.id === id) Object.assign(k, change);
+    },
+  };
+}
+
+describe('an edit, a cancel or a decline of a task', () => {
+  it('an edit shows at once with a Saving mark, and what is fetched meanwhile does not put the old value back', async () => {
+    const p = await cards();
+    p.press('Edit');
+    p.type('edit-value', '8');
+    p.type('edit-content', '60');
+    p.type('edit-description', 'New text');
+    p.send();
+    const shown = () => [p.card('A').value, p.card('A').estimate, p.text(), p.marks('A'), p.field('edit-value')];
+    const now = [8, 60, 'New text', ['Saving …', 'Saving …'], null];
+    expect(shown()).toEqual(now);
+    expect(p.asksToStay()).toBe(true);
+    p.server.version += 1; // someone else's change
+    await p.poll();
+    await p.open('A');
+    expect(shown()).toEqual(now);
+    // A state asked for before the save ended and answered after it has the old value: it is not shown either.
+    let late = () => {};
+    p.server.hold = new Promise((r) => (late = r));
+    const polled = p.poll();
+    p.stored('A', { value: 8, content_min: 60, estimate: 60 });
+    p.server.description = 'New text';
+    await p.writes[0].ok();
+    expect(p.card('A').value).toBe(8);
+    expect(p.marks('A')).toEqual([null, null]);
+    expect(p.asksToStay()).toBe(false);
+    expect(p.undo).toEqual(['A is changed']);
+    p.server.hold = null;
+    late();
+    await polled;
+    expect([p.card('A').value, p.text()]).toEqual([8, 'New text']);
+    // The save is over: the server's value counts again.
+    p.stored('A', { value: 3 });
+    await p.poll();
+    expect(p.card('A').value).toBe(3);
+  });
+
+  it.each([
+    ['cancel', 'A', 'Cancel task', 'Cancelled', 'A is cancelled'],
+    ['decline', 'P', 'Decline', 'Declined', 'The proposal P is declined'],
+  ])('a %s shows at once, and the card leaves with the state after the save', async (type, id, button, word, done) => {
+    const p = await cards();
+    await p.open(id);
+    p.press(button);
+    p.send();
+    const mark = `${word}. Saving …`;
+    expect([p.card(id).status, p.marks(id), p.field('cancel-reason')]).toEqual(['cancelled', [mark, mark], null]);
+    await p.poll();
+    expect([p.card(id).status, p.marks(id)]).toEqual(['cancelled', [mark, mark]]);
+    expect(p.writes[0].body).toMatchObject({ type, id });
+    p.server.version += 1;
+    for (const [col, list] of Object.entries(p.server.columns)) p.server.columns[col] = list.filter((k) => k.id !== id);
+    await p.writes[0].ok();
+    expect(p.card(id)).toBeUndefined();
+    expect(p.undo).toEqual([done]);
+  });
+
+  it('a refused save puts the old value back, says why and keeps the typed text in the form', async () => {
+    const p = await cards();
+    p.press('Edit');
+    p.type('edit-value', '8');
+    p.type('edit-description', 'New text');
+    p.send();
+    await p.writes[0].refuse('The queue is locked');
+    expect([p.card('A').value, p.text(), p.marks('A')]).toEqual([5, 'Old text', [null, null]]);
+    expect(p.said()).toContain('A was not changed: The queue is locked');
+    expect([p.field('edit-value')!.value, p.field('edit-description')!.value]).toEqual(['8', 'New text']);
+    p.send();
+    expect(p.writes[1].body.form).toEqual({ value: '8', description: 'New text' });
+  });
+
+  it('refused while another card is open: that card is left alone, and the text waits for its form', async () => {
+    const p = await cards();
+    p.press('Cancel task');
+    p.type('cancel-reason', 'Not needed');
+    p.send();
+    await p.open('P');
+    p.press('Edit');
+    p.type('edit-description', 'Half a sent');
+    await p.writes[0].refuse('The queue is locked');
+    expect(p.card('A').status).toBe('waiting');
+    expect(p.said()).toContain('open A and press Cancel task');
+    expect(p.field('edit-description')!.value).toBe('Half a sent');
+    await p.open('A');
+    p.press('Cancel task');
+    expect(p.field('cancel-reason')!.value).toBe('Not needed');
+  });
+
+  it('two saves of one card: the last one wins, they are sent in order, and each failure is told', async () => {
+    const p = await cards();
+    const edit = (value: string) => {
+      p.press('Edit');
+      p.type('edit-value', value);
+      p.send();
+    };
+    edit('8');
+    edit('9');
+    expect([p.card('A').value, p.writes.length]).toEqual([9, 1]);
+    await p.writes[0].refuse('First reason');
+    expect([p.card('A').value, p.marks('A')[0], p.writes.length]).toEqual([9, 'Saving …', 2]);
+    await p.writes[1].refuse('Second reason');
+    expect([p.card('A').value, p.field('edit-value')!.value]).toEqual([5, '9']);
+    expect(p.said()).toMatch(/First reason[\s\S]*Second reason/);
   });
 });
 

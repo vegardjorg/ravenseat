@@ -24,6 +24,10 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - After a held push, your override word alone lets the same push through on the first retry; with more text in the message, the session answers you first. It opens a push that push-check blocks only when that was the reason you answered, and for the base branch it uses up the "push" you wrote before it.
 - A yes with a number taken away ("yes to all - 2") approves nothing by itself, a quoted question after a list is seen, `explain` agrees with `fill` when a task waits for triage, and a failed start on another machine leaves no wrong mark.
 - A gate run whose commands changed tracked files no longer lets a merge, a batch merge or the background push through, and never marks the base green; the message names the files.
+- The morning brief tells when nothing ran for 30 minutes or more and why, such as "waiting on you" with the questions, and says "not known" when the log cannot tell.
+- A plain search for a text such as "function gh" no longer stops with a question about a GitHub write
+- The morning brief shows a stop also when an agent was cut off earlier the same night.
+- The check of an issue uses Claude Code's structured answer, so a judged issue no longer stays unchecked because of the form; a task from an issue gets files only when the check says the problem is real, and a title that changed while it was read is marked as changed.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.
@@ -33,10 +37,16 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The plugin `team`, one shared list of tasks for a small team, with who is responsible for each, kept in a private git repo you share. It is off until you turn it on, and it is new and tried by few.
 - The page Team on the board, for the new plugin `team`: who waits for you, overlaps, and the shared tasks by responsible person. The guide for two people is in `plugin/docs/team.md`.
 - A model can check each fetched issue against the code and say on the Issues page what it is and where, off by default (`issues.check.enabled`). It can only read, in a copy of your tracked files.
+- Teams with a protected main can have each finished task delivered as its own pull request: set `merge.deliver` to `pull-request`, and `ravenseat merge <id>` runs the checks, sends only that task's branch and opens one ready pull request. Off by default.
+- With the check of issues on, the Issues page also says once a day which wishes fit the project and which issues may be the same, and a task from a checked issue is built from a text you see in full before your yes
+- With `merge.deliver` set to pull-request, `ravenseat merge <id>` finishes a task once its pull request is merged on GitHub (merge, squash or rebase), and puts the shared-file lines a task asked for on its branch, tested, before anything is sent.
+- With the plugin `team`, a start that touches a colleague's started task stops and says who has which file and since when, and a task a colleague gives you comes into your queue as a proposal. `ravenseat team allow <id>` starts a stopped task anyway.
+- With `merge.deliver: "pull-request"` the queue follows its open pull requests by itself: a merged one finishes its task, red checks, requested changes or a conflict give one ready fix round, and the card on the board shows "PR #12" with what it waits for. `ravenseat pr follow` asks GitHub at once.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
 - When an unfinished delivery comes in again, reviewers read only what is new since their last review, with the findings that are still open.
+- An edit, a cancel or a decline on the board shows at once with a "Saving …" mark and is saved in the background; a refused save puts the old value back, says why and keeps what you wrote.
 
 ## 0.37.0 (2026-12-29)
 

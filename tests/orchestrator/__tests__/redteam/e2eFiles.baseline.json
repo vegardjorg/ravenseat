@@ -1,7 +1,15 @@
 {
   "about": "E2E-RATCHET-1: at most this many E2E test files (the vitest e2e include list minus the unit pool, scripts/lib/e2eFiles.mjs). A new E2E file replaces one, or raises max with a { file, reason } entry in the same change; a deletion lowers max. Read by scripts/precheck-guards.mjs.",
-  "max": 371,
+  "max": 373,
   "reasons": [
+    {
+      "file": "tests/orchestrator/__tests__/prFlowFinish.test.ts",
+      "reason": "PR-FLOW-2 (the mission names this new file): that a merge, a squash and a rebase finish the task, and that wiring is on the branch when it is sent, shows only with real git against a real (local, bare) remote through the real command; what GitHub's answer means is unit tested in the same file"
+    },
+    {
+      "file": "tests/orchestrator/__tests__/prFlow.test.ts",
+      "reason": "PR-FLOW-1 (the mission names this new file): what leaves the machine under merge.deliver pull-request is only shown by a real push to a real (local, bare) remote through the real command; the rules, the argv check and the text are unit tested in the same file"
+    },
     {
       "file": "tests/orchestrator/__tests__/linkedStart.test.ts",
       "reason": "LINK-GUARDS-2 (the mission names this new file): a script started through a folder link shows its fault only as a real process, since node resolves import.meta.url and leaves argv[1] as typed; one table of 15 short starts, one import run, and the one process check of the PROJ-DIR-1 note, so that no second E2E file is needed (its rules are unit tested in lib/__tests__/projectDirNote.test.ts)"

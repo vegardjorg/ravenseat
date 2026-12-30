@@ -76,6 +76,8 @@ const WRITTEN = [
   'withdrawn_questions',
   // FLOW-OWNWORK-1: the paths and the end time of an area a developer keeps, on a record outside the queue (lib/ownArea.js).
   'area',
+  // PR-FLOW-1: the pull request the task was delivered as (lib/pullRequest.js prRecord).
+  'pr',
 ];
 
 /**
@@ -111,6 +113,8 @@ const QUEUE_OWNED = Object.freeze({
       'machine',
       // Only `pick --area` and `release` write it (FLOW-OWNWORK-1).
       'area',
+      // It takes the task out of the review limit and the automatic merges, so only the delivery writes it (PR-FLOW-1).
+      'pr',
     ].map((f) => [f, 'command']),
   ),
   // AUD-B4-3: the owner stamp, the rounds with their owner answers, the review items and the reviews they come from, the

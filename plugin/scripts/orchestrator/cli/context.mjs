@@ -93,6 +93,8 @@ if (!['doctor', 'help', '--help', '-h'].includes(process.argv[2])) KK.stopIfConf
 // The integration branch everything is merged into (often main), the remote and the branch prefix for queue tasks.
 export const BASE = CONFIG.baseBranch;
 export const REMOTE = CONFIG.remote;
+/** What a track starts from and is measured against: BASE, or the remote's base with merge.deliver pull-request (lib/pullRequest.js). */
+export const TRACK_BASE = require('./lib/pullRequest.js').trackBaseOf(CONFIG);
 export const PREFIX = CONFIG.branchPrefix ?? 'queue/';
 /** Branch for a queue task: <branchPrefix><id>. */
 export const branchFor = (id) => `${PREFIX}${id}`;
@@ -182,7 +184,7 @@ export const commitsText = (n) => (n == null ? 'commits not counted' : `${n} com
 export function branchInfo(branch) {
   if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) == null)
     return { exists: false, commits: 0, lastCommit: null };
-  const commits = commitCount(git(['rev-list', '--count', `${BASE}..${branch}`]));
+  const commits = commitCount(git(['rev-list', '--count', `${TRACK_BASE}..${branch}`]));
   const lastCommit = commits > 0 ? git(['log', '-1', '--format=%cI', branch]) : null;
   return { exists: true, commits, lastCommit };
 }
@@ -881,6 +883,7 @@ export function autoAcceptContext(queue) {
   return {
     protectedPaths: MG.withPaths(base, HELP.customPaths(HELP.helperSetup(CONFIG, queue))),
     openLegalPlans: PR.openLegalPlans(reg),
+    plans: () => reg,
     tasks: queue?.tasks ?? [],
   };
 }

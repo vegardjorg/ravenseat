@@ -1,0 +1,1 @@
+Fixed: `start` with several ids and no `--machine` says so and starts none, `undo` names the first changed file in full, the CI fix task and the client status say what really stops or needs a restart, and a handover file that cannot be read is named after a compaction.

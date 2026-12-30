@@ -2353,11 +2353,12 @@ describe('The other coding clients', () => {
   describe('Settings > Other clients', () => {
     it.each([
       ['installed', 'Installed'],
-      ['restart', 'Installed, restart needed'],
+      ['restart', 'Installed, not on PATH'],
       ['missing', 'Not installed'],
-    ])('Settings shows each client as installed, restart needed or not installed: %s', async (state, text) => {
+    ])('Settings shows each client as installed, not on PATH or not installed: %s', async (state, text) => {
       await openSettings({ tasks: [task('EX-1', { client: 'codex', class: 'U' })], states: states(state, 'missing') });
       expect(badge('codex')).toBe(text);
+      expect(block('codex').textContent!.includes('only needed to type codex in a terminal')).toBe(state === 'restart');
       expect(badge('antigravity')).toBe('Not installed');
       expect(block('codex').textContent).toContain('Ravenseat hooks: not set up · Used by 1 open task');
       expect(block('codex').textContent).toContain('sent to its provider, OpenAI.');
@@ -2418,7 +2419,7 @@ describe('The other coding clients', () => {
       $('clients-codex-autoLaunch').focus();
       answer({ ok: true, clients: { list: rowsFor([], states('restart', 'missing')) } });
       await flush();
-      expect(badge('codex')).toBe('Installed, restart needed');
+      expect(badge('codex')).toBe('Installed, not on PATH');
       expect(document.activeElement!.id).toBe('clients-codex-autoLaunch');
     });
 

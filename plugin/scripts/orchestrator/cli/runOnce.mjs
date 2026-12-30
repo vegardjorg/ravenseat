@@ -18,7 +18,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, CLI, CONFIG, die, FOLDER, HERE, L, MAIN_TREE, read, readCursor, require, val } from './context.mjs';
+import { a, branchFor, CLI, CONFIG, die, FOLDER, git, HERE, L, MAIN_TREE, read, readCursor, require, val } from './context.mjs';
 import { logEvent } from './events.mjs';
 import { taskMergeHold } from './projects.mjs';
 import { busyTask } from './pulse/act.mjs';
@@ -115,6 +115,20 @@ function holdReason(queue, o) {
 /** The held ones of `ids`, each { id, reason }: one per task (holdReason). */
 export function taskHolds(queue, ids) {
   return (queue.tasks ?? []).filter((o) => ids.includes(o.id)).map((o) => ({ id: o.id, reason: holdReason(queue, o) })).filter((x) => x.reason);
+}
+
+/**
+ * With merge.deliver pull-request (lib/pullRequest.js): the HELD lines of the tasks in `ids` whose newest commit is in
+ * their pull request already. Without this each tick would run them again, and count an error once the team has merged it.
+ * @param {object} config @param {object[]} tasks @param {string[]} ids @param {(o: object) => string|null} tipOf
+ * @returns {{ id: string, reason: string }[]}
+ */
+export function sentHolds(config, tasks, ids, tipOf) {
+  const PRF = require('./lib/pullRequest.js');
+  if (!PRF.isOn(config)) return [];
+  return (tasks ?? [])
+    .filter((o) => ids.includes(o.id) && PRF.isSent(o, tipOf(o)))
+    .map((o) => ({ id: o.id, reason: `its newest commit is already in its pull request ${o.pr.url}, for your team to review and merge on GitHub; skipped by auto-merge until ${CLI} resume ${o.id} --reason fix has brought a new one` }));
 }
 
 /**
@@ -250,6 +264,8 @@ export function cmdRunOnce() {
       const launched = launchedHeld(CONFIG, now.tasks, candidates, now);
       // Every review task, not only the candidates: a held one is no candidate, and it gets its one line all the same.
       const one = taskHolds(now, (now.tasks ?? []).filter((o) => o.status === 'review').map((o) => o.id));
+      const tipOf = (o) => git(['rev-parse', '-q', '--verify', `refs/heads/${o.branch ?? branchFor(o.id)}`]);
+      one.push(...sentHolds(CONFIG, now.tasks, candidates.filter((x) => !one.some((h) => h.id === x)), tipOf));
       summary.held = [
         ...one.map((x) => `HELD ${x.id}: ${x.reason}`),
         ...launched.filter((id) => !one.some((h) => h.id === id)).map((id) => `HELD ${id}: a launcher started it, so it ran without the agent guards; skipped by auto-merge. Run ${CLI} merge ${id} after a look. ${LET_MERGE}`),

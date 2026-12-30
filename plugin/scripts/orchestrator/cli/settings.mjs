@@ -19,6 +19,7 @@
 //        "setting-weakened" row goes to the time log (key, old and new value, who). A stronger value needs no flag.
 //        push.mode towards automatic (threshold, per-merge) always needs --by owner --owner-said "<their line>" (one line
 //        in place of a word per push; lib/setupPresets.js pushModeRefusal); the row keeps the line. Towards owner: none.
+//        merge.deliver pull-request needs the same line (lib/pullRequest.js ownerLineRefusal); back to local: none.
 //        --via <word> (advise, from /ravenseat:tune) adds a "setting-changed" row with via to the time log when the
 //        value changed.
 //        A permissions.* key (PERM-6) also syncs the managed rules in .claude/settings.local.json in the same call
@@ -159,7 +160,7 @@ function showSettings() {
 
 /**
  * Appends the setting-weakened row; a failure stops the change (every weakening is logged, or none is made). `said`: the
- * owner's line the change was made on (push.mode).
+ * owner's line the change was made on (push.mode, merge.deliver).
  */
 export function logWeakened(row, from, to, by, said = null) {
   try {
@@ -341,10 +342,26 @@ function setSetting() {
   if ('error' in p) die(p.error);
   // PUSH-AUTO-SETUP-1: push.mode towards automatic needs the owner's line on this very call (never one a parent call left
   // in the environment). It confirms the weakening too, so the owner is asked once.
-  const said = row.key === 'push.mode' ? require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2)).said : null;
-  const refusal = row.key === 'push.mode' ? require('./lib/setupPresets.js').pushModeRefusal({ from: now, to: p.value, by, said, cli: CLI }) : null;
+  // PR-FLOW-1: turning merge.deliver pull-request on needs it too, for the same reason.
+  const PRF = require('./lib/pullRequest.js');
+  const sends = row.key === 'push.mode' || row.key === PRF.KEY;
+  const said = sends ? require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2)).said : null;
+  // PR-FLOW-1: a base pushed by itself and a pull request per task do not go together, and the second needs GitHub. Said
+  // first: the owner is not asked for a line on a change that can not be made.
+  if (sends) {
+    const repo = require('./lib/issueLink.js').originRepo(require('./lib/repoVisibility.js').remoteUrlOf(GIT_ROOT, CONFIG.remote || 'origin'));
+    const no = PRF.settingRefusal({ key: row.key, value: p.value, cfg: CONFIG, repo, cli: CLI });
+    if (no) die(no);
+  }
+  const change = { from: now, to: p.value, by, said, cli: CLI };
+  const refusal = row.key === 'push.mode' ? require('./lib/setupPresets.js').pushModeRefusal(change) : PRF.ownerLineRefusal({ ...change, key: row.key });
   // What the change does, with the refusal and again with the write (also when the base is the production branch).
-  const pushChanges = row.key === 'push.mode' && require('./lib/setupPresets.js').pushModeNeedsLine(now, p.value) ? require('./lib/settings/push.js').pushModeChanges(CONFIG) : null;
+  const pushChanges =
+    row.key === 'push.mode' && require('./lib/setupPresets.js').pushModeNeedsLine(now, p.value)
+      ? require('./lib/settings/push.js').pushModeChanges(CONFIG)
+      : PRF.turnsOn({ ...change, key: row.key })
+        ? PRF.ON_LINE
+        : null;
   if (refusal) die(`${refusal}\n${pushChanges}`);
   const weakened = guardWeakening(row.key, p.value, { now, raw, oneLine: true, confirmed: by === 'owner' && !!said }).weak;
   // A change that needed the owner's line is always logged with it, also from an unknown mode in the file (no rank to weaken).

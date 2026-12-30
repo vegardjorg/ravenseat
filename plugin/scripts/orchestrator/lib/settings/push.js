@@ -261,6 +261,22 @@ const ROWS = Object.freeze([
     'names waits on <id>-REST. Off: the task stays in review until a finished delivery.'),
   row('merge.autoBatch', 'push', 'integer', 'Auto batch merge above this many ready tasks', 'With more than this many tasks ready to merge (received, the quick gate green on the tip, no open block), the pulse starts one run by itself: merge --batch --plan, the batch, then the cost-solo merges in delivery order, under a lock and once per set of tasks. 0 = off (the default for now; set 3 once RV-BM1 and RV-BM2 are merged): the pulse only names MERGE BATCH.'),
   row('merge.maxTracks', 'push', 'integer', 'Small batches: merge at this many green tracks', 'Closes a batch once it holds this many tasks ready to merge (received, the quick gate green on the tip, no open block), oldest delivery first: the pulse runs that batch alone (its plan, the quick gate it needs or none, a fast-forward of the base), and the next batch starts from the new base head. A class K task whose green receive gate ran on a branch that already contains the base head counts alone. Pulse and receive name the batch and the slots left. 0 = off (the default): merge.autoBatch decides as before. Wins over merge.autoBatch when both are set; cut to mergeBatch.maxSize.'),
+  // PR-FLOW-1 (lib/pullRequest.js). Friction: none while local. On, it removes the push question for queue branches: the
+  // choice itself is the yes, and only Ravenseat's own merge step sends one, after its checks. An agent's push is still
+  // denied, and the base branch never goes out this way. It stands in for a word per push, so turning it on weakens and
+  // needs the owner's line once (lib/pullRequest.js ownerLineRefusal), as push.mode does; off, and each delivery, need none.
+  row('merge.deliver', 'push', 'choice', 'How a finished task is delivered',
+    'local: merged into the local base branch. pull-request: the same checks, then only that task\'s branch is sent and ' +
+    'one ready pull request is opened on GitHub, for your team to review and merge. Ravenseat never merges it. Needs gh, ' +
+    'a GitHub remote and push mode owner. Choosing it is your yes to every such branch and pull request.', {
+      ...BASIC,
+      choices: ['local', 'pull-request'],
+      choiceLabels: { local: 'Merge locally', 'pull-request': 'A pull request per task' },
+      weakens: rankWeakens(['local', 'pull-request']),
+      protects: 'Queue branches and pull requests on GitHub, with your login, that you did not ask for.',
+      whyNot: 'Each finished task then leaves this machine without a word from you, and a pull request can be read by all who see the repo.',
+      changes: 'ravenseat merge sends the task\'s branch and opens a pull request without asking each time. Doctor will report it.',
+    }),
   row('merge.strategy', 'push', 'choice', 'Merge strategy', 'merge (default): one merge commit per task. squash: one commit per task with one parent (for a linear history), with Queue-Task and Queue-Tip trailers.', { choices: ['merge', 'squash'] }),
   row('git.commitStyle', 'push', 'choice', 'Merge commit subjects', 'plain (default): the queue subject. conventional: <type>(<area>): <title> (<id>), accepted by commitlint config-conventional.', { choices: ['plain', 'conventional'] }),
   row('push.ciWatch', 'push', 'choice', 'CI watch after push',

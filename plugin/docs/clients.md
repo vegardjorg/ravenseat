@@ -128,8 +128,8 @@ A task names its client with `"client"` (or `"runner"`, the same field); see
 
 ## On the board
 
-**Settings > Run & Cost > Other clients** has one block per client: installed, installed but restart needed, not
-installed, or unknown (the saved PATH could not be read); whether Ravenseat's hooks are set up; how many open tasks name
+**Settings > Run & Cost > Other clients** has one block per client: installed, installed but not on PATH (Ravenseat
+starts it from its folder; a restart is only needed to type its name in a terminal), not installed, or unknown (the saved PATH could not be read); whether Ravenseat's hooks are set up; how many open tasks name
 it; what it can do now, read from its adapter; the switch `clients.<id>.autoLaunch` with the reason when a launch cannot
 work yet; and the setup commands to copy. The board never runs them. The launcher command `clients.<id>.launch` stays a
 file setting: the block shows its value and the file. Work for a client is sent to its provider (OpenAI, Google). In demo

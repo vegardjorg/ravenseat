@@ -296,14 +296,22 @@ If you already do one of these, this is the setting or command for it:
 - **Push when a feature is done:** `push.mode: "owner"` (the default), and say "push" when it is.
 - **Never push to main:** keep `push.mode: "owner"`; `ravenseat pr` makes one draft pull request per batch.
   `ravenseat setup --preset team` turns on the hint and allows its branch.
+- **A pull request per task (protected main):** three steps.
+  1. Sign in with `gh auth login`, and keep `push.mode: "owner"`.
+  2. Say in the chat "deliver each task as a pull request" (`merge.deliver: "pull-request"`). Your line is the yes to send
+     queue branches and open the pull requests.
+  3. Review and merge on GitHub as your team does. Ravenseat never merges one, and never sends or forces main.
+
+  The queue asks GitHub about them every five minutes while the orchestrator works. A merged one finishes its task. Red
+  checks, requested changes or a conflict give one ready fix round, and what people wrote goes into it as quoted text. The
+  card on the board says "PR #12" and what it waits for. More: `merge.deliver` in [configuration](queue/configuration.md).
 - **GitHub Issues as the list of work:** `ravenseat issues import <numbers>` proposes them as plans or tasks. The queue
   stays the working list; there is no two-way sync.
 - **Conventional commits:** `git.commitStyle: "conventional"` for the merge commits. An agent's own commits inside a task are not rewritten.
 - **Squash:** `merge.strategy: "squash"` gives one commit per task.
 - **Write code yourself beside the agents:** use your own branch or worktree, or take a queued task with `/ravenseat:pick`.
 
-Not supported: a pull request per task, stacked pull requests, and GitFlow with several base branches (a queue has one
-`baseBranch`).
+Not supported: stacked pull requests, and GitFlow with several base branches (a queue has one `baseBranch`).
 
 ### Pick it up in a new chat
 

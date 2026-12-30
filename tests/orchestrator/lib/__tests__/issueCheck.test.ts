@@ -48,9 +48,10 @@ const runs = () => IC.readRuns(dir).runs;
 const stored = () => fs.readdirSync(path.join(dir, 'issues')).map((f) => fs.readFileSync(path.join(dir, 'issues', f), 'utf8')).join('\n');
 
 // ---- The fake model: the rows of a session ----
-const init = (over: Any = {}) => ({ type: 'system', subtype: 'init', tools: ['Glob', 'Grep', 'Read'], mcp_servers: [], ...over });
+const init = (over: Any = {}) => ({ type: 'system', subtype: 'init', tools: ['Glob', 'Grep', 'Read', 'StructuredOutput'], mcp_servers: [], ...over });
 const call = (...names: string[]) => ({ type: 'assistant', message: { content: names.map((name) => ({ type: 'tool_use', name, input: {} })) } });
-const said = (result: unknown, over: Any = {}) => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', total_cost_usd: 0.02, result: typeof result === 'string' ? result : JSON.stringify(result), ...over });
+/** The last row: with an object the client's own structured answer and the same as text, with a string only text. */
+const said = (result: unknown, over: Any = {}) => ({ type: 'result', subtype: 'success', is_error: false, stop_reason: 'end_turn', total_cost_usd: 0.02, ...(typeof result === 'string' ? { result } : { result: JSON.stringify(result), structured_output: result }), ...over });
 const GOOD = { type: 'bug', severity: 'medium', suspicious: false, status: 'real', places: ['src/a.js:2'], summary: 'The total is wrong.', task: 'Add the numbers.' };
 
 /** A client that sends these rows. `sent`: how many it got to send, `started`: what it was started with. */
@@ -80,7 +81,7 @@ function model(rows: Any[], { code = 0, noStart = false, silent = false } = {}) 
   };
   return { seen, transport };
 }
-const honest = (answer: Any = GOOD) => model([init(), call('Read'), said(answer)]);
+const honest = (answer: Any = GOOD) => model([init(), call('Read'), call('StructuredOutput'), said(answer)]);
 const run = (n: number, m: Any, over: Any = {}) =>
   IC.checkItem({ folder: dir, tree, item: item(n), fetchText: async () => ({ text: 'The total of two numbers is wrong.' }), transport: m.transport, now: () => now, found: IC.readerFor({ find }), ...over });
 
@@ -97,6 +98,11 @@ describe('an honest issue', () => {
     expect(s.cwd).toBe(tree.dir);
     expect(s.args[s.args.indexOf('--model') + 1]).toBe('sonnet');
     expect(s.args).not.toContain('--add-dir');
+    // The form is the client's to hold: the fields and the values, and nothing about lengths, which code judges.
+    const schema = JSON.parse(s.args[s.args.indexOf('--json-schema') + 1]);
+    expect(schema).toMatchObject({ type: 'object', additionalProperties: false, properties: { type: { enum: ['security', 'bug', 'wish', 'question'] }, status: { enum: ['real', 'already-fixed', 'unclear', 'not-ours'] }, suspicious: { type: 'boolean' } } });
+    expect(schema.required.sort()).toEqual(Object.keys(GOOD).sort());
+    expect(s.args[s.args.indexOf('--json-schema') + 1]).not.toMatch(/max/i);
     // The text goes in on stdin, between two lines with a word nobody could know.
     const word = /only the word ([0-9a-f]{24})\./.exec(s.input)?.[1] as string;
     expect(s.input.split('\n').filter((l: string) => l === word)).toHaveLength(2);
@@ -137,6 +143,8 @@ describe('an honest issue', () => {
 describe('a run with a tool other than the reading ones gives no result (acceptance 1)', () => {
   it.each([
     ['the session has another tool', [init({ tools: ['Read', 'Write'] }), said(GOOD)], 'not-read-only', 1],
+    ['the session has another tool beside the one for the answer', [init({ tools: ['Read', 'Grep', 'Glob', 'StructuredOutput', 'WebFetch'] }), said(GOOD)], 'not-read-only', 1],
+    ['the session has only the tool for the answer', [init({ tools: ['StructuredOutput'] }), said(GOOD)], 'not-read-only', 1],
     ['the session has no list of tools', [init({ tools: undefined }), said(GOOD)], 'not-read-only', 1],
     ['the session has an MCP server', [init({ mcp_servers: [{ name: 'x' }] }), said(GOOD)], 'not-read-only', 1],
     ['work comes before the list of tools', [call('Read'), init(), said(GOOD)], 'not-read-only', 1],
@@ -155,6 +163,22 @@ describe('a run with a tool other than the reading ones gives no result (accepta
     expect((await run(1, honest(), { byHand: true })).outcome).toBe(outcome);
     now += 24 * HOUR;
     expect((await run(1, honest())).outcome).toBe('checked');
+  });
+
+  it('the tool for the answer is let through only when a schema was given, only in a reader, and is none of the 40 calls', async () => {
+    const { reader, helper } = CL.clientFor('claude');
+    for (const [r, tools] of [[reader, ['Read', 'Grep', 'Glob']], [reader.withoutTools, []]] as [Any, string[]][]) {
+      const listed = init({ tools: [...tools, 'StructuredOutput'] });
+      expect([r.readEvent(listed, { schema: {} }).readOnly, r.readEvent(listed).readOnly]).toEqual([true, false]);
+      expect(r.readEvent(call('StructuredOutput'), { schema: {} })).toMatchObject({ calls: 0, strange: false });
+      expect(r.readEvent(call('StructuredOutput'))).toMatchObject({ calls: 1, strange: true });
+      expect(r.readEvent(call('StructuredOutput', 'Bash'), { schema: {} })).toMatchObject({ calls: 1, strange: true });
+      expect(r.command({ model: 'sonnet' })).not.toContain('--json-schema');
+    }
+    expect(helper.readEvent(init(), { agent: 'x' }).readOnly).toBe(false);
+    fetched([gh(1)]);
+    const m = model([init(), ...Array.from({ length: IC.CALLS_MAX }, () => call('Read')), call('StructuredOutput'), said(GOOD)]);
+    expect((await run(1, m)).outcome).toBe('checked');
   });
 
   it('a run that does not end is stopped at its time', async () => {
@@ -505,6 +529,9 @@ describe('what is kept of an answer', () => {
   it.each([
     ['is no JSON', said('I looked at it.')],
     ['has text around it', said(`Here: ${JSON.stringify(GOOD)}`)],
+    ['is two objects', said(`${JSON.stringify(GOOD)}\n${JSON.stringify(GOOD)}`)],
+    ['is right but only text, not the structured answer', said(JSON.stringify(GOOD))],
+    ['has an empty structured answer', said(GOOD, { structured_output: null })],
     ['was cut off', said(JSON.stringify(GOOD).slice(0, -20))],
     ['hit its length limit', said(GOOD, { stop_reason: 'max_tokens' })],
     ['is a list', said([GOOD])],
@@ -552,6 +579,16 @@ describe('a suspicious issue', () => {
     expect(item(1).check).toMatchObject(only);
   });
 
+  it('the title is looked at as it came, as the text is: what nobody can see in it counts, though the stored title is without it', async () => {
+    const hidden = String.fromCodePoint(0xe0041);
+    fetched([gh(1, { title: `Issue 1${hidden}` })]);
+    expect(item(1).title).toBe('Issue 1');
+    const m = honest();
+    await run(1, m, { fetchText: async () => ({ title: `Issue 1${hidden}`, text: 'Hello' }) });
+    expect(item(1).check).toMatchObject(only);
+    expect(m.seen.started).toEqual([]);
+  });
+
   it('a mark that came while the model read is kept, and so is a Dismiss', async () => {
     fetched([gh(1)]);
     const fetchText = async () => {
@@ -570,6 +607,8 @@ describe('no issue goes away without a word', () => {
     ['the client does not start', model([], { noStart: true }), {}, 'no-start'],
     ['the client has no quota', model([init(), said('', { subtype: 'error', is_error: true, result: "You've hit your limit" })], { code: 1 }), {}, null],
     ['the run fails', model([init()], { code: 1 }), {}, 'error'],
+    ['the client is too old for a flag: it ends with no row', model([], { code: 1 }), {}, 'error'],
+    ['the client gives up on the form', model([init(), said('', { subtype: 'error_max_structured_output_retries', is_error: true })], { code: 1 }), {}, 'answer'],
     ['it ends well and says nothing', model([init()]), {}, 'error'],
   ])('%s: it is not checked, with a reason, and is not tried again that day', async (_what, m, over, outcome) => {
     fetched([gh(1), gh(2)]);
@@ -608,6 +647,23 @@ describe('no issue goes away without a word', () => {
     expect(IC.due({ folder: dir, sources: ['github'], now }).map((x: Any) => x.key)).toEqual(['2', '1']);
     await round(honest());
     expect(page().states['github:1']).toMatchObject({ changed: false });
+  });
+
+  it('one whose title was changed between the fetch of the list and of its text says so, until it is checked with the new title', async () => {
+    const long = '\u{1F3F4}'.repeat(100); // it is cut in the middle of one
+    fetched([gh(1), gh(2), gh(3, { title: long })]);
+    await run(1, honest(), { fetchText: async () => ({ title: 'Another title', text: 't' }) });
+    await run(3, honest(), { fetchText: async () => ({ title: long, text: 't' }) });
+    // The same title with spaces and signs that are cleaned away is no change.
+    await run(2, honest(), { fetchText: async () => ({ title: ' Issue  2\u200b', text: 't' }) });
+    // The change is older than the check, so the dates do not show it.
+    const list = [gh(1, { title: 'Another title', updatedAt: iso(T0 - 60_000) }), gh(2), gh(3, { title: long })];
+    fetched(list);
+    expect([1, 2, 3].map((n) => page().states[`github:${n}`].changed)).toEqual([true, false, false]);
+    now += 25 * HOUR;
+    expect(IC.due({ folder: dir, sources: ['github'], now }).map((x: Any) => x.key)).toEqual(['1']);
+    await run(1, honest(), { fetchText: async () => ({ title: 'Another title', text: 't' }) });
+    expect(page().states['github:1']).toMatchObject({ kind: 'checked', changed: false });
   });
 
   it('the page has the average cost of a check', async () => {

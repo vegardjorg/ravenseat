@@ -122,13 +122,17 @@ async function fetchPlugin(plugin, { root, env = process.env, run = null }) {
   return readAnswer(r.stdout, mask);
 }
 
-/** What the Issues page shows, from the store and the sources that are on (pure). checks: issueCheck.js pageInfo. */
-function pageData(store, sources, cli = 'ravenseat', checks = null) {
+/**
+ * What the Issues page shows, from the store and the sources that are on (pure). checks: issueCheck.js pageInfo. packages: those
+ * the project has (issueAssess.js packagesIn), for the list above a task text (`flags`, the same one the import prints).
+ */
+function pageData(store, sources, cli = 'ravenseat', checks = null, packages = null) {
+  const IA = require('./issueAssess.js');
   const ids = sources.map((s) => s.id);
   const { states = {}, ...shown } = checks ?? {};
   const row = (x) => {
     const id = ST.idOf(x.source, x.key);
-    return { ...x, id, ...(Object.hasOwn(states, id) ? { standing: states[id] } : {}) };
+    return { ...x, id, ...(Object.hasOwn(states, id) ? { standing: states[id] } : {}), ...(IA.canPropose(x) ? { flags: IA.flagsOf(x, { packages }) } : {}) };
   };
   return {
     ...(checks ? { checks: shown } : {}),
@@ -177,6 +181,7 @@ function importNote(item, cli = 'ravenseat') {
 /**
  * The task an import of a plugin's item proposes, framed as githubIssues.js frames GitHub's: the title is quoted as
  * reporter text, and the class is the owner's (the words of an item never set class, files, priority or a done command).
+ * For an item that was checked lib/issueAssess.js proposalFor puts its own mission in, and the files when the check says it is real.
  */
 function taskFor(item, { id, project = null }) {
   return {

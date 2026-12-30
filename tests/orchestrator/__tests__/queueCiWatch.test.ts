@@ -157,6 +157,7 @@ describe('push-check --watch-ci', () => {
     expect(text).toContain('AssertionError: expected 1 to be 2');
     expect(text).not.toContain(secret);
     expect(String(ci[0].mission)).toContain(report);
+    expect(String(ci[0].mission)).toContain('ravenseat merge refuses every other track');
     // GATE-AUTO-CIFILE (KS-S15): red writes the compact failure file and names it (the control for the green test).
     const redFile = path.join(p.folder, `ci-red-${sha.slice(0, 7)}.md`);
     expect(fs.existsSync(redFile)).toBe(true);
@@ -197,6 +198,7 @@ describe('push-check --watch-ci', () => {
     const first = p.tip();
     const mission = missionAt(first);
     expect(mission).not.toMatch(/failed the same way|local gates were green/);
+    expect(mission).toContain('ravenseat merge goes on'); // push.ciRedBlocksMerge is off by default
     const second = p.commit('b.txt');
     GE.append(GE.storeFile(p.folder), GE.entry({ time: new Date().toISOString(), by: 'main', sha: second, kind: 'full', clean: true, gates: gates.full, exit: 0, setupHash: GE.setupHash(gates) }));
     const again = missionAt(second);

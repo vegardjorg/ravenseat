@@ -167,9 +167,11 @@ function doctorRow(client, o = {}) {
     const fault = o.fault ?? PROGRAMS[client].fault?.(o);
     return fault ? row('INFO', `${on}, but ${fault}`) : row('OK', on);
   }
-  if (p.where === 'saved') return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir}, on the saved user PATH)`, 'restart the program you run the queue from, and its terminal');
-  if (p.where === 'folder')
-    return row('INFO', `${p.bin} (client ${client}): installed, restart to load PATH (it is in ${p.dir})`, 'restart the program you run the queue from, and its terminal; if it is still not found, put that folder on your PATH');
+  if (p.dir) {
+    // Ravenseat finds it there by itself (foldersOutsidePath), so nothing has to be done for a task.
+    const fix = `only needed to type ${p.bin} in a terminal: restart the program you run the queue from, and its terminal`;
+    return row('INFO', `${p.bin} (client ${client}): installed, and Ravenseat starts it from ${p.dir}, which is not on this PATH`, p.where === 'saved' ? fix : `${fix}; if it is still not found, put that folder on your PATH`);
+  }
   return row('INFO', `${p.bin} (client ${client}) is not found on PATH, and tasks name that client`, `install ${client}, or give the tasks another client`);
 }
 

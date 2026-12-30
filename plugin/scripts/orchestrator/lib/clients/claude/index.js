@@ -314,34 +314,52 @@ const helper = Object.freeze({
  * `proven: true` may hold such a reader. What holds it: --restricted keeps the file tools in the folder it starts in and
  * reads no user or project settings, --safe-mode loads no CLAUDE.md, skills, hooks, plugins or agents, and nothing is saved.
  * A program too old to know one of the flags does not start. No --add-dir, ever: it would widen the folder.
+ *
+ * `withoutTools`: the same start with no tool at all, for a job that needs none (lib/issueAssess.js). There a session that
+ * lists any tool is not `readOnly`, and any call is `strange`.
+ *
+ * With a `schema` (--json-schema) the session has one tool more, ANSWER_TOOL: the call of it is the answer, and it reads and
+ * writes nothing. It is let through here only, and only when a schema was given; READ_TOOLS is the helpers' list too.
  */
+const ANSWER_TOOL = 'StructuredOutput';
+const readerStart = Object.freeze({ title: 'Claude Code', program: builder.program, script: builder.script, envPass: builder.envPass });
+const readerArgs = ({ model, schema }, tools) => [
+  '-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
+  '--restricted', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
+  '--permission-mode', 'dontAsk', '--effort', 'medium', '--model', model,
+  ...(schema ? ['--json-schema', JSON.stringify(schema)] : []),
+  '--tools', tools.join(','), '--disallowed-tools', [...NOT_READ_ONLY, ...READ_TOOLS.filter((t) => !tools.includes(t))].join(','),
+];
+/**
+ * One stream-json row: as the helper's, with `readOnly` on the session's first row (only `tools`, all or some of them, the
+ * tool for the answer when there is a schema, and no MCP server), `calls` (the tools an assistant turn asks for, less that
+ * one), `strange` (one of them is not in `tools`), `cut` (no whole answer: it hit its limit, or the client gave up on its form) and `answer` (the structured one, or null).
+ */
+function readerEvent(raw, tools, schema) {
+  if (raw.type === 'system' && raw.subtype === 'init') {
+    const listed = Array.isArray(raw.tools) ? raw.tools : null;
+    // Without reading tools a schema's tool must be there, and be the only one: a session with none could not answer.
+    const own = listed?.filter((t) => !(schema && t === ANSWER_TOOL)) ?? [];
+    const fits = tools.length ? own.length > 0 : listed?.length === (schema ? 1 : 0);
+    return { ...helper.readEvent(raw, {}), readOnly: fits && own.every((t) => tools.includes(t)) && Array.isArray(raw.mcp_servers) && !raw.mcp_servers.length };
+  }
+  const e = helper.readEvent(raw, {});
+  const calls = (e.log?.tools ?? []).filter((t) => !(schema && t === ANSWER_TOOL));
+  const content = raw.type === 'assistant' && Array.isArray(raw.message?.content) ? raw.message.content : [];
+  // A tool that runs at Anthropic (a web search) comes as a block of its own kind.
+  const strange = calls.some((t) => !tools.includes(t)) || content.some((c) => !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(c?.type));
+  return { ...e, calls: calls.length, strange, cut: raw.stop_reason === 'max_tokens' || raw.subtype === 'error_max_structured_output_retries', ...(e.finished ? { answer: raw.structured_output ?? null } : {}) };
+}
 const reader = Object.freeze({
   proven: true,
-  title: 'Claude Code',
-  program: builder.program,
-  script: builder.script,
-  envPass: builder.envPass,
-  command({ model }) {
-    return [
-      '-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
-      '--restricted', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
-      '--permission-mode', 'dontAsk', '--effort', 'medium', '--model', model,
-      '--tools', READ_TOOLS.join(','), '--disallowed-tools', NOT_READ_ONLY.join(','),
-    ];
-  },
-  /**
-   * One stream-json row: as the helper's, with `readOnly` on the session's first row (no other tool, and no MCP server),
-   * `calls` (the tools an assistant turn asks for), `strange` (one of them is not a reading tool) and `cut` (the answer hit its limit).
-   */
-  readEvent(raw) {
-    const e = helper.readEvent(raw, {});
-    if (raw.type === 'system' && raw.subtype === 'init') return { ...e, readOnly: e.readOnly && raw.tools.length > 0 && Array.isArray(raw.mcp_servers) && !raw.mcp_servers.length };
-    const calls = e.log?.tools ?? [];
-    const content = raw.type === 'assistant' && Array.isArray(raw.message?.content) ? raw.message.content : [];
-    // A tool that runs at Anthropic (a web search) comes as a block of its own kind.
-    const strange = calls.some((t) => !READ_TOOLS.includes(t)) || content.some((c) => !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(c?.type));
-    return { ...e, calls: calls.length, strange, cut: raw.stop_reason === 'max_tokens' };
-  },
+  ...readerStart,
+  command: (x) => readerArgs(x, READ_TOOLS),
+  readEvent: (raw, { schema = null } = {}) => readerEvent(raw, READ_TOOLS, schema),
+  withoutTools: Object.freeze({
+    ...readerStart,
+    command: (x) => readerArgs(x, []),
+    readEvent: (raw, { schema = null } = {}) => readerEvent(raw, [], schema),
+  }),
 });
 
 /**

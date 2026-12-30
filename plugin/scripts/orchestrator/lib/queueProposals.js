@@ -21,7 +21,8 @@
 //   - never a task whose auto-accept the owner has undone before,
 //   - never a proposal from the inspection queue (added_by "inspection agent"; lib/inspection.js): the owner decides whether
 //     a repeated failure is worth a guard,
-//   - never an imported GitHub issue (added_by "issue import agent"; lib/githubIssues.js): issue text is anyone's,
+//   - never an imported GitHub issue (added_by "issue import agent"; lib/githubIssues.js): issue text is anyone's; nor a
+//     proposal under an imported plan, split from such a task or linked to an issue, or whose plan cannot be read (originOf),
 //   - never what a plugin added (added_by "hook:<plugin>"): its text can come from outside too,
 //   - never what a message in a chat added (added_by "owner in chat (...)"; lib/pluginInbox.js),
 //   - never a pack or a host task that holds one of these five, at any depth (merged_from).
@@ -122,8 +123,10 @@ function missionNamesProtected(task, protectedPaths) {
   return null;
 }
 
-/** Why the owner must accept this task himself when its text can come from outside the queue, or null. */
-function fromOutside(task) {
+/**
+ * Why the owner must accept this task himself when its text can come from outside the queue, or null. ctx: see autoAcceptDecision.
+ */
+function fromOutside(task, { tasks, plans }) {
   const by = String(task.added_by ?? '');
   // An imported GitHub issue (GH-1, added_by "issue import agent", lib/githubIssues.js): its title is written by anyone
   // who can open an issue, so only the owner accepts it.
@@ -133,18 +136,22 @@ function fromOutside(task) {
   if (/^hook:/i.test(by)) return 'a proposal from a plugin: its text can come from outside, so the owner accepts it';
   // What a message adds (added_by "owner in chat (<service>, message <id>)", lib/pluginInbox.js whoText): the chat was told that it is a proposal.
   if (/^owner in chat\b/i.test(by)) return 'a proposal from a chat: the owner accepts it';
+  // By its link, its plan and the task it was split from. What is packed into it is looked at one by one (holdsOwnerOnly).
+  const from = require('./githubIssues.js').originOf({ ...task, merged_from: [] }, tasks ?? [], plans);
+  if (from === 'issue') return 'a proposal from an imported issue (its link, its plan or the task it was split from): the owner accepts it';
+  if (from === 'unknown') return 'a proposal whose plan, or the task it was split from, cannot be read, so it may be from an issue: the owner accepts it';
   return null;
 }
 
-/** Why only the owner accepts this task, by its own id and added_by, or null. */
-function ownerOnly(task, undone) {
-  if (undone?.has(task.id)) return 'the owner undid an earlier auto-accept';
+/** Why only the owner accepts this task, by its own id and where it came from, or null. */
+function ownerOnly(task, ctx) {
+  if (ctx.undone?.has(task.id)) return 'the owner undid an earlier auto-accept';
   // The inspection queue (lib/inspection.js) asks the owner whether a repeated failure is worth a guard: a yes by a rule
   // would build guards nobody chose.
   // added_by "inspection agent" (an agent label, so `add` makes it proposed); the label "inspection" alone counts too.
   if (/^inspection\b/i.test(String(task.added_by ?? '')))
     return 'a proposal from the inspection queue: the owner decides whether a guard is worth building';
-  return fromOutside(task);
+  return fromOutside(task, ctx);
 }
 
 /**
@@ -152,8 +159,8 @@ function ownerOnly(task, undone) {
  * the new task, whose id and added_by are the pack's own. A part that is not in `tasks` (archived, removed) cannot be
  * checked, so the owner accepts that one too.
  */
-function holdsOwnerOnly(task, tasks, undone) {
-  const byId = new Map(tasks.map((o) => [o?.id, o]));
+function holdsOwnerOnly(task, ctx) {
+  const byId = new Map((ctx.tasks ?? []).map((o) => [o?.id, o]));
   const seen = new Set([task.id]);
   const left = [task];
   while (left.length) {
@@ -163,7 +170,7 @@ function holdsOwnerOnly(task, tasks, undone) {
       seen.add(id);
       const part = byId.get(id);
       if (!part) return `holds ${id}, which is not in the queue any more, so the owner accepts it`;
-      const why = ownerOnly(part, undone);
+      const why = ownerOnly(part, ctx);
       if (why) return `holds ${id}, ${why}`;
       left.push(part);
     }
@@ -175,8 +182,9 @@ function holdsOwnerOnly(task, tasks, undone) {
  * Should the queue accept this proposal by itself?
  * @param {object} task
  * @param {{ enabled, classes, maxEstimateMin, maxValue }} rules rulesFor(...)
- * @param {{ protectedPaths?: string[], openLegalPlans?: Set<string>, undone?: Set<string>, tasks?: object[] }} [ctx]
- *   tasks: the queue's tasks, to look up what a pack holds; without them no pack is accepted
+ * @param {{ protectedPaths?: string[], openLegalPlans?: Set<string>, undone?: Set<string>, tasks?: object[], plans?: () => object|null }} [ctx]
+ *   tasks: the queue's tasks, to look up what a pack holds; without them no pack is accepted. plans: gives the plan register
+ *   (githubIssues.js originOf); without it no task with a plan is accepted
  * @returns {{ accept: boolean, reason: string }}
  */
 function autoAcceptDecision(task, rules, ctx = {}) {
@@ -196,7 +204,7 @@ function autoAcceptDecision(task, rules, ctx = {}) {
     return no(`the plan entry ${task.plan} has open legal points`);
   const prot = ownsProtected(task, ctx.protectedPaths ?? []);
   if (prot) return no(`owns the protected path ${prot}`);
-  const owner = ownerOnly(task, ctx.undone) ?? holdsOwnerOnly(task, ctx.tasks ?? [], ctx.undone);
+  const owner = ownerOnly(task, ctx) ?? holdsOwnerOnly(task, ctx);
   if (owner) return no(owner);
   // ---- The owner's rules ----
   const r = rules ?? DEFAULT_RULES;

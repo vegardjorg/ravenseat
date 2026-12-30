@@ -66,6 +66,7 @@
 //     --keep-worktree   do not clean up the track worktree after the merge
 //     --allow-guard     merge even if the branch touches protected paths it does not own (logged as "guard-overridden"
 //                       in the time log). Without it: exit 4 BEFORE the merge, with the list.
+//     --check-only <ref> run the guards with <ref> in place of HEAD, then stop: 0 passed, nothing is merged
 //   Exit: 0 merged, 1 merge or validation failed, 2 usage or no diff, 3 identity guard, 4 merge guard,
 //         5 a merge, rebase, cherry-pick or revert is already in progress in the checkout (nothing was merged),
 //         6 the branch moved after the checks (--tip; nothing was merged).
@@ -113,8 +114,16 @@ const gateClass = val('--gate-class');
 const intoArg = val('--into');
 const branch = args.find(
   (a, i) =>
-    !a.startsWith('--') && !['--wave-base', '--tip', '--gate-class', '--into'].includes(args[i - 1]),
+    !a.startsWith('--') && !['--wave-base', '--tip', '--gate-class', '--into', '--check-only'].includes(args[i - 1]),
 );
+// PR-FLOW-1: every guard below, against <ref> in place of HEAD, and then the end: nothing is merged. For a branch that is
+// delivered as a pull request (cli/merge/pullRequest.mjs), so both ways out pass the same guards.
+const CHECK_ONLY = args.includes('--check-only');
+const AGAINST = CHECK_ONLY ? val('--check-only') : 'HEAD';
+if (CHECK_ONLY && (!AGAINST || AGAINST.startsWith('-'))) {
+  console.error('--check-only needs the ref to check against, such as refs/remotes/origin/main. Nothing was checked.');
+  process.exit(2);
+}
 const WITHOUT_COMMIT = args.includes('--without-commit');
 const KEEP_WORKTREE = args.includes('--keep-worktree');
 const ALLOW_GUARD = args.includes('--allow-guard');
@@ -210,7 +219,7 @@ let mergeHeadFile = null;
 // script runs is not merged either. With --tip the branch must still be there: the checks ran on that commit.
 // MERGE-GATE-GIT-1: the branch, --tip and HEAD in one git call (HEAD_AT_CHECKS: what the guard's diff below is against).
 // When git cannot resolve one of them, each is asked on its own, so the stop names the one that failed, as before.
-const REFS = [branch, ...(tipArg ? [tipArg] : []), 'HEAD'];
+const REFS = [branch, ...(tipArg ? [tipArg] : []), AGAINST];
 const REF_SHAS = (() => {
   const r = gitOk('rev-parse', ...REFS.map((ref) => `${ref}^{commit}`));
   const lines = r.status === 0 ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
@@ -314,7 +323,7 @@ function newNames(nameStatusZ) {
     const machine =
       MACHINE.mergeStop(task, queue) ??
       MACHINE.tipStop(TIP, queue, {
-        base: HEAD_AT_CHECKS ?? 'HEAD',
+        base: HEAD_AT_CHECKS ?? AGAINST,
         branchOf: (o) => o.branch || `${K.branchPrefix ?? 'queue/'}${o.id}`,
         git: (a) => {
           const r = gitOk(...a);
@@ -339,9 +348,9 @@ function newNames(nameStatusZ) {
   }
   const taskName = task?.id ?? id;
   // -z: NUL separated and never quoted, so a path with æøå, a tab or a quote reaches the guard as it is (lib/mergeGuard.js readDiff).
-  const diff = gitOk('diff', '--name-status', '-z', '-M', `HEAD...${TIP}`);
+  const diff = gitOk('diff', '--name-status', '-z', '-M', `${AGAINST}...${TIP}`);
   if (diff.status !== 0) {
-    console.error(`Guard check: could not get the diff HEAD...${TIP.slice(0, 12)} (${branch}):\n${diff.stderr}`);
+    console.error(`Guard check: could not get the diff ${AGAINST}...${TIP.slice(0, 12)} (${branch}):\n${diff.stderr}`);
     process.exit(2);
   }
   const changes = G.readDiff(diff.stdout);
@@ -364,7 +373,7 @@ function newNames(nameStatusZ) {
   if (guard.guardWarned.length > 0) {
     console.log(
       `WARNING protected path (${taskName ?? branch}): ${guard.guardWarned.length} file(s) the task does not own, merged ` +
-        `because the path is a test folder (mergeGuard.warnOnly) or outside the merge stop floor (mergeGuard.stopAll true makes it a stop). Read the diff (git diff HEAD...${branch} -- <path>):`,
+        `because the path is a test folder (mergeGuard.warnOnly) or outside the merge stop floor (mergeGuard.stopAll true makes it a stop). Read the diff (git diff ${AGAINST}...${branch} -- <path>):`,
     );
     for (const b of guard.guardWarned.slice(0, 30)) console.log(`  ${b.path}  (${b.reason})`);
     if (guard.guardWarned.length > 30) console.log(`  … and ${guard.guardWarned.length - 30} more`);
@@ -372,7 +381,7 @@ function newNames(nameStatusZ) {
   if (guard.warned.length > 0) {
     console.log(
       `WARNING dependency file(s) changed (${taskName ?? branch}): ${guard.warned.join(', ')}. They can run code on install ` +
-        `and hold check settings, so read the diff (git diff HEAD...${branch} -- <path>). dependencyFiles: "stop" in ` +
+        `and hold check settings, so read the diff (git diff ${AGAINST}...${branch} -- <path>). dependencyFiles: "stop" in ` +
         'queue.config.json makes this a stop.',
     );
   }
@@ -404,7 +413,7 @@ function newNames(nameStatusZ) {
         `\nGUARD: ${branch} changes protected paths that the task${taskName ? ` ${taskName}` : ''} does not own:\n${list}\n\n` +
           'Hooks, settings, agents, orchestrator scripts, the queue config and package.json can run code with the owner\'s rights.\n' +
           'The test, lint and type configs (vitest.config.*, tsconfig*.json, pytest.ini …) can switch checks off.\n' +
-          `Read the diff (git diff HEAD...${branch} -- <path>). If the change is intended:\n` +
+          `Read the diff (git diff ${AGAINST}...${branch} -- <path>). If the change is intended:\n` +
           `${OFA.ownerAddQuestion(id, files)}: ${OFA.ownerAddCommand(id, files, { cli: CLI })}\n` +
           'Then merge again (--allow-guard goes past it once instead, logged as "guard-overridden"). Nothing was merged.',
       );
@@ -427,14 +436,29 @@ function newNames(nameStatusZ) {
       console.error(`  (could not log guard-overridden: ${e.message})`);
     }
   }
+  // A pull request that comes back from a fix round carries the wiring ravenseat put in the shared files itself, for the
+  // two checks below. The protected paths above get no such pass: that wiring never touches one.
+  const wired = require('./lib/pullRequest.js').wiredOnly({
+    wired: CHECK_ONLY ? task?.pr?.wired : [],
+    against: AGAINST,
+    tip: TIP,
+    git: (a) => {
+      const r = gitOk(...a);
+      return r.status === 0 ? r.stdout : null;
+    },
+  });
+  if (wired.size) console.log(`NOTE ${taskName ?? branch}: only ravenseat's own wiring changes ${[...wired].join(', ')}.`);
+  const changedPaths = G.readDiff(diff.stdout)
+    .flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths))
+    .filter((p) => !wired.has(p));
   // A file another active task owns (running, in review or picked): that task is building on it now, so the merge stops
   // here instead of going in with a warning. Same exit code and override as the protected paths.
   const foreign = G.foreignOwners(
-    G.readDiff(diff.stdout).flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)),
+    changedPaths,
     task,
     allTasks,
     // HF-6: a task in review holds only what its branch changed (diff from this HEAD, the base before the merge).
-    { sharedPatchCollides: K.ownership?.sharedPatchCollides !== false, changedOf: G.branchChangedOf({ cwd: process.cwd(), base: 'HEAD' }) },
+    { sharedPatchCollides: K.ownership?.sharedPatchCollides !== false, changedOf: G.branchChangedOf({ cwd: process.cwd(), base: AGAINST }) },
   );
   if (foreign.length > 0) {
     // via 'shared_patch' (B4): the path is in this task's shared_patch, which no longer covers a file another task owns.
@@ -455,7 +479,7 @@ function newNames(nameStatusZ) {
       console.error(
         `\nOWNERSHIP: ${branch} changes file(s) that another active task owns:\n${list}\n\n` +
           'That task is building on them now, so this merge would change them under it. Read the diff\n' +
-          `(git diff HEAD...${branch} -- <path>). Not intended: a fix round that leaves the file alone. Intended: merge\n` +
+          `(git diff ${AGAINST}...${branch} -- <path>). Not intended: a fix round that leaves the file alone. Intended: merge\n` +
           'the owner task first. To merge now anyway (logged as "guard-overridden"):\n' +
           `${require('./lib/ownedFilesAdd.js').ownerMergeAsk(taskName ?? '<id>', foreign.map((f) => f.path), {
             why: `Active work in ${[...new Set(foreign.map((f) => f.owner))].join(', ')} owns it and would change under it.`,
@@ -488,7 +512,7 @@ function newNames(nameStatusZ) {
   // changed without the task's hotspot_patch: the change was not agreed, so the merge stops. Same exit code and override.
   const H = require('./lib/hotspots.js');
   const hot = H.unagreed(
-    G.readDiff(diff.stdout).flatMap((e) => (e.status === 'C' ? e.paths.slice(1) : e.paths)),
+    changedPaths,
     task,
     H.hotspotsOf(K),
   );
@@ -522,7 +546,11 @@ function newNames(nameStatusZ) {
 }
 
 { const uhStop = require('./lib/lifecycle.js').beforeMergeStep({ branch, tip: TIP, prefix: K.branchPrefix }); if (uhStop.stop) process.exit(4); }
-require('./lib/ratchetMerge.js').checkBaselinesAtMerge({ branch, tip: TIP, allowGuard: ALLOW_GUARD, branchPrefix: K.branchPrefix, logFile: require('./lib/queueConfig.js').timeLog() });
+require('./lib/ratchetMerge.js').checkBaselinesAtMerge({ branch, tip: TIP, base: AGAINST, allowGuard: ALLOW_GUARD, branchPrefix: K.branchPrefix, logFile: require('./lib/queueConfig.js').timeLog() });
+if (CHECK_ONLY) {
+  console.log(`Guards passed for ${branch} at ${TIP.slice(0, 12)} against ${AGAINST}. Nothing was merged (--check-only).`);
+  process.exit(0);
+}
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-track-'));
 
 // ---- 1) Merge ------------------------------------------------------------------------
