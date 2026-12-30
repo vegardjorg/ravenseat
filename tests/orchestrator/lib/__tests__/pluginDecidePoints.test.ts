@@ -439,7 +439,7 @@ describe('who is refused', () => {
   });
 
   it('a point on a task never turns the soft file lock into a hard one', () => {
-    expect(PD.decides({ tasks: [], plugin_decisions: { model: { by: 'mine' }, launch: { by: 'mine' } } })).toBe(false);
+    expect(PD.decidesOrder({ tasks: [], plugin_decisions: { model: { by: 'mine' }, launch: { by: 'mine' } } })).toBe(false);
   });
 
   it('three time-outs in a row pause the plugin on these points too', () => {

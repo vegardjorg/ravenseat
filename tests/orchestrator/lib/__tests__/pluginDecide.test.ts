@@ -116,12 +116,21 @@ describe('the order a plugin gave', () => {
     // Without a plugin the soft file lock lets both B and C start, as before.
     expect(chosen(q)).toEqual(['A', 'B', 'C']);
     expect(chosen(decided(q, answer('order', ['D', 'C', 'B', 'A'])))).toEqual(['C', 'A']);
-    expect(chosen(decided(q, answer('slots', 5)))).toEqual(['A', 'B']);
     // B runs already: C waits for it, but a fix task does not.
     q.tasks[1].status = 'running';
     expect(chosen(q)).toEqual(['A']);
     q.tasks[2].labels = ['unblock'];
     expect(chosen(q)).toEqual(['A', 'C']);
+  });
+
+  it('a plugin that only gives the number of tracks leaves the soft file lock soft', () => {
+    const same = { owned_files: ['src/same.ts'] };
+    const q = decided(queue({ tasks: [task('A', { value: 9 }), task('B', same), task('C', same)] }), answer('slots', 5));
+    expect(chosen(q)).toEqual(['A', 'B', 'C']);
+    q.tasks[1].status = 'running';
+    expect(chosen(q)).toEqual(['A', 'C']);
+    expect(PD.sharedFileHolds(q, q.tasks[2])).toEqual([]);
+    expect(explainTask(q, 'C', { L, now: NOW }).verdict).toBe('ready: starts at the next fill');
   });
 });
 
@@ -133,7 +142,7 @@ describe('sharedFileHolds', () => {
   };
 
   it('names the running task and the file while a plugin decides', () => {
-    expect(holds()).toEqual(['waits for B, which changes src/same.ts too: while a plugin decides, they never run at the same time']);
+    expect(holds()).toEqual(['waits for B, which changes src/same.ts too: while a plugin decides the order, they never run at the same time']);
     expect(holds({ owned_files: ['src/other.ts'] })).toEqual([]);
   });
 
@@ -150,7 +159,7 @@ describe('ravenseat explain', () => {
     const say = () => explainTask(q, 'C', { L, now: NOW });
     expect(say().verdict).toBe('ready: starts at the next fill');
     decided(q, answer('order', ['C']));
-    expect(say()).toMatchObject({ verdict: 'waiting: a task that changes the same file runs', lines: ['Waits for B, which changes src/same.ts too: while a plugin decides, they never run at the same time.'] });
+    expect(say()).toMatchObject({ verdict: 'waiting: a task that changes the same file runs', lines: ['Waits for B, which changes src/same.ts too: while a plugin decides the order, they never run at the same time.'] });
   });
 });
 
