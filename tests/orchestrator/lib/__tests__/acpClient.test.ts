@@ -20,7 +20,7 @@ const CLN = load('clientLaunch.js');
 const AR = load('advReview.js');
 const TF = load('taskFields.js');
 const CP = load('clientPresence.js');
-const { fakeChild } = require('../../../fixtures/clients/acp/fakeAgent.cjs') as any;
+const { fakeChild } = require(path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients', 'acp', 'fakeAgent.cjs')) as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const temps: string[] = [];

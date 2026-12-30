@@ -25,6 +25,7 @@
  *                    "**" + "/folder/"; no other glob). onFloor: they are protected whatever a project's list says. Claude Code's
  *                    own, and .agents/, which several tools share, are named by the lists themselves (lib/mergeGuard.js)
  *   noReview         it has no run for the external review yet, so it is neither offered nor picked there
+ *   providerModels   it runs models of many companies, named "provider/model", so "anthropic/claude-x" can be meant for it
  *   reviewOrder      its place when Ravenseat picks who reads the external review; left out: after those that have one
  *   reviewWhere      where the code goes in such a review, for the board; reviewAccess: what the run can reach, for the terminal
  *   reviewerNote     what one of its reviewers can read, in plain words; left out: the adapter's reviewNote is shown
@@ -75,6 +76,7 @@ const CLIENTS = Object.freeze({
     signInWith: 'opencode auth login',
     settingsPaths: ['opencode.json', 'opencode.jsonc', '.opencode/'],
     noReview: true,
+    providerModels: true,
     reviewerNote: 'When OpenCode reviews, it is told to change nothing, but nothing stops it. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to the provider of the model you choose.',
   },
 });

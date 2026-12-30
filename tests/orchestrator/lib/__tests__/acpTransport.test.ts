@@ -266,9 +266,10 @@ describe('failure paths: each one ends, and leaves no process', () => {
     ['another protocol version', { initialize: { protocolVersion: 2 } }, {}, 'unfinished', /speaks version 2 of .* speaks version 1$/],
     ['no answer to initialize', { initialize: 'silent' }, { stepMs: 5 }, 'unfinished', /did not answer initialize in time/],
     ['session/new fails', { session: { error: { code: -32603, message: 'boom' } } }, {}, 'unfinished', /opened no session: boom/],
-    ['no answer to session/new', { session: 'silent' }, { stepMs: 5 }, 'unfinished', /did not answer session\/new in time/],
+    // Longer where an earlier step must be answered first: 5 ms ran out there on a busy machine.
+    ['no answer to session/new', { session: 'silent' }, { stepMs: 250 }, 'unfinished', /did not answer session\/new in time/],
     ['a session without an id', { session: { sessionId: null } }, {}, 'unfinished', /without an id/],
-    ['no answer to the choice of a model', { config: CONFIG, set: 'silent' }, { stepMs: 5, session: { model: 'a/big' } }, 'unfinished', /did not answer session\/set_config_option in time/],
+    ['no answer to the choice of a model', { config: CONFIG, set: 'silent' }, { stepMs: 250, session: { model: 'a/big' } }, 'unfinished', /did not answer session\/set_config_option in time/],
     ['it dies in the middle', { turn: [...text, { die: 3 }] }, {}, null, /exit code 3/],
     ['it ends in the middle without an error', { turn: [...text, { die: 0 }] }, {}, 'unfinished', /exit code 0/],
     ['an error on the prompt', { turn: text, promptError: { code: -32603, message: 'Internal error', data: { details: 'no route' } } }, {}, 'unfinished', /Internal error: no route$/],
