@@ -1499,6 +1499,9 @@ function agentQueueReason(call, where = {}) {
       `\`${flag}\` is the orchestrator's and the owner's override; a queue agent never passes it (\`${shown}\`).`,
       `${plainCall(call.args.filter((x) => x !== flag))} If it still stops, put the blocker in track-result.md.`,
     );
+  // From here on the words the CLI reads: it takes --reading and its value out, wherever they stand (`plan --reading get approve`).
+  const { args: given } = call;
+  call = { ...call, args: require('./approval/ownerSaid.js').ownerSaidSplit(given).args };
   const by = call.args.findIndex((x) => x === '--by' || x.startsWith('--by='));
   if (by >= 0) {
     const who = call.args[by].startsWith('--by=') ? call.args[by].slice(5) : call.args[by + 1];
@@ -1507,7 +1510,7 @@ function agentQueueReason(call, where = {}) {
   }
   // OWNER-SAID (lib/approvalAsk.js ownerSaidSplit): the owner's confirming chat line is the main session's to record; a
   // queue agent never quotes the owner, even on a command where the change log would not keep it.
-  if (call.args.some((x) => x === '--owner-said' || String(x).startsWith('--owner-said=')))
+  if (given.some((x) => x === '--owner-said' || String(x).startsWith('--owner-said=')))
     return withNext('A queue agent never records the owner\'s word (`--owner-said`); ask the owner with ravenseat question.', askNext(where));
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.

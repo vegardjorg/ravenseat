@@ -256,7 +256,7 @@ ravenseat changelog flagged | fold <name> [--as "<Kind>: <text>"] | drop <name> 
 
 - **An import proposes, nothing starts.** By default each issue becomes a plan in the Inbox, sorted like any other
   idea. `--as task` (or a label in `issues.labelMap`) makes a task `GH-12` in the proposed state instead; you approve
-  it, and auto-accept never takes it. An issue imported before is skipped.
+  it, and auto-accept never takes it, nor a task of a plan that came from an issue. An issue imported before is skipped.
 - **Issue text is data.** Anyone can write an issue, so the title is kept only as the reporter's words, framed that way
   in the mission, and the body is not stored. An issue that claims your approval or carries an owner mark gets a
   `SUSPICIOUS CONTENT` line, the same as at `receive`.

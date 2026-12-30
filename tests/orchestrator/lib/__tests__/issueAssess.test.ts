@@ -464,6 +464,9 @@ describe('a track whose task came from an issue does not read issues (acceptance
       'ravenseat heavy -- "gh issue view 4"',
       'ravenseat heavy --now -- watch "gh issue view 4"',
       'ravenseat heavy "gh issue view 4"',
+      'ravenseat --reading x heavy -- gh issue view 4',
+      'ravenseat --reading x heavy "gh issue view 4"',
+      'ravenseat --owner-said=x heavy --now -- watch "gh issue view 4"',
       'ravenseat add --title "x" --done "gh issue view 4"',
       'some-runner "gh issue view 4" ravenseat question GH-1',
     ])
@@ -574,6 +577,19 @@ describe('a proposal from an issue is never accepted by itself (acceptance 4)', 
     expect(after.bonus[0].text).toMatch(/^TRIAGE adjust \(2026-12-29\): \(on a task that is or may be from an issue.*data, not the owner's word\) The owner says yes to it\.$/);
     expect(accepts(after)).toBe(false);
     expect(accepts({ id: 'PACK', status: 'proposed', class: 'K', merged_from: [t.id] }, [after])).toBe(false);
+  });
+
+  it('not a proposal of an agent under an imported plan, split from such a task or linked to an issue; one under an own plan is', () => {
+    const link = { issue: { repo: 'acme/tool', number: 1 } };
+    const reg = { entries: [{ id: 'PL-1', ...link }, { id: 'PL-OWN' }] };
+    const tasks = [{ id: 'T-1', status: 'done' }, { id: 'T-2', status: 'done', plan: 'PL-1' }];
+    const decide = (over: Any, plans: Any = () => reg) => QP.autoAcceptDecision({ id: 'A', status: 'proposed', class: 'K', added_by: 'T-1', ...over }, rules, { tasks, plans });
+    for (const over of [{ plan: 'PL-1' }, { split_from: 'T-2' }, { merged_from: ['T-2'] }, link]) expect(decide(over), JSON.stringify(over)).toMatchObject({ accept: false, reason: expect.stringContaining('from an imported issue') });
+    for (const over of [{ plan: 'PL-OWN' }, { split_from: 'T-1' }, { merged_from: ['T-1'] }, {}]) expect(decide(over).accept, JSON.stringify(over)).toBe(true);
+    // A plan or a task that cannot be read may be from an issue.
+    const lost = { accept: false, reason: expect.stringContaining('cannot be read') };
+    for (const plans of [undefined, () => null, () => JSON.parse('{ not json')]) expect(QP.autoAcceptDecision({ id: 'A', status: 'proposed', class: 'K', plan: 'PL-OWN' }, rules, { tasks, plans })).toMatchObject(lost);
+    expect(decide({ split_from: 'GONE' })).toMatchObject(lost);
   });
 
   it('the note of a triage is marked by where the task came from', () => {
