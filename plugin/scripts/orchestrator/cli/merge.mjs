@@ -345,7 +345,7 @@ function batchFacts(o, tasks, { register, shared = batchShared(), receiving = re
   f.mergeHooks = MH.HOOK_STEPS.some((s) => MH.hasHook(CONFIG, s));
   // BM-AUDIT-2 review (security L1): a real run (register) reads the queue fresh, so an owner question opened while the
   // batch runs still holds the task; the plan and the pulse use the run's one read.
-  f.ownerWaits = require('./lib/logic/conflicts.js').mergeWaitingOn(o, (register ? read() : shared.queue).resolved);
+  f.ownerWaits = require('./lib/logic/conflicts.js').mergeWaits(o, register ? read() : shared.queue, { tip }).map(require('./lib/logic/conflicts.js').mergeWaitName);
   // The quick gates on the tip: ravenseat's own evidence (gateEvidence own/external), else receive's gate_check (off).
   const GE = require('./lib/gateEvidence.js');
   // GL-6: the same list receive ran for this track (evidence.mjs trackGates), so its green evidence is not called stale.

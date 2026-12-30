@@ -14,7 +14,7 @@ type Checks = {
     landed: { id: string; tip: string }[],
     x: {
       tasks: Task[]; resolved?: string[]; tipOf: (c: { id: string }) => string | null; receiving?: (id: string) => string | null;
-      reports?: (id: string) => object[]; config?: object;
+      reports?: (id: string) => object[]; config?: object; queue?: object;
     },
   ) => Stop[];
   mergeGateRecord: (record: object, x?: { timedOut?: boolean }) => object;
@@ -45,7 +45,7 @@ describe('landingStops: what stops a task of a green batch right before it lands
   const reasonFor = (extra: Record<string, unknown>, x: { tip?: string | null; receiving?: string; resolved?: string[] } = {}) => {
     const stops = M.landingStops([{ id: 'A', tip: TIP }, { id: 'B', tip: TIP }], {
       tasks: [task('A', extra), task('B')],
-      resolved: x.resolved ?? [],
+      queue: { question: { 'A.q1': { text: 'Merge A?' } }, resolved: x.resolved ?? [] },
       tipOf: (c) => (c.id === 'A' && x.tip !== undefined ? x.tip : TIP),
       receiving: (id) => (id === 'A' ? (x.receiving ?? null) : null),
     });

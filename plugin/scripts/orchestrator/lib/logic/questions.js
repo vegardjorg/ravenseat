@@ -439,7 +439,13 @@ function resolve(queue, ids, { answer = null, choice = null, by = null, early = 
   const resolutions = { ...(queue.resolutions ?? {}) };
   for (const id of list) {
     if (resolutions[id] && s == null) continue;
-    resolutions[id] = { time: now, answer: s, by: by ? String(by).trim() || null : null };
+    // HOLD-ANSWER-1: the commit each task that holds its merge on this question had delivered when it was answered, so
+    // "Change it" keeps holding that commit (conflicts.js mergeWaits). Left out when no delivery is known.
+    const tips = (queue.tasks ?? [])
+      .filter((o) => !['done', 'cancelled'].includes(o?.status) && Array.isArray(o?.merge_waiting_on) && o.merge_waiting_on.includes(id))
+      .map((o) => [o.id, require('../batchMerge.js').receivedTip(o)])
+      .filter(([, tip]) => tip);
+    resolutions[id] = { time: now, answer: s, by: by ? String(by).trim() || null : null, ...(tips.length ? { tips: Object.fromEntries(tips) } : {}) };
     // AUD-B3-5 (B13): an operational answer (an away line ask-<n>, an away stop stop-<...>, a files question
     // Q-<id>-FILES) is no product decision: it is logged at once, so it never waits in "not in the decision log yet"
     // and the archive can take it.

@@ -12,7 +12,8 @@
 //   - Merge only when --auto-merge is passed.
 //   - Never uses --force, --allow-partial or --by owner. merge.autoAgreed (lib/autoAgreed.js) changes nothing here:
 //     its partial-auto merge is for an attended merge only.
-//   - Never merges tasks with delivered_partial, open blockers, or unresolved waiting_on / merge_waiting_on.
+//   - Never merges tasks with delivered_partial, open blockers, unresolved waiting_on / merge_waiting_on, or an answer
+//     that is no clear yes to the merge (logic/conflicts.js mergeWaits).
 //   - Single-tick lock uses lib/queueLock.js (token with pid + nonce, created with wx; pidIdentity.holderAlive), so dead
 //     holders are taken over by exactly one tick, and a release never removes another tick's lock (RACE-2).
 //   - Every step runs through lib/treeRun.js runBounded with a limit derived from the gate budget, so a step over its
@@ -26,7 +27,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { holdOf } = require('./logic/base.js');
-const { mergeWaitingOn } = require('./logic/conflicts.js');
+const { mergeWaits } = require('./logic/conflicts.js');
 const { openBlockOf } = require('./logic/monitor.js');
 const RH = require('./logic/reviewHold.js');
 const PI = require('./pidIdentity.js');
@@ -48,7 +49,7 @@ function findReadyToMerge(queue) {
       if (RH.heldInReview(o) || holdOf(o)) return false;
       if (o.delivered_partial) return false;
       if (openBlockOf(o)) return false;
-      if (mergeWaitingOn(o, resolved).length > 0) return false;
+      if (mergeWaits(o, queue).length > 0) return false;
       // An unattended merge is stricter than a manual one: any unanswered owner question on the task holds it.
       if ((o.waiting_on ?? []).some((q) => !resolved.includes(q))) return false;
       return true;
@@ -85,10 +86,11 @@ function decideTickExit({ queue, advanced = 0, errors = 0 }) {
   }
   const runningOrReview = active.filter((o) => o.status === 'running' || o.status === 'picked' || o.status === 'review');
   if (advanced > 0 || runningOrReview.length > 0) {
-    // If everything left in review/waiting is strictly blocked on owner questions and nothing moved, signal 14.
+    // If everything left in review/waiting is strictly blocked on owner questions and nothing moved, signal 14. An answer
+    // that asks for a fix round is work left, not a wait on the owner.
     const allReviewHeldByOwner =
       advanced === 0 &&
-      runningOrReview.every((o) => o.status === 'review' && mergeWaitingOn(o, queue?.resolved).length > 0) &&
+      runningOrReview.every((o) => o.status === 'review' && mergeWaits(o, queue).some((w) => w.why === 'open')) &&
       active.filter((o) => o.status === 'waiting').every((o) => (o.waiting_on ?? []).some((q) => !(queue?.resolved ?? []).includes(q)));
     if (allReviewHeldByOwner && ownerWaits.length > 0) return EXIT_WAITING_OWNER;
     return EXIT_WORK_LEFT;

@@ -24,7 +24,7 @@ import { taskMergeHold } from './projects.mjs';
 import { busyTask } from './pulse/act.mjs';
 
 const { cutText, holdOf, openBlockOf, openQuestion, utcText } = require('./lib/logic/base.js');
-const { mergeWaitingOn } = require('./lib/logic/conflicts.js');
+const { mergeWaits, mergeWaitText } = require('./lib/logic/conflicts.js');
 const SUP = require('./lib/supervisor.js');
 const RH = require('./lib/logic/reviewHold.js');
 const SW = require('./lib/stallWatch.js');
@@ -90,9 +90,9 @@ function blockStep(queue, o, block, open) {
 /**
  * Why a tick leaves one task alone, or null: the owner's hold (pulse-check --hold), a park, also one the queue made itself
  * (FAULT-HOLD-1), `pause --merges --task` (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold), a partial delivery, an open
- * blocker, work from another machine without the owner's yes (MACH-MERGE-1) or an open owner question. The first that
- * applies. Every task lib/supervisor.js findReadyToMerge leaves out has a reason here (tested), so none is skipped
- * without a line.
+ * blocker, work from another machine without the owner's yes (MACH-MERGE-1), an open owner question or an answer that
+ * is no clear yes (HOLD-ANSWER-1). The first that applies. Every task lib/supervisor.js findReadyToMerge leaves out
+ * has a reason here (tested), so none is skipped without a line.
  */
 function holdReason(queue, o) {
   const h = holdOf(o);
@@ -102,11 +102,13 @@ function holdReason(queue, o) {
   if (asked) return asked;
   if (o.delivered_partial) return `delivered PARTIAL; skipped by auto-merge until ${CLI} resume ${o.id} has brought the rest`;
   const block = openBlockOf(o);
-  const open = [...new Set([...openQuestion(o, queue.resolved), ...mergeWaitingOn(o, queue.resolved)])];
+  const waits = mergeWaits(o, queue);
+  const open = [...new Set([...openQuestion(o, queue.resolved), ...waits.filter((w) => w.why === 'open').map((w) => w.id)])];
   if (block) return `open blocker ${block.code}${block.note ? ` (${cutText(block.note, 120)})` : ''}; skipped by auto-merge until ${blockStep(queue, o, block, open)}`;
   const machine = require('./lib/machineHold.js').mergeStop(o, queue, { cli: CLI });
   if (machine) return `${machine}; skipped by auto-merge`;
   if (open.length) return `waits for the owner's answer to ${open.join(', ')}; skipped by auto-merge until ${CLI} resolve ${open[0]} --answer "..."`;
+  if (waits.length) return `${waits.map((w) => mergeWaitText(w, o, queue, { cli: CLI })).join('; ')}; skipped by auto-merge`;
   return null;
 }
 
