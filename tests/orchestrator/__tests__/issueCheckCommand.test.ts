@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { copyRepo } from './fixtures/gitTemplate';
+
 const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const IC = require(path.join(ORCH, 'lib', 'issueCheck.js'));
@@ -17,38 +19,31 @@ const ST = require(path.join(ORCH, 'lib', 'issueStore.js'));
 
 let dir: string;
 let repo: string;
-const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=queue-test', '-c', 'user.email=queue-test@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const put = (file: string, text: string) => {
-  fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-  fs.writeFileSync(path.join(repo, file), text);
-};
+const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 beforeAll(() => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'issue-check-command-')));
   repo = path.join(dir, 'repo');
-  fs.mkdirSync(repo);
-  git('init', '-q', '-b', 'main');
+  copyRepo(repo, {
+    files: {
+      '.gitattributes': '*.locked filter=crypt\n*.big filter=two.parts\n',
+      'src/a.js': 'one\n',
+      'b\u00e6r/with space.md': 'two\n',
+      'data.locked': 'stored form\n',
+      'data.big': 'pointer\n',
+      'private/plan.md': 'fake-private\n',
+      'config/secrets-prod.yml': 'key: fake-secret\n',
+    },
+    // As git-crypt and Git LFS are set up: a command, and a process, that must run.
+    gitConfig: { 'filter.crypt.smudge': 'echo fake-decrypted', 'filter.crypt.required': 'true', 'filter.two.parts.process': 'exit 1', 'filter.two.parts.required': 'true' },
+  });
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
 // e2e-ok: which filters git runs, and what it writes from an index of its own, only git itself can say
 it('the copy has the tracked files as git stores them: no filter of the project runs, and its checkout is not touched', () => {
-  put('.gitattributes', '*.locked filter=crypt\n*.big filter=two.parts\n');
-  put('src/a.js', 'one\n');
-  put('b\u00e6r/with space.md', 'two\n');
-  put('data.locked', 'stored form\n');
-  put('data.big', 'pointer\n');
-  put('private/plan.md', 'fake-private\n');
-  put('config/secrets-prod.yml', 'key: fake-secret\n');
-  git('add', '.');
-  git('commit', '-q', '-m', 'start');
-  // As git-crypt and Git LFS are set up: a command, and a process, that must run.
-  git('config', 'filter.crypt.smudge', 'echo fake-decrypted');
-  git('config', 'filter.crypt.required', 'true');
-  git('config', 'filter.two.parts.process', 'exit 1');
-  git('config', 'filter.two.parts.required', 'true');
-  put('untracked.txt', 'fake-untracked\n');
-  put('src/a.js', 'changed and not committed\n');
+  fs.writeFileSync(path.join(repo, 'untracked.txt'), 'fake-untracked\n');
+  fs.writeFileSync(path.join(repo, 'src', 'a.js'), 'changed and not committed\n');
   const own = () => [fs.readFileSync(path.join(repo, '.git', 'index'), 'latin1'), fs.readFileSync(path.join(repo, 'src', 'a.js'), 'utf8')];
   const before = own();
 
