@@ -39,6 +39,7 @@ import { fixedByOwnReviewer, ownerRouteCauses, registerQuietly } from './reviewI
 import { tryAutoCloudSend } from './cloudParts.mjs';
 import { loggedOwnerLine } from './owner.mjs';
 import { fetchBase } from './autoPush.mjs';
+import { branchForRound } from './prFollow.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -47,6 +48,9 @@ const GB = require('./lib/gitSurfaceBaseline.js');
 const APB = require('./lib/agentPushBlock.js');
 // PARK-REENTRY-1: a task back from a park comes back on an up-to-date branch (resume, fill's reclaim).
 const PR = require('./lib/parkReentry.js');
+const PRF = require('./lib/pullRequest.js');
+/** What a round merges in and is measured against: origin/<base> with merge.deliver pull-request, else the local base. */
+const ROUND_BASE = PRF.isOn(CONFIG) ? PRF.baseName(CONFIG) : BASE;
 const GI = require('./lib/gitIdentity.js');
 // PLUGIN-DECIDE-1: a plugin's task order and number of tracks.
 const PD = require('./lib/pluginDecide.js');
@@ -2044,7 +2048,7 @@ function reentryFor(o, tasks, branch, worktree, onMain = false, { sync = true } 
   let out;
   try {
     const run = require('./lib/conflictPredict.js').makeRunner(GIT_ROOT);
-    out = PR.reenter({ run, task: o, tasks, base: BASE, branch, worktree, prefix: CONFIG.branchPrefix ?? 'queue/', cli: CLI, sync });
+    out = PR.reenter({ run, task: o, tasks, base: ROUND_BASE, branch, worktree, prefix: CONFIG.branchPrefix ?? 'queue/', cli: CLI, sync });
   } catch (e) {
     console.log(`NOTE ${o.id}: the re-entry check failed (${e?.message ?? e}); the branch is left as it is.`);
     return null;
@@ -2099,7 +2103,7 @@ export function reenterTasks(ids) {
       // A conflict already recorded for this same branch tip and base tip: nothing new to say every fill.
       const mc = o.merge_conflict;
       const tip = git(['rev-parse', `refs/heads/${branch}`]);
-      const baseTip = git(['rev-parse', BASE]);
+      const baseTip = git(['rev-parse', ROUND_BASE]);
       if (mc?.source === 'reentry' && mc.tip_sha === tip && mc.base_sha === baseTip) continue;
       // cicd-RV49: a dirty worktree, an error or the main checkout already printed for these same tips: not again.
       if (PR.alreadyNoted(o, tip, baseTip)) continue;
@@ -2553,6 +2557,11 @@ export function cmdResume() {
     if (saved.files)
       console.log(`Saved ${saved.files} uncommitted file(s) in ${deadWorktree} as one WIP commit on ${branch} (${saved.sha.slice(0, 12)}).`);
   }
+  // An open pull request (merge.deliver pull-request): the round builds on what GitHub has now, also others' commits.
+  const onGitHub = branchForRound({ o, branch });
+  if (onGitHub.stop) die(onGitHub.stop);
+  for (const l of onGitHub.lines) console.log(l);
+  const pullRequest = reason === 'fix' && !!roundFindings && PRF.isFindings(readText(roundFindings));
   // PARK-REENTRY-1 (lib/parkReentry.js): a task back from a park or a release gets its branch checked against the base
   // first: clean = the base merged in (never a worktree with uncommitted changes), conflict = merge_conflict on the task,
   // so the brief names the paths. The main checkout is never touched. HF2-PARK: a worktree list that could not be read
@@ -2606,7 +2615,7 @@ export function cmdResume() {
   });
   if (mode.mode === 'continue') {
     const work = [
-      ...L.fixWorkLines({ o, reviewFiles, findingsFile: roundFindings, findingsFromMachine: machineFindings, doneCheck, gateCheck, base: BASE, branch }),
+      ...L.fixWorkLines({ o, reviewFiles, findingsFile: roundFindings, findingsFromMachine: machineFindings, doneCheck, gateCheck, base: ROUND_BASE, branch, pullRequest }),
       ...itemBrief,
     ];
     if (reentry?.state === 'synced') work.unshift(`${reentry.lines[0]} Your worktree moved with it; build on it.`, '');
@@ -2640,6 +2649,7 @@ export function cmdResume() {
       if (refused) die(refused);
       liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
       delete x.machine; // MACH-START-1: this round runs here
+      if (pullRequest && x.pr) x.pr = PRF.roundMade(x.pr);
       // The report that exists now has been dealt with; the continued agent's next report is the new delivery.
       if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
       if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);
@@ -2730,6 +2740,8 @@ export function cmdResume() {
       missionPath,
       gates: reason === 'fix' ? gates : null,
       testLevel,
+      base: ROUND_BASE,
+      pullRequest,
     }), [...(briefAnswer && !briefByOwner ? [DC.answerLine(briefAnswer, false), ''] : []), ...(reason === 'fix' ? [...itemBrief.slice(1), ...(itemBrief.length ? [''] : []), ...require('./lib/logic/foldWire.js').fixRideLines(read().tasks.find((y) => y.id === id) ?? o, CONFIG)] : [])]),
   );
   for (const [name, args] of [
@@ -2754,7 +2766,7 @@ export function cmdResume() {
   const adjusted = L.resumePromptAdjust(fs.readFileSync(prompt, 'utf8'), { trackId, branch, base: BASE });
   // PARK-REENTRY-1: a fix round's brief names a re-entry conflict through merge_conflict (fixWorkLines); a context round
   // gets the same lines at the end of its prompt.
-  const reentryPrompt = reason === 'fix' ? [] : PR.promptLines(o, { base: BASE, branch });
+  const reentryPrompt = reason === 'fix' ? [] : PR.promptLines(o, { base: ROUND_BASE, branch });
   fs.writeFileSync(prompt, reentryPrompt.length ? `${adjusted.text.replace(/\s*$/, '\n')}${reentryPrompt.join('\n')}\n` : adjusted.text);
   // The report that exists now has already been reported; only a NEW report from the new agent is reported by pulse.
   const attemptLog = attemptRows([read().tasks.find((y) => y.id === id)]);
@@ -2765,6 +2777,7 @@ export function cmdResume() {
     if (refused) die(refused);
     liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
     delete x.machine; // MACH-START-1: this round runs here
+    if (pullRequest && x.pr) x.pr = PRF.roundMade(x.pr);
     if (dead) {
       // The gone agent wrote no stop row: end its attempt here, as `attempt close --outcome interrupted` would.
       syncAttempts(x, attemptLog);

@@ -141,6 +141,15 @@ describe('UXD-2 statusSignal: one signal per card', () => {
     expect(signal('review', { ...passing, client: 'Codex' })).toBe('Codex');
   });
 
+  it('review: a pull request is a link with what it waits for, after a conflict and the reviews that stop a merge', () => {
+    const pr = { pull_request: { number: 12, url: 'https://github.com/acme/tool/pull/12', words: 'checks red', warn: true, checked: '2026-12-30T12:00:00.000Z' } };
+    expect(signal('review', { ...pr, merge_conflict: { files: [] } })).toBe('Conflict');
+    expect(signal('review', { ...pr, ...stopping })).toBe('1/2 reviews · 1 critical');
+    const n = S.statusSignal({ id: 'X-1', blockers: [], ...pr, ...passing, delivered: 'x' }, 'review') as Exclude<Node, string | null>;
+    expect([n.tag, textOf(n), n.attrs.href, n.attrs.rel]).toEqual(['a', 'PR #12 · checks red', pr.pull_request.url, 'noopener noreferrer']);
+    expect(n.attrs.class).toContain('tone-warn');
+  });
+
   it('built: Waiting for QA, QA deviation, not verified, else the done age', () => {
     expect(signal('built', { qa_status: 'waiting', verification: 'unverified', done: 'x' })).toBe('Waiting for QA');
     expect(signal('built', { qa_status: 'deviation', done: 'x' })).toBe('QA deviation');

@@ -31,6 +31,7 @@ import { pulseUpdateLines } from './update.mjs';
 import { pulseSweep } from './pulse/act.mjs';
 import { approvalWaits } from './pulse/collect.mjs';
 import { issuesPulseLines } from './issues.mjs';
+import { prFollowStep } from './prFollow.mjs';
 
 const UL = require('./lib/usageLimit.js');
 
@@ -364,6 +365,9 @@ export function cmdOrchestrator() {
     // ISSUES-POLL-1: next to it, the new GitHub issues (information, not an owner question); starts the background fetch
     // when issues.poll is on and due. Off: nothing, no gh call.
     for (const l of issuesPulseLines({ kick: true })) console.log(l);
+    // The open pull requests of merge.deliver pull-request: starts the background round when due, says what is new once.
+    const prs = prFollowStep(read(), { cursor: readCursor() });
+    for (const l of [...prs.items.map((x) => x.line), ...prs.lines]) console.log(l);
   } else if (under === 'stop') {
     fs.rmSync(CURSOR, { force: true });
     console.log('The orchestrator cursor is removed: no orchestrator is active.');

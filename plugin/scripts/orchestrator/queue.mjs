@@ -396,6 +396,9 @@ if (command === 'init') {
 } else if (command === 'issues') {
   // ---- GitHub issues, read only and on command (lib/githubIssues.js); `issues report` writes (cli/ghWrite.mjs) ----
   await (await import('./cli/issues.mjs')).cmdIssues();
+} else if (command === 'pr' && a[1] === 'follow') {
+  // ---- merge.deliver pull-request: what became of each task's open pull request (lib/pullRequest.js) ----
+  await (await import('./cli/prFollow.mjs')).cmdPrFollow();
 } else if (command === 'pr') {
   // ---- GH-4: one draft pull request per batch, opt-in and asked (lib/ghOutbound.js) ----
   await (await import('./cli/ghWrite.mjs')).cmdPr();

@@ -562,6 +562,8 @@ function buildBoard(
       // The GitHub issue (GH-2): { label: 'Issue #12', url } built from the stored repo and number (lib/issueLink.js),
       // never from issue text; null without a link.
       issue: require('./issueLink.js').issueView(o.issue),
+      // The pull request it was delivered as, in words (lib/pullRequest.js boardView); only when there is one.
+      ...(o.pr?.number ? { pull_request: require('./pullRequest.js').boardView(o.pr) } : {}),
       labels: Array.isArray(o.labels) ? o.labels : [],
       visual: L.hasLabel(o, 'visual'),
       depends_on: o.depends_on ?? [],

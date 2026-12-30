@@ -218,6 +218,24 @@ function conflictPill(k) {
   });
 }
 
+/**
+ * The task's pull request as a link with what it waits for (lib/pullRequest.js boardView: { number, url, words, warn,
+ * checked }). The url is made by the server from the stored repo and number. A click on it does not open the panel.
+ */
+function pullRequestLink(pr) {
+  // The time itself, not an age: the card is not built again while GitHub gives no answer.
+  const seen = pr.checked ? new Date(pr.checked).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : null;
+  return el('a', {
+    class: `badge issue-badge${pr.warn ? ' tone-warn' : ''}`,
+    href: pr.url,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    text: `PR #${pr.number} · ${pr.words}`,
+    title: `Open the pull request on GitHub.${seen ? ` As it was ${seen}.` : ''}`,
+    onclick: (e) => e.stopPropagation(),
+  });
+}
+
 /** Who works on a running card: the client name when it is not Claude (G-8), the person who picked it, or "running". */
 function whoText(k) {
   if (k.in_cloud) return null;
@@ -234,7 +252,7 @@ function whoText(k) {
  *   proposed:   On hold, else who proposed it
  *   batch:      On hold, else packed into a track
  *   inProgress: silent, old, the gate it runs (G-10), Cloud, else who runs it and for how long
- *   review:     Conflict, the reviews while merge stops, On hold, else how long ago it was delivered
+ *   review:     Conflict, the reviews while merge stops, its pull request, On hold, else how long ago it was delivered
  *   built:      Waiting for QA, QA deviation, Merged, not verified, else how long ago it was done
  */
 function statusSignal(k, col) {
@@ -293,6 +311,7 @@ function statusSignal(k, col) {
     if (conflict) return conflict;
     // The merge gate as progress (lib/reviewItems.js progress), only while merge stops on it.
     if (k.reviews && reviewsBadge(k.reviews).class.includes('tone-warn')) return el('span', reviewsBadge(k.reviews));
+    if (k.pull_request) return pullRequestLink(k.pull_request);
     const hold = holdLabel(k);
     if (hold) return hold;
     if (!k.delivered) return k.client ? el('span', { text: k.client }) : null;
