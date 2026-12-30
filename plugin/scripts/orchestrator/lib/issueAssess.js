@@ -55,8 +55,9 @@ function dueItems({ folder, config, sources, now = Date.now() }) {
   const { assess: run } = IC.readRuns(folder);
   if (!isTime(run, { now, config })) return [];
   const seen = new Set(run?.seen);
+  const checked = ST.checkedSources(config, sources);
   return Object.values(ST.readStore(folder).items)
-    .filter((x) => fits(x) && sources.includes(x.source) && !seen.has(markOf(x)))
+    .filter((x) => fits(x) && checked.includes(x.source) && !seen.has(markOf(x)))
     .sort(ST.byDate)
     .slice(0, ITEMS_MAX);
 }
@@ -198,14 +199,16 @@ function judged(row, x, { items, direction, decisions, at }) {
 
 /**
  * One assessment of these items. Never throws for what the client or the model does. An item that was imported, dismissed, checked
- * again or found suspicious meanwhile keeps what it has, and so does one the answer has no usable row for.
- * @param {{ folder: string, tree: string, items: object[], transport?: Function, now?: () => number, config?: object, found?: object }} o
- *   tree: the main tree, where the direction and the decisions are; found: readerFor's answer
+ * again or found suspicious meanwhile keeps what it has, and so does one the answer has no usable row for. The issues of a trusted
+ * source are not sent, and an answer about one that became trusted meanwhile is dropped.
+ * @param {{ folder: string, tree: string, items: object[], transport?: Function, now?: () => number, config?: object, settings?: () => object, found?: object }} o
+ *   tree: the main tree, where the direction and the decisions are; settings: the config as it is when asked; found: readerFor's answer
  * @returns {Promise<{ outcome: string, why?: string, assessed: string[] }>} outcome: `done`, `none`, `waits`, `no-reader`, or a key of WHY
  */
-async function assessItems({ folder, tree, items, transport = require('./clientRunner.js').jsonLines, now = Date.now, config = {}, found = IC.readerFor({ config }), project = readProject, tmp = os.tmpdir(), runMs = IC.RUN_MS, stopWaitMs = IC.STOP_WAIT_MS }) {
+async function assessItems({ folder, tree, items, transport = require('./clientRunner.js').jsonLines, now = Date.now, config = {}, settings = () => config, found = IC.readerFor({ config }), project = readProject, tmp = os.tmpdir(), runMs = IC.RUN_MS, stopWaitMs = IC.STOP_WAIT_MS }) {
   const no = (outcome, why = IC.WHY[outcome]) => ({ outcome, ...(why ? { why } : {}), assessed: [] });
-  const mine = items.filter(fits).slice(0, ITEMS_MAX);
+  const trusted = (x) => IC.trustedNow(settings, x.source);
+  const mine = items.filter((x) => fits(x) && !trusted(x)).slice(0, ITEMS_MAX);
   if (!mine.length) return no('none');
   if (!found.ok) return no('no-reader', found.why);
   const reader = found.reader.withoutTools;
@@ -219,7 +222,7 @@ async function assessItems({ folder, tree, items, transport = require('./clientR
   const store = ST.readStore(folder);
   const ids = new Set(mine.map(idOf));
   const older = Object.values(store.items)
-    .filter((x) => x.open && x.state !== 'dismissed' && x.check && !x.check.suspicious && !ids.has(idOf(x)))
+    .filter((x) => x.open && x.state !== 'dismissed' && x.check && !x.check.suspicious && !ids.has(idOf(x)) && !trusted(x))
     .sort(ST.byDate)
     .slice(0, ITEMS_MAX);
   const at = new Date(now()).toISOString();
@@ -250,7 +253,7 @@ async function assessItems({ folder, tree, items, transport = require('./clientR
     for (const row of rows) {
       const id = isObject(row) && typeof row.id === 'string' ? row.id : null;
       const x = id !== null && sent.has(id) && Object.hasOwn(s.items, id) ? s.items[id] : null;
-      if (!fits(x) || x.check.at !== sent.get(id).check.at || assessed.includes(id)) continue;
+      if (!fits(x) || trusted(x) || x.check.at !== sent.get(id).check.at || assessed.includes(id)) continue;
       const assess = judged(row, x, { ...wants, items: s.items, at });
       if (!assess) continue;
       next[id] = { ...x, assess };

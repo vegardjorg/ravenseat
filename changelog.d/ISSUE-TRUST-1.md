@@ -1,0 +1,1 @@
+Added: Each issue source on the Issues page has a Security check switch. Turn it off for a source you trust, such as a private repo with only your team, and its issues are read directly: no check, no mark, and Make task puts the issue's whole text in the proposed task.

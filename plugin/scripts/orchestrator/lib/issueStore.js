@@ -53,6 +53,19 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const oneOf = (v, list) => (list.includes(v) ? v : null);
 const idOf = (source, key) => `${source}:${key}`;
 
+/**
+ * The sources whose issues are read directly, with no check (issues.check.trusted). A setting that is not a list trusts none.
+ * Trust follows the id: another repo behind `origin`, or another plugin of the same name, has it too.
+ */
+function trustedSources(config) {
+  const list = config?.issues?.check?.trusted;
+  return Array.isArray(list) ? [...new Set(list.filter((id) => typeof id === 'string' && SOURCE.test(id)))] : [];
+}
+/** Does the user trust this source? Everything that checks, marks or imports an issue asks this one function. */
+const isTrusted = (config, source) => trustedSources(config).includes(source);
+/** Those of these sources whose issues are checked. */
+const checkedSources = (config, sources) => sources.filter((id) => !isTrusted(config, id));
+
 /** A title as it is stored, never empty. Cleaned twice: a cut through an emoji leaves half of it, which only the next cleaning takes. */
 const titleOf = (t) => GI.cleanTitle(GI.cleanTitle(t)) || NO_TITLE;
 
@@ -450,6 +463,9 @@ module.exports = {
   STATUSES,
   SIZES,
   idOf,
+  trustedSources,
+  isTrusted,
+  checkedSources,
   titleOf,
   text,
   byDate,

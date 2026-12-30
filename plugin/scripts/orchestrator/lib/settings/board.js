@@ -14,6 +14,9 @@
 
 const { row, BASIC, QUEUE, offWeakens } = require('./rowKit.js');
 
+/** The sources a value of issues.check.trusted trusts, as every reader of it sees them. Loaded when asked: a cycle otherwise. */
+const trustedIn = (trusted) => require('../issueStore.js').trustedSources({ issues: { check: { trusted } } });
+
 /** The rows of this area, in the order they are shown. */
 const ROWS = Object.freeze([
   // ---- 12. Board and advice ----
@@ -144,6 +147,17 @@ const ROWS = Object.freeze([
       choiceLabels: { '15m': 'Every 15 minutes', '30m': 'Every 30 minutes', '1h': 'Every hour', '3h': 'Every 3 hours', '6h': 'Every 6 hours', '12h': 'Every 12 hours', '24h': 'Once a day' },
     }),
   row('issues.check.enabled', 'board', 'onoff', 'Check each issue against the code', 'On: after a fetch, a model reads each new issue against the code and says on the Issues page what it is and where. It can only read, in a copy of the tracked files, at most 20 issues a day. It uses your own Claude quota. Off (the default): no model reads an issue.'),
+  // Friction: one yes per source, in the board's dialog or as the owner's one chat line; on again asks nothing. Set with
+  // `ravenseat issues security-check <source> on|off` or the switch on the Issues page, since `settings set` takes no list.
+  row('issues.check.trusted', 'board', 'list', 'Issue sources read directly',
+    'The issue sources (github, or a plugin\'s name) you turned the security check off for on the Issues page: their issues are ' +
+    'not checked or marked, and a task from one gets the issue\'s whole text. Empty (the default): every source is checked.', {
+      weakens: (v, std) => trustedIn(v).some((id) => !trustedIn(std).includes(id)),
+      protects: 'The text of a stranger\'s issue reaching an agent as the description of its work.',
+      whyNot: 'Anyone who can write in the source can write hidden instructions, and nothing looks for them first.',
+      changes: 'No check runs on the issues of the source, none is marked suspicious, and Make task puts the whole text in the ' +
+        'proposed task. The task still waits for your yes. Doctor will report it.',
+    }),
   row('features.statistics', 'board', 'onoff', 'Statistics tab',
     'The Statistics tab on the board. On by default; off only hides the tab, and the time log is written as before.'),
   row('features.plugins', 'board', 'onoff', 'Plugins tab',
