@@ -113,5 +113,6 @@ export async function cmdCheck(ids, { json }) {
     if (!c) say(`${nameOf(x.id)}: not checked: ${x.why ?? 'it is not in the list any more'}.`);
     else if (!c.suspicious) say(`${nameOf(x.id)}: ${checkWords(c)}`);
   }
+  if (r.ended) say(`ISSUES: ${r.ended}.`);
   for (const line of IC.suspiciousNews(FOLDER, { sources })) say(line);
 }

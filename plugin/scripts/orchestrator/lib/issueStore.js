@@ -39,8 +39,11 @@ const SIZES = Object.freeze(['small', 'medium', 'large']);
 const SOURCE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** An item's key at its source. It is an argument on the command line, so it never starts with "-". */
 const KEY = /^[A-Za-z0-9][A-Za-z0-9._#/-]{0,79}$/;
-/** A place in the code: a relative path and a line. */
-const PLACE = /^(?!\/)(?!.*\.\.)[A-Za-z0-9_.@()[\]/ -]{1,200}:\d{1,7}$/;
+/**
+ * A place in the code: a relative path and a line. The path has what real file names have (routes/+page.svelte, [...slug].ts, letters
+ * of any language), no step up, and nothing that Windows refuses in a name, that shows nothing, or that ends a code span.
+ */
+const PLACE = /^(?!\/)(?!(?:[^:]*\/)?\.\.[/:])[^\p{C}\p{Zl}\p{Zp}\\:*?"<>|`]{1,200}:\d{1,7}$/u;
 /** The main commit a check read the code at. */
 const COMMIT = /^[0-9a-f]{7,40}$/i;
 /** The sha256 of the text a check read. */

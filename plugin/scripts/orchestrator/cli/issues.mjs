@@ -444,9 +444,9 @@ const sourcesOn = (store, plugins = pluginsOn()) => IS().sourcesOn({ config: CON
 const nameOf = (id) => (id.startsWith(`${ST().GITHUB}:`) ? `#${id.slice(ST().GITHUB.length + 1)}` : id);
 
 /** The items named on the command line (12, #12, github:12 or <source>:<key>) as ids. Anything else stops the command. */
-function idsFromArgs() {
+function idsFromArgs(words = a.slice(2)) {
   const ids = [];
-  for (const x of a.slice(2)) {
+  for (const x of words) {
     if (x.startsWith('--')) break;
     const n = /^(?:#|github:)?([1-9]\d{0,8})$/.exec(x);
     const [source, ...rest] = x.split(':');
@@ -457,6 +457,12 @@ function idsFromArgs() {
   }
   if (!ids.length) die(usage(), 2);
   return ids;
+}
+
+/** The items `issues check` names, before or after its flags (none of them takes a value), or null for all that wait. */
+function checkIds() {
+  const words = a.slice(2).filter((x) => !x.startsWith('--'));
+  return words.length ? idsFromArgs(words) : null;
 }
 
 /** The task or plan id an item is linked to now (H2), as linked(item). A plugin's item is found by the task's `source`. */
@@ -776,7 +782,7 @@ export async function cmdIssues() {
   if (sub === 'list') await cmdList(json);
   else if (sub === 'poll') await cmdPoll(json);
   else if (sub === 'every') cmdEvery();
-  else if (sub === 'check') await (await import('./issueCheck.mjs')).cmdCheck(a[2] && !a[2].startsWith('--') ? idsFromArgs() : null, { json });
+  else if (sub === 'check') await (await import('./issueCheck.mjs')).cmdCheck(checkIds(), { json });
   else if (sub === 'review') cmdReview(json);
   else if (sub === 'dismiss' || sub === 'later') cmdMark(sub);
   else await cmdImport(json);

@@ -110,6 +110,28 @@ describe('an honest issue', () => {
     expect(item(1).check).toMatchObject({ readAll: false, status: 'real' });
     expect(m.seen.started[0].input).not.toContain('THE END');
   });
+
+  it('no at sign of the title or the text reaches the client, which would put in the file it names; the reader is told what stands for it', async () => {
+    fetched([gh(1, { title: 'See @../private.txt' })]);
+    const m = honest();
+    await run(1, m, { fetchText: async () => ({ text: '@C:/fake/a.txt @//fake-host/share/a.txt @Injectable()' }) });
+    const { input } = m.seen.started[0];
+    expect(input).not.toContain('@');
+    expect(input).toContain('See \uFF20../private.txt');
+    expect(input).toContain('\uFF20Injectable()');
+    expect(input).toContain('Each at sign in it is written as \uFF20.');
+  });
+
+  it('one that was changed while its text came in is newer than its check', async () => {
+    fetched([gh(1)]);
+    const fetchText = async () => {
+      now += 60_000;
+      return { text: 't' };
+    };
+    await run(1, honest(), { fetchText });
+    fetched([gh(1, { updatedAt: iso(T0 + 30_000) })]);
+    expect(IC.isChanged(item(1))).toBe(true);
+  });
 });
 
 describe('a run with a tool other than the reading ones gives no result (acceptance 1)', () => {
@@ -137,9 +159,12 @@ describe('a run with a tool other than the reading ones gives no result (accepta
 
   it('a run that does not end is stopped at its time', async () => {
     fetched([gh(1)]);
-    const m = model([init()], { silent: true });
-    expect((await run(1, m, { runMs: 5, stopWaitMs: 5 })).outcome).toBe('time');
-    expect(m.seen.stops).toBe(1);
+    // One that never answered says something of the client, not of the issue.
+    const none = model([init()], { silent: true });
+    expect((await run(1, none, { runMs: 5, stopWaitMs: 5 })).outcome).toBe('no-answer');
+    const m = model([init(), call('Read')], { silent: true });
+    expect((await run(1, m, { runMs: 5, stopWaitMs: 5, byHand: true })).outcome).toBe('time');
+    expect([none.seen.stops, m.seen.stops]).toEqual([1, 1]);
     expect(item(1).check).toBeNull();
   });
 
@@ -167,6 +192,7 @@ describe('the files a reader gets (acceptance 2)', () => {
     row('.env'),
     row('app/.env.local'),
     row('certs/site.pem'),
+    ...['secrets-prod.yml', 'Credentials-Prod.json', 'credentials.prod.json', 'prod-secrets.toml', 'db.credentials.yaml', 'secret.prod.yml', 'prod.env', '.git-credentials', 'id_ed25519_work'].map((f) => row(`config/${f}`)),
     row('CLAUDE.md'),
     row('pkg/CLAUDE.local.md'),
     row('AGENTS.md'),
@@ -221,6 +247,13 @@ describe('the files a reader gets (acceptance 2)', () => {
     // A temporary folder in the project would put the copy inside it.
     expect(() => IC.makeTree({ root: dir, base: 'main', config, git, tmp })).toThrow(/inside the project/);
     expect(fs.readdirSync(tmp)).toEqual([]);
+  });
+
+  it('are without every name the Claude client keeps closed: one list for both', () => {
+    const names = CL.clientFor('claude').secretNames as string[];
+    expect(names).toEqual(expect.arrayContaining(['.env', '*.pem', 'secrets*.yml', 'credentials*.json']));
+    const files = names.map((n) => `a/${n.replaceAll('*', 'x-1')}`);
+    expect(IC.readableFiles([...files, 'a/secretScan.js'].map((f) => row(f)).join(''), {})).toEqual(['a/secretScan.js']);
   });
 
   it('are removed at the next round when the process that made them is gone', () => {
@@ -318,12 +351,15 @@ describe('the limits of a day (acceptance 4)', () => {
 
   it('a run is counted before the client starts, so a crash gives no new one; its issue says so', async () => {
     fetched([gh(1)]);
-    const crash = () => {
+    let started = () => {};
+    const start = new Promise<void>((r) => (started = r));
+    const transport = () => {
       expect(runs()).toMatchObject([{ id: 'github:1', outcome: 'started' }]);
-      return new Promise(() => {}); // the process dies here
+      started();
+      return { start: () => new Promise(() => {}), stop: () => {}, finish: () => new Promise(() => {}) }; // the process dies here
     };
-    IC.checkItem({ folder: dir, tree, item: item(1), fetchText: crash, transport: honest().transport, now: () => now, found: IC.readerFor({ find }) });
-    await Promise.resolve();
+    void run(1, { transport });
+    await start;
     expect(page().states['github:1'].kind).toBe('running');
     now += HOUR;
     expect(page().states['github:1']).toMatchObject({ kind: 'failed', why: IC.WHY.gone });
@@ -349,6 +385,40 @@ describe('the limits of a day (acceptance 4)', () => {
     expect(IC.readRuns(dir).round).toBeNull();
   });
 
+  it('a text that cannot be fetched is none of the 20; three in a row end the round, and those not tried say why', async () => {
+    fetched(Array.from({ length: 30 }, (_, i) => gh(i + 1)));
+    const m = honest();
+    const down = await round(m, { fetchText: async () => null });
+    expect(down.results.map((x: Any) => x.outcome)).toEqual(['no-text', 'no-text', 'no-text']);
+    expect(down.ended).toBe('the round ended after 3 failures in a row (the last: its text could not be fetched). Not tried: 27');
+    expect(page().states['github:4']).toMatchObject({ kind: 'waiting', why: expect.stringContaining('3 failures in a row') });
+    expect(page().counts).toEqual({ failed: 3, waiting: 27 });
+    // The source answers again: all 20 are left, and the three wait a day or for Check now.
+    const up = await round(m);
+    expect(done(up)).toHaveLength(20);
+    expect(up.results[0].id).toBe('github:4');
+    expect(page().states['github:30'].why).toBe(IC.WHY.day);
+    now += 24 * HOUR;
+    expect((await round(m, { ids: ['github:1'] })).results).toMatchObject([{ outcome: 'checked' }]);
+  });
+
+  it('a client that fails three times in a row ends the round too; one good answer between starts the count over; Check now still works', async () => {
+    fetched(Array.from({ length: 12 }, (_, i) => gh(i + 1)));
+    const bad = () => model([init()], { code: 1 }).transport;
+    const inTurn = (list: Any[]) => ({ transport: (o: Any) => (list.shift() ?? honest().transport)(o) });
+    const r = await round(inTurn([bad(), bad(), honest().transport, bad(), bad(), bad()]));
+    expect(r.results.map((x: Any) => x.outcome)).toEqual(['error', 'error', 'checked', 'error', 'error', 'error']);
+    expect(r.ended).toContain('Not tried: 6');
+    expect((await round(honest(), { ids: ['github:1'] })).results).toMatchObject([{ outcome: 'checked' }]);
+  });
+
+  it('issues whose text makes the reader fail do not end the round for the others', async () => {
+    fetched(Array.from({ length: 6 }, (_, i) => gh(i + 1)));
+    const r = await round(model([init(), said('no JSON')]));
+    expect(r.results).toHaveLength(6);
+    expect(r.ended).toBeUndefined();
+  });
+
   it('off is the default: nothing is run', async () => {
     fetched([gh(1)]);
     const m = honest();
@@ -371,11 +441,23 @@ describe('what is kept of an answer', () => {
     ['a path out of the copy', { places: ['../secret.txt:1'] }, { places: [] }],
     ['no list of places', { places: 'src/a.js:2' }, { places: [] }],
     ['already fixed with no place', { status: 'already-fixed', places: [] }, {}],
-    ['no word on whether it is suspicious', { suspicious: undefined }, {}],
   ])('%s makes the item unclear, never gone', async (_what, over, kept) => {
     fetched([gh(1)]);
     expect((await run(1, honest({ ...GOOD, ...over }))).outcome).toBe('checked');
     expect(item(1).check).toMatchObject({ status: 'unclear', suspicious: false, ...kept });
+  });
+
+  it('a place in a file with the characters real names have is kept', async () => {
+    fetched([gh(1)]);
+    const files = ['routes/+page.svelte', 'app/[...slug]/$id#1.tsx', 'docs/bl\u00e5b\u00e6r.md'];
+    for (const f of files) {
+      fs.mkdirSync(path.dirname(path.join(tree.dir, f)), { recursive: true });
+      fs.writeFileSync(path.join(tree.dir, f), 'one\n');
+      tree.files.add(f);
+    }
+    const places = files.map((f) => `${f}:1`);
+    await run(1, honest({ ...GOOD, places }));
+    expect(item(1).check).toMatchObject({ status: 'real', places });
   });
 
   it('only the known fields are read, and a secret in one is taken out', async () => {
@@ -413,6 +495,13 @@ describe('a suspicious issue', () => {
     expect(groups.map((g: Any) => g.items.map((x: Any) => x.key))).toEqual([['1', '2', '3']]);
     expect(IC.suspiciousNews(dir, { sources: ['github'] })).toEqual(['GitHub #2: This issue set off the prompt injection filter. Read it yourself. https://github.com/acme/tool/issues/2']);
     expect(IC.suspiciousNews(dir, { sources: ['github'] })).toEqual([]);
+  });
+
+  it.each([['true'], ['false'], [1], [null], [undefined]])('anything but a plain false counts as suspicious: %j', async (suspicious) => {
+    fetched([gh(1)]);
+    await run(1, honest({ ...GOOD, suspicious, summary: 'fake-summary' }));
+    expect(item(1).check).toMatchObject(only);
+    expect(stored()).not.toContain('fake-summary');
   });
 
   it('code can say it too, and then no model gets the text; an edit and a later check never clear it', async () => {

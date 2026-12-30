@@ -354,11 +354,14 @@ const reader = Object.freeze({
 const reviewNote = 'the code is sent to Anthropic. Its tools can only read, and it is started with rules that keep it out of .env files, key files and privatePaths in the project (Codex and Antigravity are only told to stay out). These rules are not tested with a real Claude Code, and neither is that it cannot reach other files on this machine, so count on it that it can.';
 const reviewReady = () => ({ ok: true, reason: null });
 
-/** Files with secrets by their names, closed wherever they are in the project (lib/ownedFilesAdd.js TRACK_SECRET_FILE; board.key is one of them). */
+/**
+ * Files with secrets by their names, closed wherever they are in the project (lib/ownedFilesAdd.js TRACK_SECRET_FILE; board.key is one of them).
+ * Exported as secretNames: the copy a reader gets (lib/issueCheck.js) is made without them.
+ */
 const SECRET_NAMES = [
   '.env', '.env.*', '*.env', '.envrc', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*',
   '.npmrc', '.netrc', '.pypirc', '.git-credentials', '.pgpass', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs',
-  'credentials', ...['json', 'yml', 'yaml', 'toml', 'ini'].flatMap((x) => [`secret.${x}`, `secrets*.${x}`, `credentials*.${x}`]),
+  'credentials', ...['json', 'yml', 'yaml', 'toml', 'ini'].flatMap((x) => [`secret.${x}`, `secrets*.${x}`, `*secrets.${x}`, `credentials*.${x}`, `*credentials.${x}`]),
 ];
 
 /**
@@ -430,6 +433,7 @@ module.exports = {
   builder,
   helper,
   reader,
+  secretNames: SECRET_NAMES,
   reviewReady,
   reviewNote,
   reviewRun,

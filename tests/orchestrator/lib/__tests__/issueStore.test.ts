@@ -33,6 +33,12 @@ const li = (key: string, over: Any = {}) => ({ key, title: `Item ${key}`, url: `
 const fetchGh = (store: Any, list: Any[], now = T1, more: Any = {}) => ST.mergeFetched(store, 'github', list, { repo: REPO, now, ...more });
 const fetchLi = (store: Any, list: Any[], now = T1) => ST.mergeFetched(store, 'linear', list, { now });
 const keys = (list: Any[]) => list.map((x) => ST.idOf(x.source, x.key));
+it('a place of a check is a relative path of a real file name and a line; one that leads out, or could break the line it is shown in, is left out', () => {
+  const kept = (p: string) => ST.cleanCheck({ at: T1, type: 'bug', status: 'real', suspicious: false, places: [p] }).places.length === 1;
+  for (const p of ['src/a.js:3', 'routes/+page.svelte:12', 'app/[...slug]/$id.tsx:1', 'a..b/c#.md:2', 'docs/bl\u00e5b\u00e6r.md:7']) expect(kept(p), p).toBe(true);
+  for (const p of ['/etc/x:1', '../x:1', 'a/../x:1', '..:1', 'C:/x:1', 'a\\b:1', 'a\nb:1', 'a\u202eb:1', 'a\u2028b:1', 'a`b:1', 'src/a.js']) expect(kept(p), JSON.stringify(p)).toBe(false);
+});
+
 const check = (type: string, severity: string | null = null) => ({ at: T1, type, severity, status: 'real', places: ['src/a.js:3'], summary: 's', task: 't' });
 
 let dir: string;
