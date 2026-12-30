@@ -51,6 +51,13 @@ function norm(p) {
     .replace(/^(\.\/)+/, '');
 }
 
+/** The settings files and folders of the clients that `keep` takes (clients/table.js `settingsPaths`). */
+function settingsPathsOf(keep) {
+  return Object.values(require('./clients/table.js').CLIENTS)
+    .filter(keep)
+    .flatMap((c) => c.settingsPaths ?? []);
+}
+
 // The floor: the files that carry the switches and the rules. Always protected, also when a project replaces or empties
 // protectedPaths; otherwise a track could turn the guards off through the config it delivers. --allow-guard still works
 // per merge, with the diff in front of the owner.
@@ -69,11 +76,7 @@ const CORE_PROTECTED = [
   'queue.config.json',
   'settings.queue.json',
   'scripts/orchestrator/',
-  // AG-SEC-1 (audit 12.12): Antigravity loads GEMINI.md (any folder) by itself and reads hooks, plugins and settings
-  // from .gemini/, as Claude Code does CLAUDE.md and .claude/; a track that changed them could steer or unhook the guard.
-  'GEMINI.md',
-  '.gemini/',
-  '**/.gemini/',
+  ...settingsPathsOf((c) => c.onFloor === true), // GEMINI.md and .gemini/ of Antigravity
   '.ravenseat/', // HOOKS-1: user hooks (.ravenseat/hooks/) run as the owner; no track may plant or change one
 ];
 
@@ -129,7 +132,7 @@ const AGENT_STEER = Object.freeze([
   '**/.agents/',
   '.cursor/',
   '**/.cursor/',
-  '.codex/',
+  ...settingsPathsOf((c) => c.onFloor !== true), // .codex/ of Codex
   '.github/copilot-instructions.md',
   '.mcp.json',
 ]);

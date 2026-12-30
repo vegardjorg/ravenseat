@@ -1,0 +1,69 @@
+// =============================================================
+// clients/table.js: what each client is, as plain data: its names, company, program, sign-in, models and settings folders.
+// Every list of clients outside this folder is read from here, so a new client is one entry here and one in ./index.js.
+//
+// The hooks load this file with lib/queueConfig.js on every tool call, so it loads nothing by itself and never an adapter;
+// `models` is a function for that reason. What a client does is code and stays in its adapter.
+// Tested in lib/__tests__/clientTable.test.ts (each reader knows a made-up client; the entries match the registry).
+// =============================================================
+'use strict';
+
+/**
+ * By client id, in the order lists show them:
+ *   name, fullName   as it is shown; fullName where the program has a longer name
+ *   company          who gets the code that is sent to it
+ *   program          { bin, folder }: its command, and where its installer puts it on Windows (an environment variable, then
+ *                    folders). A client without it is not looked for and has no settings under `clients` (Claude Code)
+ *   start            how a session of it that leads the queue is started
+ *   signIn           command: signs it in. args: its own command that says if it is signed in. keys: the variables that sign it
+ *                    in without. exit: exit code 1 is its no, whatever it prints, and a variable alone does not sign it in.
+ *                    timeout: ms, when it needs longer than others
+ *   models           () => the model names it is known to take; left out: any name can be typed
+ *   settingsPaths    the files and folders it reads settings and rules from, as entries of protectedPaths (a name, "folder/" or
+ *                    "**" + "/folder/"; no other glob). onFloor: they are protected whatever a project's list says. Claude Code's
+ *                    own, and .agents/, which several tools share, are named by the lists themselves (lib/mergeGuard.js)
+ *   reviewOrder      its place when Ravenseat picks who reads the external review; left out: after those that have one
+ *   reviewWhere      where the code goes in such a review, for the board; reviewAccess: what the run can reach, for the terminal
+ *   reviewerNote     what one of its reviewers can read, in plain words; left out: the adapter's reviewNote is shown
+ */
+const CLIENTS = Object.freeze({
+  claude: {
+    name: 'Claude',
+    fullName: 'Claude Code',
+    company: 'Anthropic',
+    signIn: { command: 'claude auth login', args: ['auth', 'status'], keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] },
+    models: () => require('./claude/dispatch.js').AGENT_MODELS,
+    reviewOrder: 3,
+    reviewWhere: 'The code stays with the provider of your session when Claude leads the queue, and is sent to Anthropic when another client does.',
+  },
+  codex: {
+    name: 'Codex',
+    company: 'OpenAI',
+    program: { bin: 'codex', folder: ['APPDATA', 'npm'] },
+    start: 'start Codex with ravenseat open-codex',
+    signIn: { command: 'codex login', args: ['login', 'status'], keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'] },
+    settingsPaths: ['.codex/'],
+    reviewOrder: 1,
+    reviewWhere: 'The code is sent to OpenAI. Its read-only sandbox can also read other files on this machine, .env files and privatePaths too. Where that sandbox does not start, Codex runs without it and is told to change nothing.',
+    reviewAccess: 'its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing)',
+    reviewerNote: 'A Codex reviewer can read more than this project. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to OpenAI.',
+  },
+  antigravity: {
+    name: 'Antigravity',
+    company: 'Google',
+    program: { bin: 'agy', folder: ['LOCALAPPDATA', 'agy', 'bin'] },
+    start: 'start agy in the project',
+    // agy 1.6.4 took about 6 seconds to answer, so it gets longer.
+    signIn: { command: 'agy login', args: ['login', '--status'], keys: ['GEMINI_API_KEY', 'AGY_ADC_AUTH'], exit: true, timeout: 15_000 },
+    models: () => require('./antigravity/facts.js').MODELS.filter((m) => m !== 'inherit'),
+    // AG-SEC-1: it loads GEMINI.md (any folder) by itself and reads hooks, plugins and settings from .gemini/, so a track that
+    // changed them could steer or unhook the guard.
+    settingsPaths: ['GEMINI.md', '.gemini/', '**/.gemini/'],
+    onFloor: true,
+    reviewOrder: 2,
+    reviewWhere: 'The code is sent to Google. It runs with full access to this machine, .env files and privatePaths too, and is told to change nothing.',
+    reviewAccess: 'runs with full access and is told to change nothing',
+  },
+});
+
+module.exports = { CLIENTS };

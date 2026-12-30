@@ -1543,17 +1543,28 @@ function tabOfCategory(id) {
   return SETTINGS_TABS.find((x) => x.parts.includes(`cat:${id}`))?.text ?? '';
 }
 
+/** What the search says of the section Other clients, and its words: the clients the server sent (without them, no names). */
+function clientWords(d) {
+  const list = d.clients.list ?? [];
+  const names = list.map((r) => r.name);
+  const all = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : (names[0] ?? 'Other coding clients');
+  return {
+    what: `${all}: installed or not, what they can do and how to set them up.`,
+    keywords: [...list.map((r) => r.id), ...list.map((r) => r.provider.toLowerCase()), 'client', 'runner'],
+  };
+}
+
 /**
  * Fix round 1 (design review M3): the board's own sections that are no registry row, so the search finds them too. Each
  * is searched by its title, keywords and one line (`what`); a hit is a link that goes to the section through
  * focusSetting. `part` is the OWN_PARTS name (its tab comes from SETTINGS_TABS), `id` the element a link focuses, and
- * `when(d)` says whether the server sent what the section needs. A page outside the tabs has `where` and `open()`.
+ * `when(d)` says whether the server sent what the section needs. A page outside the tabs has `where` and `open()`. `of(d)` gives
+ * `what` and `keywords` when they follow from what the server sent.
  */
 const SEARCH_SECTIONS = [
   { part: 'models', id: 'setting-models', title: 'Models', what: 'The model and effort each task type starts with: Standard, Save tokens or Highest quality.',
     keywords: ['model', 'effort', 'thinking', 'opus', 'sonnet', 'haiku', 'save tokens', 'cheaper model', 'quality'], when: (d) => !!d.modelChoices },
-  { part: 'clients', id: 'setting-clients', title: 'Other clients', what: 'Codex and Antigravity: installed or not, what they can do and how to set them up.',
-    keywords: ['codex', 'antigravity', 'openai', 'google', 'client', 'runner'], when: (d) => !!d.clients },
+  { part: 'clients', id: 'setting-clients', title: 'Other clients', of: (d) => clientWords(d), when: (d) => !!d.clients },
   { part: 'backup', id: 'setting-backup', title: 'Backup', what: 'A copy of the queue’s data in a private repo or a folder of your own, and how to get it back.',
     keywords: ['backup', 'back up', 'restore', 'lost computer', 'new computer', 'recover', 'copy'], when: () => !!t.data?.backup },
   { part: 'theme', id: 'setting-theme', title: 'Theme', what: 'Light, dark or the system’s colors for the board.',
@@ -1618,7 +1629,7 @@ function searchResults(d, query) {
   const rows = v.categories.flatMap((c) => c.rows).filter((r) => !onlyChanged || r.changed);
   const sections = onlyChanged
     ? []
-    : SEARCH_SECTIONS.filter((s) => !s.when || s.when(d)).map((s) => ({
+    : SEARCH_SECTIONS.filter((s) => !s.when || s.when(d)).map((s) => (s.of ? { ...s, ...s.of(d) } : s)).map((s) => ({
         key: `section:${s.part}`,
         title: s.title,
         explanation: s.what,

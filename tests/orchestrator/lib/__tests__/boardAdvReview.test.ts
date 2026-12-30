@@ -574,6 +574,16 @@ describe('XREVIEW-FRESH-EYES-1: the verdict and the simple settings', () => {
     expect(results[0].unformed).toEqual(['claude']);
   });
 
+  it('ACP-LISTS-1: the agents, their names and where the code goes are what the server sent, so one more needs nothing on the page', () => {
+    show({});
+    t.data.advReview.choices = [...t.data.advReview.choices, { name: 'acme', ok: true, reason: null, title: 'Acme', where: 'The code is sent to Acme Inc.', builtIn: false }];
+    openSettings(settings({}, { list: [{ id: 'codex', state: 'installed' }, { id: 'acme', state: 'installed' }] }));
+    expect(byId('panel').querySelectorAll('[data-adv-agent]').map((e: El) => e.attrs.get('data-adv-agent'))).toEqual(['claude', 'codex', 'antigravity', 'acme']);
+    expect(agent('acme').textContent).toMatch(/Acme.*The code is sent to Acme Inc\./);
+    expect(agent('codex').textContent).toMatch(/Codex.*The code is sent to OpenAI\. Its read-only sandbox can also read other files/);
+    expect(agent('claude').textContent).toMatch(/Claude.*The code stays with the provider of your session when Claude leads the queue/);
+  });
+
   it('on or off, how often and who stand first; the other two are under More', () => {
     show({});
     openSettings(settings());

@@ -1804,7 +1804,7 @@
           "type": "integer"
         },
         "deliver": {
-          "description": "How a finished task is delivered. local (default): ravenseat merge merges it into the local base branch. pull-request: ravenseat merge runs the same checks, sends only that task's queue branch and opens one ready pull request on GitHub (or updates the open one); it never merges the pull request, never sends the base branch and never forces. New tracks then start from the remote base branch. Turning it on is the standing yes to send queue branches and open these pull requests. Needs gh, a GitHub remote and push.mode owner.",
+          "description": "How a finished task is delivered. local: merged into the local base branch. pull-request: the same checks, then only that task's branch is sent and one ready pull request is opened on GitHub, for your team to review and merge. Ravenseat never merges it. Needs gh, a GitHub remote and push mode owner. Choosing it is your yes to every such branch and pull request.",
           "default": "local",
           "enum": [
             "local",

@@ -53,13 +53,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const XR = require('./xreview.js');
+const { CLIENTS } = require('./clients/table.js');
 
 const AV = () => require('./advVerify.js');
 
 const FAMILY = require('./store/families.js').family('adv-review');
 
 /** The agents that can be chosen, and the reviewer a Claude Code session starts. */
-const AGENTS = Object.freeze(['claude', 'codex', 'antigravity']);
+const AGENTS = Object.freeze(Object.keys(CLIENTS));
 const REVIEWER = 'reviewer-challenger';
 const MAX_AGENTS = 2;
 /** The starts besides the count of commits (adversarialReview.starts), and how each names what it reviews. */
@@ -191,8 +192,15 @@ function chooseAgents(names, clients = clientsOf()) {
 // turned on (turnedOn), which says its name and the company and keeps it in the state (`reader`). A start only ever uses that
 // one: when it cannot be used, nothing starts, nothing counts as failed and one line says why, once (`leftOut`).
 
-/** The order they are tried in: the other frontier models first. */
-const PREFER = Object.freeze(['codex', 'antigravity', 'claude']);
+/** The order they are tried in (`reviewOrder` in clients/table.js): the other frontier models first, one without a place last. */
+const orderOf = (name) => CLIENTS[name].reviewOrder ?? Number.MAX_SAFE_INTEGER;
+const PREFER = Object.freeze([...AGENTS].sort((a, b) => orderOf(a) - orderOf(b)));
+/** What `xreview now` says before one is named: which company each client that runs as a command sends the code to, and what it can reach. */
+const goesWhere = () =>
+  Object.entries(CLIENTS)
+    .filter(([, c]) => c.program)
+    .map(([id, c], i) => `${id} sends ${i ? 'it' : 'the code'} to ${c.company}${c.reviewAccess ? `, and ${c.reviewAccess}` : ''}`)
+    .join('; ');
 const company = (name) => require('./routeTable.js').companyOf(name);
 /** Ravenseat knows no list of a client's models that is sure to hold its strongest, so none is named. */
 const OWN_MODEL = 'its own default model, since Ravenseat cannot tell for sure which of its models is the strongest';
@@ -2038,6 +2046,6 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, STARTS, REVIEWER, reviewAgentsOf, settingsOf, buildersOf, withReader, whoReads, turnedOn, forgetReader, splitVerdict, verdictsOf, verdictBlock, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  AGENTS, STARTS, REVIEWER, goesWhere, reviewAgentsOf, settingsOf, buildersOf, withReader, whoReads, turnedOn, forgetReader, splitVerdict, verdictsOf, verdictBlock, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
   sessionAnswer, holdHandBack, gaveUp, unrun, turnedOff, notRun, noteOf, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };

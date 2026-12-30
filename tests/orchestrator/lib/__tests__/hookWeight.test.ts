@@ -56,6 +56,25 @@ describe('a hot track hook stays light', () => {
     );
   });
 
+  it('ACP-LISTS-1 acceptance 4: the config, the guards and the hooks read what a client is from clients/table.js and load no adapter of another client', () => {
+    const others = (mods: string[]) => mods.filter((m) => /^lib\/clients\/(?:codex|antigravity)\//.test(m));
+    const guards = loaded(['lib/queueConfig.js', 'lib/mergeGuard.js', 'lib/writeGuard.js']);
+    expect(guards).toContain('lib/clients/table.js');
+    expect(others(guards)).toEqual([]);
+    expect(loaded(['lib/clients/table.js'])).toEqual(['lib/clients/table.js']);
+
+    // The hooks that can be imported without running (they run only as the program that was started).
+    const { pathToFileURL } = require('node:url');
+    const hooks = ['hook-approval-wait', 'hook-effort', 'hook-owner-first', 'hook-prompt-shape', 'hook-time'].map((h) => pathToFileURL(path.join(ROOT, `${h}.mjs`)).href);
+    // hook-env-ok: the child only imports the hooks and never runs one, with the run's own QUEUE_ROOT (vitest.config.mjs)
+    const code = `Promise.all(${JSON.stringify(hooks)}.map((h) => import(h))).then(() => process.stdout.write(JSON.stringify(Object.keys(require.cache))));`;
+    const r = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: CHILD_ENV });
+    expect(r.status, r.stderr).toBe(0);
+    const mods = (JSON.parse(r.stdout) as string[]).map((f) => path.relative(ROOT, f).replace(/\\/g, '/'));
+    expect(mods.length).toBeGreaterThan(0);
+    expect(others(mods)).toEqual([]);
+  });
+
   it('the instruction notice (hook-context.mjs, every prompt) loads no other module of ours', () => {
     // A cache hit is only a stat per path; the modules stay built-ins.
     expect(loaded(['lib/instructionNotice.js', 'lib/instructionSize.js']).sort()).toEqual([

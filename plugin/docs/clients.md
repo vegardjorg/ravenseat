@@ -109,7 +109,7 @@ themselves, and the reminder to run `ravenseat takeover` reached the model. The 
 
 ## How a task reaches another client
 
-Other coding clients run tracks or reviews through the same deliver and receive path as any task. Each client is an adapter in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`.
+Other coding clients run tracks or reviews through the same deliver and receive path as any task. Each client is an adapter in `scripts/orchestrator/lib/clients/<client>/`, registered in `lib/clients/index.js`. Its name, company, program, sign-in and settings folders stand in `lib/clients/table.js`, which every list of clients reads.
 
 | Client | Id | How a task runs | Status |
 |---|---|---|---|

@@ -306,8 +306,10 @@ async function settingsStats(ctx) {
   };
 }
 
-/** What the demo board says about the clients: one installed and one not, whatever this machine has. */
-const DEMO_CLIENT_STATES = Object.freeze({ codex: { state: 'installed', dir: null }, antigravity: { state: 'missing', dir: null } });
+/** What the demo board says about the clients: the first is installed and the others are not, whatever this machine has. */
+const DEMO_CLIENT_STATES = Object.freeze(
+  Object.fromEntries(Object.keys(KK.STANDARD.clients).map((id, i) => [id, { state: i === 0 ? 'installed' : 'missing', dir: null }])),
+);
 
 /** Whether each client is installed: fixed in demo mode, else looked for (which can start reg.exe). */
 function clientStates(ctx) {

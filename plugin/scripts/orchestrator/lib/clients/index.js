@@ -10,13 +10,15 @@
 // registry position.
 //
 // Why one file: adding a client is a new folder lib/clients/<client>/ (index.js, its facts with source and date, and
-// a sample descriptor in tests/fixtures/clients/<client>/descriptor.json) plus ONE line in ENTRIES below (the adapter and its execution facts). The core asks an adapter for its format and its
+// a sample descriptor in tests/fixtures/clients/<client>/descriptor.json) plus ONE line in ENTRIES below (the adapter and its execution facts) and one entry in
+// ./table.js (its names, company, program, sign-in and settings folders, which the hooks may load). The core asks an adapter for its format and its
 // capabilities, never for the client name (the gate in lib/__tests__/clientNameGate.test.ts).
 //
 // Every adapter exports { id, capabilities: { sandbox, resume, usage, hooks, cloud, structuredOutput } (booleans),
 // dispatch(descriptor), fillEntry(descriptor), agentLabel(descriptor), startLine(descriptor),
 // resumeLine(descriptor), sameTurnBlock(agents), missionAddendum(ctx) }, and optionally continueLine({ agent, message })
-// when a fix round can continue the agent that delivered (lib/fixRound.js). lib/__tests__/clientContract.test.ts checks each one.
+// when a fix round can continue the agent that delivered (lib/fixRound.js), events (its events.js, for lib/trackActivity.js launchedRows),
+// hooksSetUp({ env, home, projectRoot, platform }) and sandboxFault(o) (lib/clientPresence.js). lib/__tests__/clientContract.test.ts checks each one.
 // The default client also exports transcripts (lib/clients/claude/transcript.js): where its transcripts live and how
 // the core finds and reads them; the core asks clientFor().transcripts instead of building a Claude path itself, and
 // transcriptsOf(rowOrAttempt) (HN-2) for a stored row or attempt, null when that client keeps no transcript.

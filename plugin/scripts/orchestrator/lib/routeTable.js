@@ -22,6 +22,7 @@
 
 const CR = require('./clientRoutes.js');
 const MR = require('./modelRouting.js');
+const { CLIENTS } = require('./clients/table.js');
 
 /** The word that takes a choice away again. */
 const STANDARD = 'standard';
@@ -45,21 +46,14 @@ const issueReaders = (clients) => clients.clientIds().filter((id) => clients.cli
 /** The name of a row in clientRoutes: its role, or for tasks the kind itself; undefined for a row that is not in that map. */
 const routeName = (k) => k.role ?? (k.classes ? k.kind : undefined);
 
-const COMPANIES = { claude: ['Claude', 'Anthropic'], codex: ['Codex', 'OpenAI'], antigravity: ['Antigravity', 'Google'] };
-const nameOf = (id) => COMPANIES[id]?.[0] ?? id;
-const companyOf = (id) => COMPANIES[id]?.[1] ?? `the company behind ${id}`;
+const nameOf = (id) => CLIENTS[id]?.name ?? id;
+const companyOf = (id) => CLIENTS[id]?.company ?? `the company behind ${id}`;
 const both = (list) => list.join(' and ');
 
 const registry = () => require('./clients/index.js');
 
-// The adapters have no field for the models they take, so the lists they keep are named here.
-const MODELS = {
-  claude: () => require('./clients/claude/dispatch.js').AGENT_MODELS,
-  antigravity: () => require('./clients/antigravity/facts.js').MODELS.filter((m) => m !== 'inherit'),
-};
-
 /** The model names a client is known to take; empty: any name can be typed. */
-const modelsOf = (client) => [...(MODELS[client]?.() ?? [])];
+const modelsOf = (client) => [...(CLIENTS[client]?.models?.() ?? [])];
 
 /** Model names that are one client's alone, whatever stands around them: no other client is ever given one. */
 const ONLY_FOR = { claude: /(?:^|[/.:-])(?:claude|opus|sonnet|haiku|fable)/i };
@@ -99,27 +93,18 @@ function modelFor(task, { cfg, clients = registry(), hostId = null }) {
 
 // ---- Can a client be used now --------------------------------------------------------------------------------------------
 
-/**
- * The client's own command that says if it is signed in (it exits with 0 when it is), and the variables that sign it in without.
- * `exit`: exit code 1 is its no, whatever it prints, and a variable does not sign it in alone: with one, only the no is unsure.
- */
-const SIGN_IN = {
-  claude: { args: ['auth', 'status'], keys: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'] },
-  codex: { args: ['login', 'status'], keys: ['OPENAI_API_KEY', 'CODEX_API_KEY'] },
-  // agy 1.6.4 took about 6 seconds to answer, so it gets longer.
-  antigravity: { args: ['login', '--status'], keys: ['GEMINI_API_KEY', 'AGY_ADC_AUTH'], exit: true, timeout: 15_000 },
-};
 const SIGNED_OUT = /not (?:logged|signed) in|"loggedIn"\s*:\s*false/i;
 /** ROUTE-RESTART-1: said of a client that is installed, but not as a program this process can start. It can be chosen. */
 const RESTART = 'it can start only after Claude Code, its terminal and the board are restarted';
 const restartLine = (id) => `${nameOf(id)} is saved, but ${RESTART}.`;
 
 /**
- * true, false, or null when it cannot be told: a sign-in is only called missing when the client says so itself. Nothing else of
- * its answer leaves this function: it can hold an email address.
+ * Asked with the client's own command (`signIn` in clients/table.js), which exits with 0 when it is signed in. True, false, or null
+ * when it cannot be told: a sign-in is only called missing when the client says so itself, and with a key in a variable only the
+ * no of an `exit` client is unsure. Nothing else of its answer leaves this function: it can hold an email address.
  */
 function askSignedIn(client, program, { env = process.env, runFile = require('node:child_process').execFile } = {}) {
-  const ask = SIGN_IN[client];
+  const ask = CLIENTS[client]?.signIn;
   const key = ask?.keys.some((k) => env[k]);
   if (!ask || !program || (key && !ask.exit)) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -395,11 +380,6 @@ function standardOf(k, { cfg, host, clients }) {
   return `Standard (${nameOf(host)})`;
 }
 
-/** An adapter's `reviewNote` in plain words. A client with a note and no words here shows the note itself. */
-const PLAIN_NOTES = {
-  codex: 'A Codex reviewer can read more than this project. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to OpenAI.',
-};
-
 /** What a choice for tasks starts, in the words of the switch clients.<id>.autoLaunch (lib/settings/project.js). */
 const RUNS_ALONE = 'A client chosen for Build, Investigate or Spare runs by itself, with full access to this machine.';
 /** ROUTE-NOTE-1: `ravenseat route` prints it once; the Routing tab has the same words in its first note (board/routing.js). */
@@ -413,7 +393,7 @@ const ONE_CLIENT = 'One client is enough. Mix them any way you like.';
 function notesOf(ids = null, clients = registry()) {
   const notes = (ids ?? clients.clientIds()).flatMap((id) => {
     const note = clients.runsAsAgent?.(id) ? null : clients.clientFor(id).reviewNote;
-    return note ? [PLAIN_NOTES[id] ?? `When ${nameOf(id)} reviews, ${note}`] : [];
+    return note ? [CLIENTS[id]?.reviewerNote ?? `When ${nameOf(id)} reviews, ${note}`] : [];
   });
   return ids ? notes : [...notes, RUNS_ALONE];
 }

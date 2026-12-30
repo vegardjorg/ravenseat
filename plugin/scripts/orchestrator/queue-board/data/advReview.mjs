@@ -15,6 +15,7 @@ import { stampOf } from './plans.mjs';
 
 const require = createRequire(import.meta.url);
 const AR = require('../../lib/advReview.js');
+const { CLIENTS } = require('../../lib/clients/table.js');
 const FAMILY = require('../../lib/store/families.js').family('adv-review');
 
 /**
@@ -28,11 +29,15 @@ const ERROR_MAX = 200;
 
 const reasonOf = (e) => String(e?.message ?? e).split('\n')[0].slice(0, ERROR_MAX);
 
-/** Each agent that can be chosen: { name, ok, reason }. Whether its program is installed comes with Settings (clients). */
+/**
+ * Each agent that can be chosen: { name, ok, reason, title, where, builtIn } with its shown name and where the code goes
+ * (lib/clients/table.js). builtIn: there is no program to look for. Whether a program is installed comes with Settings (clients).
+ */
 export function agentChoices() {
   return AR.AGENTS.map((name) => {
     const reason = AR.chooseAgents([name]).refused[0]?.reason ?? null;
-    return { name, ok: reason === null, reason };
+    const c = CLIENTS[name];
+    return { name, ok: reason === null, reason, title: c.name, where: c.reviewWhere ?? `The code is sent to ${c.company}.`, builtIn: !c.program };
   });
 }
 
