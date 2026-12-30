@@ -1,5 +1,6 @@
 // taskTypeBuild.test.ts: what a start takes from a task's own type (TYPE-BUILD-1): client, model, effort and mission text.
-// That nothing changes without a type is taskTypesGolden.test.ts; a real fill and a later round are in queueClient.test.ts.
+// That nothing changes without a type is taskTypesGolden.test.ts; a real fill, a later round and the
+// override in queue.json are in queueClient.test.ts.
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -110,30 +111,6 @@ describe('a task that has started', () => {
   });
 });
 
-describe('the override in queue.json', () => {
-  it('counts for a caller that has only the task, and a change is seen at once', () => {
-    const root = folder('ravenseat-type-build-');
-    const file = path.join(root, 'queue.json');
-    const cfg = { ...cfgOf({ client: 'codex', model: 'gpt-5' }), root, dataFolder: '' };
-    const write = (taskTypes: unknown) => fs.writeFileSync(file, JSON.stringify({ tasks: [], taskTypes }));
-    const model = () => RT.modelFor(task(), { cfg, hostId }).model;
-    const was = process.env.QUEUE_FOLDER;
-    try {
-      delete process.env.QUEUE_FOLDER;
-      expect(model()).toBe('gpt-5'); // no file yet
-      write({ payments: { model: 'gpt-55' } });
-      expect(model()).toBe('gpt-55');
-      write({ payments: { off: true } });
-      expect(F.clientChoice(task(), { cfg, hostId })).toEqual({ client: null, by: null, model: null, problem: null, away: null });
-      expect(TT.namesClient(cfg)).toBe(false);
-      fs.writeFileSync(file, '{ broken');
-      expect(model()).toBe('gpt-5');
-    } finally {
-      if (was !== undefined) process.env.QUEUE_FOLDER = was;
-    }
-  });
-});
-
 describe('what the texts say', () => {
   it('info names each value from the type, and a type that was turned off after the start', () => {
     const cfg = cfgOf({ model: 'opus', effort: 'low' });
@@ -167,9 +144,6 @@ describe('what the texts say', () => {
       expect(block('')).toContain(heading);
       expect(block('Build it.', { cloud: true })).toContain(heading);
       expect(block('Build it.', {}, { ...o, type: undefined })).not.toContain('For every task of the type');
-      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify({ tasks: [], taskTypes: { payments: { off: true } } }));
-      expect(block('Build it.')).not.toContain('Never log');
-      expect(block('', {}, { ...o, attempts: [{ id: 'a1', typed: { type: 'payments' } }] })).toContain(heading);
     } finally {
       for (const [k, v] of Object.entries(was)) {
         if (v === undefined) delete process.env[k];
