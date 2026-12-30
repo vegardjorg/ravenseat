@@ -883,6 +883,7 @@ export function autoAcceptContext(queue) {
   return {
     protectedPaths: MG.withPaths(base, HELP.customPaths(HELP.helperSetup(CONFIG, queue))),
     openLegalPlans: PR.openLegalPlans(reg),
+    plans: () => reg,
     tasks: queue?.tasks ?? [],
   };
 }

@@ -1523,7 +1523,7 @@ Windows, so there are four layers:
   (rule `gh-cli`): only `gh run list|view|watch`, `gh pr list|view|diff|checks|status`, `gh issue list|view`,
   `gh repo view`, `gh release list|view`, `gh workflow list|view` and `gh search` pass, never with `--web`; every
   `gh api`, `gh auth`, `gh gist`, `gh secret`, alias, extension, unknown word and anything that creates, comments,
-  merges, closes, deletes or runs is denied. A track can still read CI. It denies installs and removals through npm,
+  merges, closes, deletes or runs is denied. A track can still read CI. A track whose task came from an issue, or whose origin cannot be read, reads no issue with gh (rule live-issue). It denies installs and removals through npm,
   pnpm, yarn and bun and deleting
   `node_modules`, since `node_modules` in a worktree is a link into the main tree, and denies `npx` with a
   package that is not in `package.json`, `node_modules/.bin` or `guards.agentPackages` (with `guards.agentNetwork`
