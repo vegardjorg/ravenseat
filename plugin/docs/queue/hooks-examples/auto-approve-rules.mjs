@@ -39,7 +39,7 @@ const PROTECTED = [
   'lefthook-local.yml', 'CLAUDE.md', 'CLAUDE.local.md', 'CLAUDE.queue.md', 'queue.config.json', 'settings.queue.json',
   'scripts/orchestrator/', 'GEMINI.md', '.gemini/', '**/.gemini/', '.ravenseat/', '.github/', '.vscode/', '.mcp.json',
   'AGENTS.md', '.agents/', '**/.agents/', '.cursor/', '**/.cursor/', '.codex/', '.github/copilot-instructions.md',
-  'opencode.json', 'opencode.jsonc', '.opencode/',
+  'opencode.json', 'opencode.jsonc', '.opencode/', '.grok/',
   '.npmrc', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', '.gitattributes', 'eslint-rules/', 'plugin/scripts/orchestrator/',
   'plugin/hooks/', 'plugin/agents/', 'plugin/skills/', 'plugin/.claude-plugin/', 'docs/queue/catalog/',
   '.ravenseat/queue/catalog/', 'docs/queue/briefs/', '.ravenseat/queue/briefs/', 'package.json', 'package-lock.json',

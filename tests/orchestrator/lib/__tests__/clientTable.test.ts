@@ -117,8 +117,8 @@ describe('acceptance 1: a made-up client in the table is known in every place th
     expect(CP.presence('acme', { env: { APPDATA: home, PATH: '', PATHEXT: '.CMD' }, platform: 'win32', savedPath: () => null })).toEqual({ bin: 'acme', where: 'folder', dir });
     const tasks = [{ id: 'A-1', status: 'waiting', client: 'acme' }];
     const rows = CP.clientRows({ tasks, config: {}, projectRoot: home, home, env: {}, cli: 'ravenseat', configFile: 'c' });
-    expect(rows.map((r: any) => r.id)).toEqual(['codex', 'antigravity', 'opencode', 'acme']);
-    expect(rows[3]).toMatchObject({ name: 'Acme', provider: 'Acme Inc', bin: 'acme', hooks: true, openTasks: 1, used: true });
+    expect(rows.map((r: any) => r.id)).toEqual(['codex', 'antigravity', 'opencode', 'grok', 'acme']);
+    expect(rows[4]).toMatchObject({ name: 'Acme', provider: 'Acme Inc', bin: 'acme', hooks: true, openTasks: 1, used: true });
     const signIn = await CP.signInRows(tasks, {}, { host: 'claude', find: () => ({ command: 'x', pre: [] }), signedIn: async () => false });
     expect(signIn.map((r: any) => [r.status, r.message, r.fix])).toContainEqual(['WARN', 'Acme is not signed in, so work it is given stops at once', 'run this in your own terminal: acme login']);
     expect(CP.setupNext('acme', { data: home })).toMatch(/start Acme and ask it to take over the queue\.$/);
@@ -169,11 +169,11 @@ describe('acceptance 1: a made-up client in the table is known in every place th
     fs.writeFileSync(FILE, JSON.stringify({ limits: {}, tasks: [], projects: {} }));
     const ctx = { FILE, CONFIG: {}, MAIN_TREE: home, demoOn: true, DEMO_PATHS: load('demoMode.js').paths(home), setup: () => ({ rules: [] }), json: (_r: unknown, status: number, body: any) => ({ status, body }) };
     const { body } = await settingRoutes(ctx).getSettings({}, {}, new URL('http://localhost/api/settings?part=clients'));
-    expect(body.clients.list.map((r: any) => [r.id, r.state])).toEqual([['codex', 'installed'], ['antigravity', 'missing'], ['opencode', 'missing'], ['acme', 'missing']]);
+    expect(body.clients.list.map((r: any) => [r.id, r.state])).toEqual([['codex', 'installed'], ['antigravity', 'missing'], ['opencode', 'missing'], ['grok', 'missing'], ['acme', 'missing']]);
 
     const src = /^function clientWords\([\s\S]*?^\}/m.exec(fs.readFileSync(path.join(ORCH, 'queue-board', 'board', 'settings.js'), 'utf8'))![0];
     const words = new Function(`${src}\nreturn clientWords;`)(); // eslint-disable-line @typescript-eslint/no-implied-eval
-    expect(words(body)).toMatchObject({ what: expect.stringMatching(/^Codex, Antigravity, OpenCode and Acme: installed or not/), keywords: expect.arrayContaining(['acme', 'acme inc']) });
+    expect(words(body)).toMatchObject({ what: expect.stringMatching(/^Codex, Antigravity, OpenCode, Grok and Acme: installed or not/), keywords: expect.arrayContaining(['acme', 'acme inc']) });
     expect(words({ clients: { list: body.clients.list.slice(0, 2) } })).toEqual({
       what: 'Codex and Antigravity: installed or not, what they can do and how to set them up.',
       keywords: ['codex', 'antigravity', 'openai', 'google', 'client', 'runner'],
@@ -228,7 +228,7 @@ describe('acceptance 2: what is protected is what it was before the lists read t
       '.claude/', '**/.claude/', '.claude-plugin/', '.githooks/', '.husky/', 'lefthook.yml', '.lefthook.yml', 'lefthook-local.yml', 'CLAUDE.md', 'CLAUDE.local.md',
       'CLAUDE.queue.md', 'queue.config.json', 'settings.queue.json', 'scripts/orchestrator/', 'GEMINI.md', '.gemini/', '**/.gemini/', '.ravenseat/',
     ]);
-    expect(MG.AGENT_STEER).toEqual(['AGENTS.md', '.agents/', '**/.agents/', '.cursor/', '**/.cursor/', '.codex/', 'opencode.json', 'opencode.jsonc', '.opencode/', '.github/copilot-instructions.md', '.mcp.json']);
+    expect(MG.AGENT_STEER).toEqual(['AGENTS.md', '.agents/', '**/.agents/', '.cursor/', '**/.cursor/', '.codex/', 'opencode.json', 'opencode.jsonc', '.opencode/', '.grok/', '.github/copilot-instructions.md', '.mcp.json']);
   });
 
   it('the standard list, in the same order', () => {
@@ -236,8 +236,8 @@ describe('acceptance 2: what is protected is what it was before the lists read t
     expect(STANDARD.protectedPaths.slice(0, from)).toEqual([
       '.claude/', '**/.claude/', '.claude-plugin/', '.githooks/', '.husky/', 'lefthook.yml', '.lefthook.yml', 'lefthook-local.yml', '.github/', '.vscode/', '.mcp.json', '.ravenseat/', 'CLAUDE.md', 'CLAUDE.local.md',
     ]);
-    expect(STANDARD.protectedPaths.slice(from, from + 14)).toEqual([
-      'AGENTS.md', '.agents/', '**/.agents/', '.cursor/', '**/.cursor/', '.codex/', 'GEMINI.md', '.gemini/', '**/.gemini/', 'opencode.json', 'opencode.jsonc', '.opencode/','.github/copilot-instructions.md', '.npmrc',
+    expect(STANDARD.protectedPaths.slice(from, from + 15)).toEqual([
+      'AGENTS.md', '.agents/', '**/.agents/', '.cursor/', '**/.cursor/', '.codex/', 'GEMINI.md', '.gemini/', '**/.gemini/', 'opencode.json', 'opencode.jsonc', '.opencode/', '.grok/', '.github/copilot-instructions.md', '.npmrc',
     ]);
     // The rest is not from the table. The schema file is made from the whole list, so it would show a lost one.
     const schema = JSON.parse(fs.readFileSync(load('configSchema.js').SCHEMA_FILE, 'utf8'));

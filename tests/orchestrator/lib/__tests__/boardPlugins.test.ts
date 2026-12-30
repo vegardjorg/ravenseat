@@ -227,7 +227,7 @@ describe('the Routing tab', () => {
     // @ts-expect-error: a plain .mjs module without types
     ({ routingNow } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/routing.mjs'));
     file = NONE;
-    looks = { claude: { why: null, models: ['opus', 'sonnet'] }, codex: { why: null, models: [] }, antigravity: { why: 'it is not installed', out: true, models: [] }, opencode: { why: 'it is not installed', out: true, models: [] } };
+    looks = { claude: { why: null, models: ['opus', 'sonnet'] }, codex: { why: null, models: [] }, antigravity: { why: 'it is not installed', out: true, models: [] }, opencode: { why: 'it is not installed', out: true, models: [] }, grok: { why: 'it is not installed', out: true, models: [] } };
     refuse = null;
   });
 
@@ -245,7 +245,7 @@ describe('the Routing tab', () => {
     expect(text(row('spare').lastElementChild)).toBe('No other company');
     expect(text(main())).not.toMatch(/null|leader/i);
     // What a reviewer of each other client can read, and that a client chosen for tasks runs by itself, stand once, above the table, and under no row.
-    const notes = [...main().querySelectorAll('.routing-note')].filter((p) => /^(A Codex reviewer|When (?:Antigravity|OpenCode) reviews|A client chosen for Build)/.test(text(p)));
+    const notes = [...main().querySelectorAll('.routing-note')].filter((p) => /^(A Codex reviewer|When (?:Antigravity|OpenCode|Grok) reviews|A client chosen for Build)/.test(text(p)));
     expect(notes.map(text)).toEqual(RT.notesOf());
     expect(notes[0].compareDocumentPosition(main().querySelector('table')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(main().querySelectorAll('th .routing-info')).toHaveLength(0);
@@ -349,7 +349,7 @@ describe('the Routing tab', () => {
     await open();
     for (const kind of ['build', 'investigate']) {
       // The client that leads is the standard, so it is there once.
-      expect(options(`routing-client-${kind}`)).toEqual([['Standard (Claude)', false], ['Codex', false], ['Antigravity: it is not installed', true], ['OpenCode: it is not installed', true]]);
+      expect(options(`routing-client-${kind}`)).toEqual([['Standard (Claude)', false], ['Codex', false], ['Antigravity: it is not installed', true], ['OpenCode: it is not installed', true], ['Grok: it is not installed', true]]);
       await choose(`routing-client-${kind}`, 'codex');
       expect(posts.at(-1)).toEqual({ type: 'route-set', kind, client: 'codex' });
       expect(it$(`routing-client-${kind}`).value).toBe('codex');
