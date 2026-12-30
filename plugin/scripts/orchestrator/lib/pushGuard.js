@@ -531,7 +531,7 @@ function taskOriginOn(branch, prefix, { file } = {}) {
   if (!branch) return 'unknown';
   try {
     const f = file ?? path.join(require('./queueConfig.js').dataFolder(), 'queue.json');
-    const queue = JSON.parse(fs.readFileSync(f, 'utf8'));
+    const queue = require('./stateFile.js').parseJson(fs.readFileSync(f, 'utf8'));
     const mine = queue.tasks.filter((t) => ['running', 'review'].includes(t?.status) && (t.branch ? t.branch === branch : `${prefix}${t.id}` === branch));
     if (!mine.length) return 'unknown';
     const { originOf } = require('./githubIssues.js');

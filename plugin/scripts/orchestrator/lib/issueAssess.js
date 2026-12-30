@@ -44,7 +44,9 @@ function isTime(run, { now, config }) {
   if (!run) return true;
   const every = (ST.everyMinutes(config?.issues?.check?.assessEvery) || ST.everyMinutes(DEFAULT_EVERY)) * 60_000;
   const wait = run.outcome === 'done' ? every : Math.max(every, IC.DAY_MS);
-  return Math.abs(now - Date.parse(run.at)) >= wait * 0.9;
+  const last = Date.parse(run.at);
+  if (!Number.isFinite(last)) return true;
+  return Math.abs(now - last) >= wait * 0.9;
 }
 
 /** The items the next assessment is about: those checked since the last one, by date. Empty while the interval runs. */
@@ -259,7 +261,8 @@ function packagesIn(tree) {
 }
 
 const PACKAGE = String.raw`@?[a-z0-9][\w.-]*(?:\/[\w.-]+)*(?:@[\w.^~-]+)?`;
-const THING = '(?:package|library|dependency|crate|gem)';
+const ONE_PACKAGE = new RegExp(`^${PACKAGE}\\.?$`, 'i');
+const THING ='(?:package|library|dependency|crate|gem)';
 /** Words that stand beside "package" or after "install" and name none. */
 const NOT_A_NAME = new Set('a an the this that these those which each every any all some same new own other another one no its our your their and or then to in on for with of from by as at is are be so if it before after again first once only npm node js pip external internal third-party standard shared core small large missing extra outdated current latest existing'.split(' '));
 
@@ -273,7 +276,7 @@ function packagesOf(t) {
   for (const [, rest] of t.matchAll(/\b(?:npm|pnpm|yarn|bun|pip3?|pipx|uv|poetry|cargo|go|gem|composer|brew|apt|apt-get)\s+(?:install|i|add|get|require)\s+([^\n`;|&,()]+)/gi)) {
     for (const w of rest.split(/\s+/).slice(0, 6)) {
       if (w.startsWith('-')) continue;
-      if (NOT_A_NAME.has(w.toLowerCase()) || !new RegExp(`^${PACKAGE}\\.?$`, 'i').test(w)) break;
+      if (NOT_A_NAME.has(w.toLowerCase()) || !ONE_PACKAGE.test(w)) break;
       take(w);
     }
   }
