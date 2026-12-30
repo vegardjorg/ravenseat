@@ -600,6 +600,7 @@ const BOARD_SCRIPTS = [
   'safety.js',
   'projectsGlance.js',
   'clients.js',
+  'taskTypes.js',
   'advReview.js',
   'backup.js',
   'securityAudit.js',

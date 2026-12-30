@@ -38,6 +38,7 @@ const PR = require('./planReview.js');
 const ZT = require('./zeroTests.js');
 // UXD-2: the open review items and a merge conflict in the panel's Blockers part, and the card's Conflict pill.
 const RI = require('./reviewItems.js');
+const TT = require('./taskTypes.js');
 
 /** UXD-2: a stored merge_conflict as { files: [names] } for the board (a file entry is { file, ... } or a string). */
 function mergeConflictRow(mc) {
@@ -559,6 +560,8 @@ function buildBoard(
       title: o.title ?? '',
       status: o.status,
       class: o.class ?? null,
+      // The user's own task type (lib/taskTypes.js), for the mark, the filter and the Edit form; only when the task has one.
+      ...(TT.typeName(o) ? { type: TT.typeName(o) } : {}),
       domain: o.domain ?? null,
       estimate: L.estimate(o),
       value: Number(o.value ?? 5),

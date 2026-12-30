@@ -199,6 +199,16 @@ const FILTER_SECTIONS = [
           matches: (k) => k.plan === id,
         })),
   },
+  // The user's own task types that a card has (board/taskTypes.js); without any the section is not there.
+  {
+    key: 'type',
+    title: 'Task type',
+    mode: 'any',
+    option: () =>
+      [...new Set([...t.perId.values()].map((x) => x.k?.type).filter(Boolean))]
+        .sort()
+        .map((name) => ({ val: name, text: typeLabel(name), matches: (k) => k.type === name })),
+  },
 ];
 
 /** Saved filters from this browser (localStorage). Empty or broken gives the default: no filters. */
@@ -210,7 +220,7 @@ function readFilter() {
   } catch {
     saved = null;
   }
-  for (const key of ['show', 'projects', 'plan']) {
+  for (const key of ['show', 'projects', 'plan', 'type']) {
     const list = saved && Array.isArray(saved[key]) ? saved[key] : [];
     selected[key] = new Set(list.filter((x) => typeof x === 'string' && x.length <= 60));
   }

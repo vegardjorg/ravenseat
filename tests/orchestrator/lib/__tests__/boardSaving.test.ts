@@ -258,7 +258,7 @@ async function cards() {
   const given: Record<string, unknown> = {
     t, panel, fetch, window: { QueueA11y: A11Y, addEventListener: (_type: string, f: typeof leave) => (leave = f) }, $: (id: string) => boxes[id], document: { createElement: (tag: string) => new Elem(tag), activeElement: null },
     undoToast: (_nr: number, text: string) => undo.push(text), clientField: () => ({ field: new Elem('div'), explain() {}, value: () => '' }),
-    ...Object.fromEntries(['applyFeatures', 'drawLogo', 'drawUpdateBanner', 'drawDemoBanner', 'drawWaitingButton', 'drawStale', 'drawStatus', 'tlHeld', 'markable', 'showKeyBanner', 'cliChip', 'statusSignal'].map((n) => [n, () => null])),
+    ...Object.fromEntries(['applyFeatures', 'drawLogo', 'drawUpdateBanner', 'drawDemoBanner', 'drawWaitingButton', 'drawStale', 'drawStatus', 'tlHeld', 'markable', 'showKeyBanner', 'cliChip', 'statusSignal', 'typeField'].map((n) => [n, () => null])),
     busyButton: () => () => undefined,
   };
   const page = new Function(...Object.keys(given), `

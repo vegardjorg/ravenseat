@@ -196,11 +196,11 @@ describe('the Edit form on the board (board/edit.js)', () => {
     const t: any = { taskForm: { id: k.id, mode: 'edit', values: {} }, selected: k.id, perId: new Map([[k.id, { k }]]), details: new Map() };
     if (details) t.details.set(k.id, details);
     const page = new Function(
-      'document', 't', 'panel', 'drawPanel', 'api', 'busyButton', 'undoToast', 'message', 'update', 'cliChip', 'clientField',
+      'document', 't', 'panel', 'drawPanel', 'api', 'busyButton', 'undoToast', 'message', 'update', 'cliChip', 'clientField', 'typeField',
       `let lastButton = null;\nconst detailsAsked = new Map(), getDetails = () => {};\n${core.slice(at, core.indexOf('\n}\n', at) + 3)}\n${source('edit.js')}\nreturn { taskEditActions, taskFormDirty };`,
     )(
       { createElement: (tag: string) => new Node(tag) }, t, null, () => {}, async (_p: string, body: any) => (sent.push(body), { ok: true }), () => () => {}, () => {}, () => {},
-      async () => {}, (s: string) => s, clientField,
+      async () => {}, (s: string) => s, clientField, () => null,
     );
     let body = new Node('body');
     const draw = () => {
@@ -310,6 +310,7 @@ describe('the open card follows the task (board/panel.js, api.js and edit.js tog
     'drawWaitingButton', 'drawDecisionsTab', 'drawChecksTab', 'routeFirstState', 'drawStale', 'drawStatus', 'markable', 'closePanel', 'project',
     'missionSummary', 'placementFacts', 'list2', 'areaTitle', 'cloudFacts', 'discussionSection', 'historySection', 'xreviewFold', 'xreviewSection', 'blockersSection',
     'splitFacts', 'panelMeta', 'toggletip', 'icon', 'missionFold', 'showPanel', 'selectChain', 'syncRoute', 'undoToast', 'message', 'cliChip',
+    'typeField',
   ];
 
   /**

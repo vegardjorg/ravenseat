@@ -327,10 +327,9 @@ leads the queue:
 
 #### Your own task types
 
-`taskTypes` (default `{}`, written in queue.config.json by hand) gives names of your own to kinds of tasks, each on top of one of the
-four classes. A type gives a new task its class, and the agent that builds the task its client, model, effort and extra mission text.
-It also chooses who reviews the work and which gates run, and it can be chosen for you by label or file. **Its triggers do nothing yet,
-and it is not yet on the board.**
+`taskTypes` (default `{}`, set in Settings > Task types on the board or in queue.config.json) gives names of your own to kinds of tasks, each on top of one of the
+four classes ([how to make one, with two examples](task-types.md)). A type gives a new task its class, and the agent that builds the task its client, model, effort and extra mission text.
+It also chooses who reviews the work and which gates run, and it can be chosen for you by label or file. **Its triggers do nothing yet.**
 
 ```json
 "taskTypes": { "payments": { "base": "D+", "label": "Payments", "build": { "model": "opus", "effort": "high" } } }
@@ -350,7 +349,8 @@ and it is not yet on the board.**
   The same goes for a model on the task itself that the client of the type does not take: the model of the type is used then.
 - **`reviews` replaces the reviewers of the class**, for example
   `"reviews": [{ "role": "reviewer", "client": "codex", "effort": "high" }, { "role": "reviewer-docs", "paths": ["docs/**"], "blocks": false }]`.
-  - `role` is a reviewer Ravenseat ships, or one of your own that you have approved (`ravenseat helpers`). Each role runs once for a task.
+  - `role` is a reviewer Ravenseat ships, or one of your own that you have approved (`ravenseat helpers`). To run
+    one role twice, give the second step a `name` of its own. A step whose name is also a reviewer's, or is used twice, is left out.
   - `client`, `model` and `effort` come after what the task says in `client_routes`, and before the setting `clientRoutes`. A client
     you name gets the code. One that cannot run is replaced by the one that leads the queue, as [for any reviewer](#reviews-and-triage-on-another-client).
   - With `labels`, `paths` or `mostlyPaths` the review runs only when one of them fits.
@@ -537,7 +537,7 @@ with `ravenseat helpers on|off triage`.
 | `issues.labelMap` | `{}` | Routes `ravenseat issues import` by label (`task`, `plan`, `K`, `U`, `D`, `D+`, or one of [your own task types](#your-own-task-types)). Empty = off: every import is a plan in the Inbox; an imported task is still proposed. A wrong shape is a `doctor` WARN with the fix | Advanced |
 | `issues.onPush` | `off` | What `ravenseat issues report --post` does to linked issues after a push: `off`, `comment` or `close`, with a fixed template, after a preview and your yes. Off by default: it posts on GitHub, often in public | Advanced |
 | `resume.saveUncommitted` | `true` | When `resume <id>` ends an attempt whose agent is gone (quiet for `limits.silentMin` and its session ended or replaced: the `GONE` line), it first commits what that agent left uncommitted in its worktree as one WIP commit on the branch (the paths git status lists there, never ignored files) and says how many files. Friction: it changes the branch; on, because otherwise the new agent starts without that work. `false` = the attempt is still ended, the work stays in the old worktree and resume names it | Advanced |
-| `taskTypes` | `{}` | Your own task types, each on top of a class: { "payments": { "base": "D+", "label": "Payments" } }. A task names one in its field type, or gets the first whose `match` fits when it is added. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+. | Advanced |
+| `taskTypes` | `{}` | Your own task types, each on top of a class: { "payments": { "base": "D+", "label": "Payments" } }. A task names one in its field type, or gets the first whose `match` fits when it is added. `ravenseat types` lists them. Make and change them in Settings > Task types on the board. Empty = only K, U, D and D+. | Advanced |
 
 <!-- settings-table:internal-project:end -->
 

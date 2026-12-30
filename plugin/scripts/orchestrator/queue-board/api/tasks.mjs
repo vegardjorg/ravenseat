@@ -207,7 +207,7 @@ async function undo(ctx, b) {
 
 /**
  * "Cancel task", "Decline" and "Edit" from the detail panel. The body: { type: 'cancel'|'decline'|'edit', id, reason?,
- * form?: { value?, content_min?, class?, description?, model?, effort?, client? }, expect? }. The rules are in lib/queueTaskEdit.js (only waiting and proposed;
+ * form?: { value?, content_min?, class?, description?, model?, effort?, client?, type? }, expect? }. The rules are in lib/queueTaskEdit.js (only waiting and proposed;
  * decline only a proposal; the edit checked with queueLogic.validate). The write is `queue.mjs cancel` or `queue.mjs edit`
  * with --by theBoard (and --expect-changed when the board sends it), both logged in the changelog: the answer has `log`,
  * which "Undo" sends back as { nr } to /api/undo, as after a bulk action.

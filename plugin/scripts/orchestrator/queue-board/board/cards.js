@@ -497,6 +497,7 @@ function summaryEl(k, col) {
               'aria-label': window.QueueA11y.classLabel(k.class),
             })
           : null,
+        k.type ? el('span', { class: 'summary-type badge', text: typeLabel(k.type), title: `Task type ${k.type}, on top of class ${k.class}` }) : null,
         long
           ? el('span', { class: 'summary-estimate', text: `${k.estimate} min`, title: 'Estimated work minutes for an agent, not wall-clock time' })
           : null,
@@ -533,6 +534,7 @@ function summarySignature(k, col) {
     col,
     // The project's title (the name chip's tooltip). The grouping is not in the key: switching it reuses the card node.
     project(k.project)?.title ?? null,
+    k.type ? typeLabel(k.type) : null,
     // UXD-2: a card in a Project lane leaves its project chip out, so the lane view is in the key.
     t.view === 'lanes',
     col === 'queue' && cloudFilterOn() && k.cloud?.suitable ? t.cloudSelected.has(k.id) : null,
