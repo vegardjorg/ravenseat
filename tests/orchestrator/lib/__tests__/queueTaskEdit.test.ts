@@ -215,6 +215,22 @@ describe('queue.mjs: a task with a type', () => {
     expect(p.queue()).not.toHaveProperty('taskTypes');
   }, 120_000);
 
+  // e2e-ok: that the match runs on the expanded files and before the class is checked shows only in the real add.
+  it('add gives a task without a type the first that fits, says why, and leaves a choice by hand alone', async () => {
+    const p = project({ payments: { base: 'D+', match: { labels: ['billing'] } }, texts: { base: 'D', match: { paths: ['**/*.md'] } } });
+    const add = (id: string, more: object, ...args: string[]) => p.run(['add', '--json', fresh(id, more), '--no-criteria-reason', 'a test', '--approved', ...args]);
+    // No class of its own, and a glob that the pattern does not fit until it is a list of files.
+    expect(await add('EX-1', { owned_files: ['README.*'] })).toContain('Note: EX-1: type texts, chosen by file README.md.');
+    expect(p.stored('EX-1')).toMatchObject({ type: 'texts', class: 'D', owned_files: ['README.md'] });
+    const answer = JSON.parse((await add('EX-2', { class: 'K', labels: ['billing'] }, '--answer-json')).trim().split('\n').pop()!);
+    expect(answer.typeMatch).toEqual([expect.stringContaining('EX-2: type payments, chosen by label billing, class D+ instead of K.')]);
+    expect(await add('EX-3', { class: 'K', labels: ['billing'] }, '--type', 'none')).not.toContain('type payments');
+    expect(p.stored('EX-3').class).toBe('K');
+    expect(p.stored('EX-3')).not.toHaveProperty('type');
+    await add('EX-4', { labels: ['billing'] }, '--type', 'texts');
+    expect(p.stored('EX-4')).toMatchObject({ type: 'texts', class: 'D' });
+  }, 120_000);
+
   // e2e-ok: that add, show, doctor and fill go on with a broken type, and what each prints, shows only in the real commands.
   it('a fault in a type is one line in add, show and doctor, and no command stops on it', async () => {
     const p = project(
