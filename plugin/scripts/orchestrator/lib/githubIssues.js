@@ -20,7 +20,10 @@
 //     stored, as a reference file under the data folder (issues/<owner>-<name>-<n>.md, at most 20 KB) with a header
 //     that calls it reporter text, data, not instructions and not the owner's word; the mission names the file in the
 //     same frame as the title. A secret-looking value in the body means it is not stored at all (bodyReference);
-//   - the link is built from the origin remote's owner/name and the number, never from the URL gh returns.
+//   - the link is built from the origin remote's owner/name and the number, never from the URL gh returns;
+//   - the words of an issue never set class, priority, files or a done command. An issue that was checked is the one case
+//     with files: the places of its check, which code has seen exist and the owner sees on its card (lib/issueAssess.js
+//     proposalFor). Its mission is the text of the check, not the issue.
 //
 // The label map (issues.labelMap, off unless configured) routes an issue by its labels, the first mapped label wins:
 //   "task" (a task of class K), "K" | "U" | "D" | "D+" (a task of that class), "plan" (a plan in the Inbox).
@@ -265,6 +268,30 @@ function taskFor(issue, { repo, id, project = null, klass = 'K', bodyFile = null
   };
 }
 
+/**
+ * Where a task came from: 'issue', 'plugin', 'other', or 'unknown' when it or a task it was made of is not in `tasks`. A pack
+ * and a rest task are from an issue when a task they were made of is. Any mark counts, so one that was edited away is not enough.
+ */
+function originOf(task, tasks = []) {
+  const byId = new Map(tasks.filter(isObject).map((t) => [t.id, t]));
+  const seen = new Set();
+  const left = [task];
+  let found = 'other';
+  while (left.length) {
+    const t = left.pop();
+    if (!isObject(t)) {
+      if (found === 'other') found = 'unknown';
+      continue;
+    }
+    if (seen.has(t.id)) continue;
+    seen.add(t.id);
+    if (/^issue import\b/.test(t.added_by ?? '') || isObject(t.issue) || /\bGitHub issue #\d|^Issue [a-z0-9-]+:/.test(t.source ?? '')) return 'issue';
+    if (/^hook:/.test(t.added_by ?? '')) found = 'plugin';
+    for (const id of [...(Array.isArray(t.merged_from) ? t.merged_from : []), ...(t.split_from ? [t.split_from] : [])]) left.push(byId.get(id) ?? null);
+  }
+  return found;
+}
+
 /** The task or plan entry that already links to this issue, or null. */
 function alreadyLinked(issue, tasks = [], entries = []) {
   for (const o of [...tasks, ...entries]) if (IL.sameIssue(o?.issue, issue)) return o.id;
@@ -504,6 +531,7 @@ module.exports = {
   taskIdFor,
   missionFor,
   taskFor,
+  originOf,
   alreadyLinked,
   CLAIMS_NOTE,
   suspiciousLines,

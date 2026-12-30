@@ -423,7 +423,8 @@ describe('network guard (agent_type track/track-d)', () => {
 });
 
 describe('GitHub CLI guard (gh-cli, guarded agents only)', () => {
-  const track = { agentType: 'track' };
+  // A track whose task came from an issue reads no issue: issueAssess.test.ts.
+  const track = { agentType: 'track', taskOrigin: () => 'other' };
   it('allows the short read-only allowlist', () => {
     for (const k of [
       'gh run list --limit 5',

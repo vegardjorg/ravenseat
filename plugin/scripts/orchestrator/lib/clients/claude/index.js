@@ -314,34 +314,40 @@ const helper = Object.freeze({
  * `proven: true` may hold such a reader. What holds it: --restricted keeps the file tools in the folder it starts in and
  * reads no user or project settings, --safe-mode loads no CLAUDE.md, skills, hooks, plugins or agents, and nothing is saved.
  * A program too old to know one of the flags does not start. No --add-dir, ever: it would widen the folder.
+ *
+ * `withoutTools`: the same start with no tool at all, for a job that needs none (lib/issueAssess.js). There a session that
+ * lists any tool is not `readOnly`, and any call is `strange`.
  */
+const readerStart = Object.freeze({ title: 'Claude Code', program: builder.program, script: builder.script, envPass: builder.envPass });
+const readerArgs = (model, tools) => [
+  '-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
+  '--restricted', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
+  '--permission-mode', 'dontAsk', '--effort', 'medium', '--model', model,
+  '--tools', tools.join(','), '--disallowed-tools', [...NOT_READ_ONLY, ...READ_TOOLS.filter((t) => !tools.includes(t))].join(','),
+];
+/**
+ * One stream-json row: as the helper's, with `readOnly` on the session's first row (`toolsFit`, and no MCP server), `calls`
+ * (the tools an assistant turn asks for), `strange` (one of them is not in `tools`) and `cut` (the answer hit its limit).
+ */
+function readerEvent(raw, tools, toolsFit) {
+  const e = helper.readEvent(raw, {});
+  if (raw.type === 'system' && raw.subtype === 'init') return { ...e, readOnly: e.readOnly && toolsFit(raw.tools) && Array.isArray(raw.mcp_servers) && !raw.mcp_servers.length };
+  const calls = e.log?.tools ?? [];
+  const content = raw.type === 'assistant' && Array.isArray(raw.message?.content) ? raw.message.content : [];
+  // A tool that runs at Anthropic (a web search) comes as a block of its own kind.
+  const strange = calls.some((t) => !tools.includes(t)) || content.some((c) => !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(c?.type));
+  return { ...e, calls: calls.length, strange, cut: raw.stop_reason === 'max_tokens' };
+}
 const reader = Object.freeze({
   proven: true,
-  title: 'Claude Code',
-  program: builder.program,
-  script: builder.script,
-  envPass: builder.envPass,
-  command({ model }) {
-    return [
-      '-p', '--output-format', 'stream-json', '--verbose', '--no-session-persistence',
-      '--restricted', '--safe-mode', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome',
-      '--permission-mode', 'dontAsk', '--effort', 'medium', '--model', model,
-      '--tools', READ_TOOLS.join(','), '--disallowed-tools', NOT_READ_ONLY.join(','),
-    ];
-  },
-  /**
-   * One stream-json row: as the helper's, with `readOnly` on the session's first row (no other tool, and no MCP server),
-   * `calls` (the tools an assistant turn asks for), `strange` (one of them is not a reading tool) and `cut` (the answer hit its limit).
-   */
-  readEvent(raw) {
-    const e = helper.readEvent(raw, {});
-    if (raw.type === 'system' && raw.subtype === 'init') return { ...e, readOnly: e.readOnly && raw.tools.length > 0 && Array.isArray(raw.mcp_servers) && !raw.mcp_servers.length };
-    const calls = e.log?.tools ?? [];
-    const content = raw.type === 'assistant' && Array.isArray(raw.message?.content) ? raw.message.content : [];
-    // A tool that runs at Anthropic (a web search) comes as a block of its own kind.
-    const strange = calls.some((t) => !READ_TOOLS.includes(t)) || content.some((c) => !['text', 'thinking', 'redacted_thinking', 'tool_use'].includes(c?.type));
-    return { ...e, calls: calls.length, strange, cut: raw.stop_reason === 'max_tokens' };
-  },
+  ...readerStart,
+  command: ({ model }) => readerArgs(model, READ_TOOLS),
+  readEvent: (raw) => readerEvent(raw, READ_TOOLS, (listed) => listed.length > 0),
+  withoutTools: Object.freeze({
+    ...readerStart,
+    command: ({ model }) => readerArgs(model, []),
+    readEvent: (raw) => readerEvent(raw, [], (listed) => listed.length === 0),
+  }),
 });
 
 /**

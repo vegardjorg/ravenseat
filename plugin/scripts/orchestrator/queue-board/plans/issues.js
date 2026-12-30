@@ -134,7 +134,7 @@
     if (!st.loading && !st.busy && (!st.at || Date.now() - st.at > maxAge)) load(h);
   }
 
-  /** One write, then the data again. said(answer, page): the message, or { text, error }. */
+  /** One write, then the data again. said(answer, page): the message, or { text, error }. Gives the error, or null. */
   async function write(h, busy, body, said, focus) {
     if (h.issues().busy) return;
     h.setIssues({ busy });
@@ -155,6 +155,7 @@
       error = r.error === true;
     }
     h.message(text, error);
+    return error ? text : null;
   }
 
   const nameOf = (x, page) => {
@@ -162,13 +163,22 @@
     return x.source === 'github' ? `${title} #${x.key}` : `${title} ${x.key}`;
   };
 
-  function propose(h, x, as) {
+  /** The command's line about a checked issue it made no task from (cli/issues.mjs heldBack): { id, why, choose }, or null. */
+  function heldOf(x, error) {
+    const at = (error ?? '').indexOf('. Check it again: ');
+    return at < 0 ? null : { id: x.id, why: error.slice(0, at + 1), choose: error.includes(' --anyway') };
+  }
+
+  /** anyway: the owner's choice after the command said that the text or the code could not be compared. */
+  async function propose(h, x, as, anyway = false) {
     const name = nameOf(x, h.issues().data);
     const said = (answer, page) => {
       const now = allItems(page).find((y) => y.id === x.id)?.importedAs;
       return now ? `${name} is ${now} now. Nothing starts until you approve it.` : answer?.message || `${name}: done.`;
     };
-    return write(h, `${as}:${x.id}`, { type: 'issues-import', items: [x.id], as }, said, focusAfter(h, x, as));
+    const error = await write(h, `${as}:${x.id}`, { type: 'issues-import', items: [x.id], as, ...(anyway ? { anyway } : {}) }, said, focusAfter(h, x, as));
+    const held = heldOf(x, error);
+    if (held || h.issues().held) h.setIssues({ held });
   }
 
   function mark(h, x, how) {
@@ -179,6 +189,7 @@
   /** Starts a check of x, or of all that wait. It runs in the background, so the answer comes later. */
   async function checkNow(h, x = null) {
     const focus = x ? `issues-check:${x.id}` : 'issues-check';
+    if (h.issues().held) h.setIssues({ held: null }, { redraw: false });
     const said = () => `The check of ${x ? nameOf(x, h.issues().data) : 'the issues that wait'} is started. The answer comes here in a few minutes.`;
     await write(h, x ? `check:${x.id}` : 'check', { type: 'issues-check', ...(x ? { items: [x.id] } : {}) }, said, focus);
     watch(h, true);
@@ -240,7 +251,7 @@
   }
 
   /** What the check and the assessment said. "Checked" is a reading of the code, so it is never called safe. */
-  function foundEl(h, x) {
+  function foundEl(h, x, page) {
     const el = h.el;
     const c = x.check;
     const a = x.assess;
@@ -257,12 +268,52 @@
       if (c.readAll === false) out.push(el('p', { text: 'Only the first part of the issue was read.' }));
       if (s?.changed) out.push(el('p', { text: `The issue was changed after this check.${s.why ? ` Not checked again: ${s.why}.` : ''}` }));
     }
-    if (a) {
+    // Only a wish has a verdict (lib/issueStore.js cleanAssess).
+    if (a?.verdict) {
       const more = [a.size ? `size ${a.size}` : null, a.decision ? `decision ${a.decision}` : null].filter(Boolean).join(', ');
       out.push(el('p', { text: `Fits the project: ${VERDICT[a.verdict] ?? a.verdict}.${a.why ? ` ${a.why}` : ''}${more ? ` (${more})` : ''}` }));
-      if (a.duplicateOf) out.push(el('p', { text: `Looks like a duplicate of ${a.duplicateOf}.` }));
-    }
-    return out.length ? el('div', { class: 'plans-issues-found' }, out) : null;
+    } else if (c?.type === 'wish' && page.checks?.on) out.push(el('p', { text: 'Not assessed: not compared with the project yet.' }));
+    if (a?.duplicateOf) out.push(sameEl(h, x, page));
+    out.push(...taskEls(h, x), heldEl(h, x));
+    const shown = out.filter(Boolean);
+    return shown.length ? el('div', { class: 'plans-issues-found' }, shown) : null;
+  }
+
+  /** The link to the issue this one looks like. From two authors it is only said that it may be: one of them could want it to look so. */
+  function sameEl(h, x, page) {
+    const other = allItems(page).find((y) => y.id === x.assess.duplicateOf);
+    const sure = Boolean(other && x.author && other.author === x.author && other.source === x.source);
+    const name = other ? nameOf(other, page) : x.assess.duplicateOf;
+    return h.el('p', {}, h.el('span', { text: sure ? 'Looks like a duplicate of ' : 'May be the same as ' }), other?.url ? h.el('a', { href: other.url, target: '_blank', rel: 'noopener noreferrer', text: name }) : h.el('span', { text: name }));
+  }
+
+  /**
+   * All that a task from this issue is built from and is not said above, whole: first the list made by code (lib/issueAssess.js
+   * flagsOf, the same one the terminal prints), then the task text. `flags` is there only when a task can be built from the check.
+   */
+  function taskEls(h, x) {
+    if (!x.flags) return [];
+    return [
+      ...(x.flags.length ? [h.el('p', { text: 'Look at this before you say yes to the task:' }), ...x.flags.map((f) => h.el('p', { text: `- ${f}` }))] : []),
+      h.el('p', { text: "The task text, written by a check that read a stranger's text:" }),
+      h.el('p', { 'data-issue-task': x.id, text: x.check.task }),
+    ];
+  }
+
+  /** Why no task was made at the last press, with what can be done about it. */
+  function heldEl(h, x) {
+    const held = h.issues().held;
+    if (held?.id !== x.id) return null;
+    const name = nameOf(x, h.issues().data);
+    return h.el(
+      'p',
+      { role: 'status' },
+      h.el('span', { text: `${held.why} ` }),
+      button(h, { text: 'Check again', busy: `check:${x.id}`, focus: `issues-again:${x.id}`, title: 'A model reads the issue as it is now; uses your own quota', label: `Check again: ${name}`, onclick: () => checkNow(h, x) }),
+      held.choose
+        ? button(h, { text: 'Make task anyway', busy: `task:${x.id}`, focus: `issues-anyway:${x.id}`, title: 'Proposes it from the check as it is: nothing starts until you approve it', label: `Make task anyway: ${name}`, onclick: () => propose(h, x, 'task', true) })
+        : null,
+    );
   }
 
   function rowEl(h, x, page) {
@@ -296,7 +347,7 @@
           x.author ? el('span', { text: `by ${x.author}` }) : null,
           x.state === 'imported' ? el('span', { text: `made into ${x.importedAs}` }) : x.state === 'new' ? null : el('span', { text: STATE[x.state] }),
         ),
-        foundEl(h, x),
+        foundEl(h, x, page),
       ),
       !has.length
         ? null
@@ -381,8 +432,10 @@
             { class: 'plans-issues-meta' },
             button(h, { text: 'Check now', busy: 'check', focus: 'issues-check', label: 'Check now: the issues that wait', title: 'At most 20 a day, and 3 a day from one author', onclick: () => checkNow(h) }),
             usd ? el('span', { text: `One check costs ${usd} (the average of ${c.cost.runs})` }) : null,
+            c.assess?.usd ? el('span', { text: `Comparing the checked ones with the project, once a day: $${c.assess.usd.toFixed(c.assess.usd < 0.1 ? 3 : 2)}` }) : null,
           )
         : null,
+      c.on && !c.why && c.assess?.why ? el('p', { class: 'plans-issues-hint', text: `The checked issues were not compared with the project: ${c.assess.why}. It is tried once more the next day.` }) : null,
     );
   }
 
@@ -394,6 +447,21 @@
           text: `Kept but not shown, because the source is off: ${page.hidden.map((x) => `${x.count} from ${x.source === 'github' ? 'GitHub' : x.source}`).join(', ')}.`,
         })
       : null;
+
+  /** The title of a group, with how many of its issues the check or the assessment would have closed: they stay in the list. */
+  function groupTitle(g) {
+    const count = (fits, one, more) => {
+      const n = g.items.filter(fits).length;
+      return n ? [`${n} ${n === 1 ? one : more}`] : [];
+    };
+    const said = [
+      ...count((x) => x.check?.status === 'already-fixed', 'looks already fixed', 'look already fixed'),
+      ...count((x) => x.check?.status === 'not-ours', 'looks not ours', 'look not ours'),
+      ...count((x) => x.assess?.verdict === 'no', 'does not seem to fit the project', 'do not seem to fit the project'),
+      ...count((x) => x.assess?.duplicateOf, 'may be a duplicate', 'may be duplicates'),
+    ];
+    return `${g.title} (${g.items.length})${said.length ? `: ${said.join(', ')}` : ''}`;
+  }
 
   function listEl(h, page) {
     const el = h.el;
@@ -415,7 +483,7 @@
         el(
           'section',
           { 'aria-label': g.title },
-          el('h3', { class: 'plans-issues-group', text: `${g.title} (${g.items.length})` }),
+          el('h3', { class: 'plans-issues-group', text: groupTitle(g) }),
           el('ul', { class: 'plans-issues-list' }, rows.map((x) => rowEl(h, x, page))),
         ),
       );

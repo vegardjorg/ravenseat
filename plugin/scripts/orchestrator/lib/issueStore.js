@@ -105,13 +105,22 @@ function cleanCheck(v) {
   return ok && !(out.status === 'already-fixed' && !places.length) ? out : { ...out, status: 'unclear' };
 }
 
-/** What an assessment said, or null when its verdict is not one of its values. */
-function cleanAssess(v) {
-  if (!isObject(v)) return null;
+/**
+ * What an assessment (lib/issueAssess.js) said of an item with this check, or null. Only a wish has a verdict: a bug, a question
+ * or a security item keeps at most the item it may be the same as, whatever the file says, so no answer can lower one. A
+ * suspicious item has none, and a wish whose verdict is not one of the values is not assessed. A `why` that is too long is left out.
+ */
+function cleanAssess(v, check) {
+  if (!isObject(v) || !check || check.suspicious) return null;
   const at = GI.isoOrNull(v.at);
+  if (!at) return null;
+  const [source, ...key] = typeof v.duplicateOf === 'string' ? v.duplicateOf.split(':') : [''];
+  const duplicateOf = SOURCE.test(source) && KEY.test(key.join(':')) ? v.duplicateOf : null;
+  if (check.type !== 'wish') return { at, verdict: null, why: '', size: null, duplicateOf, decision: null };
   const verdict = oneOf(v.verdict, VERDICTS);
-  if (!at || !verdict) return null;
-  return { at, verdict, why: text(v.why, 200), size: oneOf(v.size, SIZES), duplicateOf: text(v.duplicateOf, 120) || null, decision: text(v.decision, 120) || null };
+  if (!verdict) return null;
+  const why = typeof v.why === 'string' && v.why.length <= SUMMARY_MAX ? text(v.why, SUMMARY_MAX) : '';
+  return { at, verdict, why, size: oneOf(v.size, SIZES), duplicateOf, decision: text(v.decision, 120) || null };
 }
 
 /** One item rebuilt field by field, or null. repo: the GitHub repo its link is built from. */
@@ -123,6 +132,7 @@ function cleanItem(v, repo = null) {
   const title = GI.cleanTitle(v.title) || NO_TITLE;
   const importedAs = typeof v.importedAs === 'string' && GI.IMPORTED_ID.test(v.importedAs) ? v.importedAs : null;
   const state = oneOf(v.state, STATES) ?? 'new';
+  const check = cleanCheck(v.check);
   return {
     source: v.source,
     key: v.key,
@@ -136,8 +146,8 @@ function cleanItem(v, repo = null) {
     firstSeenAt: GI.isoOrNull(v.firstSeenAt),
     state: state === 'imported' && !importedAs ? 'later' : state,
     importedAs: state === 'imported' ? importedAs : null,
-    check: cleanCheck(v.check),
-    assess: cleanAssess(v.assess),
+    check,
+    assess: cleanAssess(v.assess, check),
   };
 }
 
@@ -172,6 +182,11 @@ function parseStore(raw) {
   for (const [id, v] of Object.entries(j.items)) {
     const one = cleanItem(v, out.sources[GITHUB]?.repo ?? null);
     if (one && idOf(one.source, one.key) === id) out.items[id] = one;
+  }
+  // A suspicious item is never named as the one another looks like, also when it was found so after the assessment.
+  for (const x of Object.values(out.items)) {
+    const other = x.assess?.duplicateOf;
+    if (other && (!Object.hasOwn(out.items, other) || out.items[other].check?.suspicious)) x.assess.duplicateOf = null;
   }
   return out;
 }
@@ -425,11 +440,13 @@ module.exports = {
   GITHUB,
   SOURCE,
   KEY,
+  NO_TITLE,
   TYPES,
   idOf,
   text,
   byDate,
   cleanCheck,
+  cleanAssess,
   cleanItem,
   emptyStore,
   parseStore,
