@@ -463,8 +463,8 @@ const taskTypeRows = (own) =>
     .map((line) => warn('config', line, `${CLI} types shows every type and what is wrong`));
 
 /**
- * issues.labelMap (lib/githubIssues.js labelMapSetup): an object of label to task, plan, K, U, D, D+ or a type of the project's own. A wrong shape
- * or an unknown target is one WARN row with the fix, never a FAIL: the import then leaves that label unmapped (an
+ * issues.labelMap (lib/githubIssues.js labelMapSetup): an object of label to task, plan, K, U, D, D+ or a type of the
+ * project's own. A wrong shape or an unknown target is one WARN row with the fix, never a FAIL: the import then leaves that label unmapped (an
  * issue becomes a plan in the Inbox), which stops nothing. No row while the map is fine or not set.
  */
 function checkIssues() {
