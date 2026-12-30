@@ -56,7 +56,7 @@ const registry = () => require('./clients/index.js');
 /** The model names a client is known to take; empty: any name can be typed. */
 const modelsOf = (client) => [...(CLIENTS[client]?.models?.() ?? [])];
 
-/** Model names that are one client's alone, whatever stands around them: no other client is ever given one. */
+/** Model names that are one client's alone: no other client is given one, except as "provider/model" (`providerModels` in clients/table.js). */
 const ONLY_FOR = { claude: /(?:^|[/.:-])(?:claude|opus|sonnet|haiku|fable)/i };
 
 /**
@@ -64,7 +64,8 @@ const ONLY_FOR = { claude: /(?:^|[/.:-])(?:claude|opus|sonnet|haiku|fable)/i };
  * name was not, and must be in the client's own list, or in no other client's when it has none.
  */
 function takesModel(client, model, meant, clients) {
-  if (Object.entries(ONLY_FOR).some(([id, own]) => id !== client && own.test(model))) return false;
+  const byProvider = meant && CLIENTS[client]?.providerModels && model.includes('/');
+  if (!byProvider && Object.entries(ONLY_FOR).some(([id, own]) => id !== client && own.test(model))) return false;
   if (meant) return true;
   const name = model.toLowerCase();
   if (modelsOf(client).length) return modelsOf(client).includes(name);

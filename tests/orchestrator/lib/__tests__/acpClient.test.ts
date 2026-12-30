@@ -125,6 +125,29 @@ describe('acceptance 1: chosen with a model and an effort, the agent gets both',
     expect(asked(child)).toEqual([['model', 'acme/big'], ['effort', run.effort]]);
   });
 
+  it('an effort chosen on the route comes before the one in the role file', async () => {
+    const at = { client: 'opencode', model: 'acme/big', effort: 'max' };
+    for (const [role, review, cfg] of [['reviewer-security', true, { clientRoutes: { 'reviewer-security': at } }], ['triage', false, { clientRoutes: { triage: at } }]] as const) {
+      const { child } = await help({ config: [MODEL, { ...EFFORT, currentValue: 'low' }], turn: [say('FINDINGS H=0 M=0 L=0')] }, { role, review, cfg });
+      expect(asked(child), role).toEqual([['model', 'acme/big'], ['effort', 'max']]);
+    }
+    expect(RT.modelFor({ id: 'T1', class: 'D', status: 'waiting' }, { cfg: { clientRoutes: { build: at } }, clients })).toMatchObject({ model: 'acme/big', effort: 'max' });
+  });
+
+  it('a model named by its provider, also one of Anthropic, reaches it; Codex and Antigravity refuse one', () => {
+    const model = 'anthropic/claude-x';
+    const save = (client: string, name: string) => RT.changeText('{}', { kind: 'review', client, model: name }, { cfg: {}, host: 'claude', refusals: {}, clients });
+    const of = (task: object, cfg = {}) => RT.modelFor({ id: 'T1', class: 'K', status: 'waiting', ...task }, { cfg, clients }).model;
+    for (const [client, got] of [['opencode', model], ['codex', null], ['antigravity', null]] as const) {
+      expect([of({ client, model }), of({}, { clientRoutes: { build: { client, model } } })], client).toEqual([got, got]);
+      const saved = save(client, model);
+      expect(saved.error ?? JSON.parse(saved.text), client).toEqual(got ? { clientRoutes: { review: { client, model } } } : expect.stringContaining('does not take the model "anthropic/claude-x"'));
+    }
+    // A bare name is Claude Code's own, and one written for no client in particular is not sent on.
+    expect(save('opencode', 'opus').error).toContain('belongs to another client');
+    expect(of({ model }, { clientRoutes: { build: 'opencode' } })).toBeNull();
+  });
+
   it('an effort the agent has no choice of is left out, and the run goes on', async () => {
     const { record, child } = await build({ config: [MODEL], turn: [say(RESULT)] }, { model: 'acme/big', effort: 'high' });
     expect(asked(child)).toEqual([['model', 'acme/big']]);
