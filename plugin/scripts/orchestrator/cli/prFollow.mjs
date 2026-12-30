@@ -24,6 +24,7 @@ import { attemptRows, runningAttempt } from './tracks.mjs';
 const PRF = require('./lib/pullRequest.js');
 const GI = require('./lib/githubIssues.js');
 const PS = require('./lib/pulseSaid.js');
+const SF = require('./lib/stateFile.js');
 const { MERGED_ACTION_EXIT } = require('./lib/mergedExit.js');
 
 const DUE_MS = 5 * 60_000;
@@ -139,7 +140,7 @@ export function finishNews(id, { code, out }, { since, now }) {
 
 function readState(folder = FOLDER) {
   try {
-    return JSON.parse(fs.readFileSync(path.join(folder, STATE_FILE), 'utf8')) ?? {};
+    return SF.parseJson(fs.readFileSync(path.join(folder, STATE_FILE), 'utf8')) ?? {};
   } catch {
     return {}; // error-ignored: no file yet, or unreadable: a round is due
   }
