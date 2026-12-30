@@ -222,10 +222,7 @@ export async function mergeSteps({
   // merge script (its evidence match) and to the gates step, so merge asks for the same commands as receive.
   const gateClass = (() => {
     try {
-      const GC = require('./lib/gateClass.js');
-      if (!GC.byClassOn(CONFIG.gates)) return null;
-      const cls = trackGates(o, { tip: trackTip })?.cls;
-      return GC.CLASSES.includes(cls) ? cls : null;
+      return require('./lib/gateClass.js').classArg(trackGates(o, { tip: trackTip }), CONFIG.gates);
     } catch {
       return null;
     }

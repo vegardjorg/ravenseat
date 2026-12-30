@@ -298,6 +298,19 @@ describe('BATCH-QUICK-1: a batch of quick-class tracks runs the quick gate set',
     expect(none.gateArgs()[0]).toContain('--full');
   });
 
+  it.each([
+    ['the quick gate', GATES, ['--quick', '--class', 'D,type:site']],
+    ['the full gate', { full: ['node suite.js'] }, ['--full', '--class', 'type:site']],
+  ])('TYPE-REVIEW-1: the gates of a task type run beside %s', async (_name, gates, args) => {
+    const p = project({ gates, taskTypes: { site: { base: 'D', gates: ['node site.js'] } } });
+    p.track('A', { 'a.txt': 'A\n' });
+    p.track('B', { 'b.txt': 'B\n' }, 'D', { more: { type: 'site' } });
+    const r = await p.run('merge', '--batch', 'A', 'B');
+    expect(r.code, r.out).toBe(0);
+    expect(p.gateArgs()).toHaveLength(1);
+    expect(p.gateArgs()[0].slice(1, 1 + args.length)).toEqual(args);
+  });
+
   it('A3: the culprit search after a red quick batch runs the quick set on every step, never --full', async () => {
     const p = project(CI);
     p.track('A', { 'a.txt': 'A\n' });

@@ -46,7 +46,7 @@ import { registerReviewItems, registerRunning, reviewReports } from './reviewIte
 import { receiveIntake, receivePackage } from './merge/receive.mjs';
 import { catalogRulesFor, receiveEvidence } from './merge/receiveChecks.mjs';
 import { receiveRecord } from './merge/receiveRecord.mjs';
-import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewGateStop, reviewItemsStop, tipNow } from './merge/mergeChecks.mjs';
+import { fastForward, fixRoundStop, landingStopLines, landingStops, mergeChecks, receiveRunningStop, reviewGateStop, reviewItemsStop, tipNow, typeReviewLines } from './merge/mergeChecks.mjs';
 import { mergeSteps, stagingCopy } from './merge/mergeSteps.mjs';
 import { afterMerge, qaAfterMergeStep, releaseBeforeFill, stillFinishing, tidyAfterMerge } from './merge/afterMerge.mjs';
 import { GE_MODE, stopOnDrift, trackEvidenceQuery, trackGates } from './merge/evidence.mjs';
@@ -837,10 +837,19 @@ function batchGateSet(candidates) {
   });
   const k = BM.gateKindFor(tasks);
   const byClass = GC.byClassOn(CONFIG.gates);
-  const quick = GC.classList(CONFIG.gates, byClass ? k.cls : null).commands;
-  if (k.kind !== 'quick' || !quick.length)
-    return { kind: 'full', cls: null, why: k.kind !== 'quick' ? k.why : 'no quick gate commands are set up', args: ['--full'], commands: GC.commandsOf(CONFIG.gates?.full) };
-  return { ...k, args: ['--quick', ...(byClass ? ['--class', k.cls] : [])], commands: quick };
+  const list = GC.classList(CONFIG.gates, byClass ? k.cls : null);
+  // A task type's own gates run beside the batch's list, in a full gate too: no later gate has them.
+  const typed = [...new Set((candidates ?? []).map((c) => c.gate_class).filter((x) => x?.startsWith(GC.TYPE_ARG)))].sort();
+  const types = typed.length ? (GC.readArg(typed.join(','), CONFIG)?.types ?? []) : [];
+  const together = (rows) => GC.withLists(rows, types).map((r) => r.cmd);
+  if (k.kind !== 'quick' || !list.commands.length)
+    return {
+      kind: 'full', cls: null, why: k.kind !== 'quick' ? k.why : 'no quick gate commands are set up',
+      args: ['--full', ...(typed.length ? ['--class', typed.join(',')] : [])], commands: typed.length ? together(GC.gateRows(CONFIG.gates?.full)) : GC.commandsOf(CONFIG.gates?.full),
+    };
+  // With a type the class is always named: `type:` alone would run the types' lists and nothing else.
+  const cls = [...(byClass || typed.length ? [k.cls] : []), ...typed];
+  return { ...k, args: ['--quick', ...(cls.length ? ['--class', cls.join(',')] : [])], commands: typed.length ? together(list.rows) : list.commands };
 }
 
 /**
@@ -861,13 +870,8 @@ function batchScope(candidates, { maxSize }, chainOf) {
   return { inBatch, gateSet, packable: candidates.filter((c) => !later.includes(c)), later };
 }
 
-/** BATCH-FAST-1: the class whose list receive ran for the task (evidence.mjs trackGates, raised or not), as the single merge passes it to merge-track.mjs (mergeSteps.mjs gateClass). null without gates.byClass. */
-function gateClassOf(o, tip) {
-  const GC = require('./lib/gateClass.js');
-  if (!GC.byClassOn(CONFIG.gates)) return null;
-  const cls = trackGates(o, { tip })?.cls;
-  return GC.CLASSES.includes(cls) ? cls : null;
-}
+/** BATCH-FAST-1: the class whose list receive ran for the task (evidence.mjs trackGates, raised or not), as the single merge passes it to merge-track.mjs (mergeSteps.mjs gateClass), or `type:<name>` for a task type's own list. null for the plain quick list. */
+const gateClassOf = (o, tip) => require('./lib/gateClass.js').classArg(trackGates(o, { tip }), CONFIG.gates);
 
 /** BATCH-FAST-1: does the project have before.merge hooks? A trial merge would run each of them twice, so none is made. */
 const beforeMergeHooks = () => Boolean(CONFIG.hooks && require('./lib/userHooks.js').readHooks(CONFIG).hooks['before.merge']?.length);
@@ -1172,6 +1176,7 @@ function stoppedNow(landed, { resumed = false } = {}) {
     reports.set(c.id, reviewReports(o));
     registerReviewItems(c.id, reports.get(c.id));
     if (!reviewGateStop(o, { tip: c.tip, reports: reports.get(c.id) })) registerRunning(c.id, reports.get(c.id));
+    if (o.review_steps) for (const l of typeReviewLines(c.id, reports.get(c.id))) console.log(l);
   }
   const receiving = new Map(landed.map((c) => [c.id, receiveRunningStop(c.id)]));
   const queue = read();

@@ -72,6 +72,46 @@ function classList(gates, cls) {
   return { commands: rows.map((r) => r.cmd), rows, from: own ? `gates.byClass.${cls}` : 'gates.quick' };
 }
 
+/** How `--class` and `--gate-class` name the list of a task type: by its name, so no command ever goes on a command line. */
+const TYPE_ARG = 'type:';
+
+/** The gate list of a task type (lib/taskTypes.js), as classList gives one, or null for a type without gates. */
+function typeList(type) {
+  const rows = gateRows(type?.gates);
+  return rows.length ? { commands: rows.map((r) => r.cmd), rows, from: `taskTypes.${type.name}.gates` } : null;
+}
+
+/** The `--class` value for a pick of gatesForTask, or null when the plain quick list runs. */
+function classArg(pick, gates) {
+  if (pick?.type) return `${TYPE_ARG}${pick.type}`;
+  return byClassOn(gates) && CLASSES.includes(pick?.cls) ? pick.cls : null;
+}
+
+/**
+ * The lists a `--class` value names: at most one class, and any number of `type:<name>`, with a comma between. `cls`: the
+ * class, or null. `types`: the lists of the types. Null for a name that is no class and no type with gates: the caller
+ * then runs or reuses nothing, since it does not know what must pass.
+ * @param {string} arg @param {{ gates?: object, taskTypes?: object }} cfg
+ * @returns {{ cls: string|null, types: { commands: string[], rows: object[], from: string }[] }|null}
+ */
+function readArg(arg, cfg) {
+  const names = String(arg ?? '').split(',');
+  const classes = names.filter((n) => !n.startsWith(TYPE_ARG));
+  if (classes.length > 1 || !classes.every((c) => CLASSES.includes(c))) return null;
+  const known = require('./taskTypes.js').typesOf({ cfg }).types;
+  const types = names.filter((n) => n.startsWith(TYPE_ARG)).map((n) => typeList(known.get(n.slice(TYPE_ARG.length))?.type));
+  return types.includes(null) ? null : { cls: classes[0] ?? null, types };
+}
+
+/** These rows with those of the lists after them; a row that is there already comes once. */
+function withLists(rows, lists) {
+  const seen = new Set();
+  return [...rows, ...lists.flatMap((l) => l.rows)].filter((r) => {
+    const key = JSON.stringify([r.cmd, r.paths]);
+    return !seen.has(key) && seen.add(key);
+  });
+}
+
 /** The first changed file on a protected path, with the entry it matched: { path, entry } or null. */
 function protectedHit(files, protectedPaths) {
   const list = [...MG.CORE_PROTECTED, ...(Array.isArray(protectedPaths) ? protectedPaths : MG.withPaths(undefined))];
@@ -101,20 +141,24 @@ function raiseList(gates, protectedPaths) {
  * The quick gate for one track. `changedFiles` is the branch's git diff against its base (null: git could not say).
  * Returns { asked, cls, commands, from, rule }: asked = the task's class, cls = the class whose list runs (D+ when
  * raised), rule = why it was raised (null when not).
+ * `type`: the task's type (lib/taskTypes.js typeOf). Its gates replace the class's list, and the pick then has `type`, its
+ * name. A raise is above it: then the D+ list runs, or the type's own when the project has none.
  * @param {{ class?: string } | null} task
  * @param {string[] | null} changedFiles
- * @param {{ gates?: object, protectedPaths?: string[], migrations?: { folder?: string } | null }} cfg
+ * @param {{ gates?: object, protectedPaths?: string[], migrations?: { folder?: string } | null, type?: object|null }} cfg
  */
-function gatesForTask(task, changedFiles, { gates, protectedPaths, migrations = null } = {}) {
+function gatesForTask(task, changedFiles, { gates, protectedPaths, migrations = null, type = null } = {}) {
   const asked = typeof task?.class === 'string' ? task.class.trim() : null;
-  if (!byClassOn(gates)) return { asked, cls: asked, ...classList(gates, asked), rule: null };
+  const own = typeList(type);
+  if (!own && !byClassOn(gates)) return { asked, cls: asked, ...classList(gates, asked), rule: null };
   let cls = asked;
   let rule = null;
   // RAISE-1: gates.raisePaths, when a list, is the raise list (the floor still counts). SEC-EASE-2 (owner 17.12): without
   // a list only the floor (CORE_PROTECTED) raises, so a protected path no longer puts redteam into a receive gate;
   // gates.raisePaths true restores the old raise on every protected path (protectedPaths).
   const { raise, field } = raiseList(gates, protectedPaths);
-  if (asked !== RAISED) {
+  // A type's own list can be lighter than D+ whatever its base, so a typed D+ task is looked at too.
+  if (own || asked !== RAISED) {
     if (!Array.isArray(changedFiles)) rule = 'the changed files are not known (git diff against the base failed)';
     else {
       const hit = protectedHit(changedFiles, raise);
@@ -125,7 +169,8 @@ function gatesForTask(task, changedFiles, { gates, protectedPaths, migrations = 
     }
     if (rule) cls = RAISED;
   }
-  return { asked, cls, ...classList(gates, cls), rule };
+  const list = classList(gates, cls);
+  return own && (!rule || !list.commands.length) ? { asked, cls, ...own, rule, type: type.name } : { asked, cls, ...list, rule };
 }
 
 /** The phrase for the gate output line: which list runs, and the rule that raised it. */
@@ -161,12 +206,14 @@ function programOf(cmd) {
  * fixed wideProbe, as before (the fallback). With it: the first command of the track's own list whose words start with
  * wideProbe's program part, with wideProbe's flags it lacks added (K `... --gate --unit-only` gives
  * `... --gate --unit-only --list`), so the probe plans exactly what the gate will run. A list with no such command (U:
- * lint only) gets no probe: the gate runs no test pick to judge. Pure.
+ * lint only) gets no probe: the gate runs no test pick to judge. Nor does a type's own list: a wide gate is put off to one
+ * that runs later, and the full gate before a push has none of the type's commands. Pure.
  * @returns {{ command: string|null, from: string, why?: string }}
  */
 function probeFor(pick, wideProbe, gates) {
   const probe = typeof wideProbe === 'string' ? wideProbe.trim() : '';
   if (!probe) return { command: null, from: 'receiveChecks.wideProbe', why: 'receiveChecks.wideProbe is not set' };
+  if (pick?.type) return { command: null, from: pick.from, why: `${pick.from} is never put off` };
   if (!byClassOn(gates)) return { command: probe, from: 'receiveChecks.wideProbe' };
   const prog = programOf(probe);
   const flags = words(probe).slice(prog.length);
@@ -223,6 +270,6 @@ function overBudget(estimate, budgetSec, cls) {
 }
 
 module.exports = {
-  CLASSES, PLAN_BUDGET_SEC, RAISED, byClassOn, classList, commandsOf, gateRows, gatesForTask, line, overBudget, planBudget, planEstimate,
-  probeFor, programOf, protectedHit, raiseList, words,
+  CLASSES, PLAN_BUDGET_SEC, RAISED, TYPE_ARG, byClassOn, classArg, classList, commandsOf, gateRows, gatesForTask, line, overBudget, planBudget,
+  planEstimate, probeFor, programOf, protectedHit, raiseList, readArg, withLists, words,
 };

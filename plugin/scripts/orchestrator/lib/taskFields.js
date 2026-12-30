@@ -40,7 +40,7 @@ const WRITTEN = [
   'added_at', 'added_by', 'approved', 'approved_by', 'proposal', 'started', 'branch', 'scratchpad', 'picked_at',
   'picked_by', 'attempts', 'resumed', 'fix_rounds', 'blocks', 'delivered', 'delivered_partial', 'delivered_sha',
   'report_seen', 'report_received', 'result', 'done', 'done_check', 'done_outside_queue', 'gate_check', 'gate_broken', 'wiring',
-  'review_package', 'review_sha', 'review_base', 'review_at', 'review_reviewers', 'review_items', 'review_rounds', 'verification', 'merge_commit',
+  'review_package', 'review_sha', 'review_base', 'review_at', 'review_reviewers', 'review_items', 'review_rounds', 'review_steps', 'verification', 'merge_commit',
   'merge_sha', 'merge_conflict', 'merged_from', 'red_on_base', 'findings', 'qa_note', 'qa_ok', 'qa_ok_by',
   'qa_original', 'parked', 'snoozed', 'cloud', 'agent', 'agent_boost', 'head_start', 'silent', 'snapshots', 'cost',
   'claude_fp', 'triage_asked', 'triage_log', 'now_category', 'wind', 'drop_reason', 'undone', 'closed', 'track',
@@ -120,7 +120,8 @@ const QUEUE_OWNED = Object.freeze({
   // AUD-B4-3: the owner stamp, the rounds with their owner answers, the review items and the reviews they come from, the
   // wiring, the blockers and the park state are the queue's and the owner's, never the track's (a track could clear its own guards).
   // client_routes and type choose who reviews the track and which company gets the code; an author sets them, never the track itself.
-  ...Object.fromEntries(['added_by', 'resumed', 'review_items', 'review_rounds', 'wiring', 'blocks', 'parked', 'auto_park_skip', 'withdrawn_questions', 'client_routes', 'type'].map((f) => [f, 'track'])),
+  // review_steps says which reviewers do not block (lib/reviewItems.js noteSteps), so only receive writes it.
+  ...Object.fromEntries(['added_by', 'resumed', 'review_items', 'review_rounds', 'review_steps','wiring', 'blocks', 'parked', 'auto_park_skip', 'withdrawn_questions', 'client_routes', 'type'].map((f) => [f, 'track'])),
 });
 /**
  * What a new task may bring of them: its id, who added it (add sets it itself for a track), a status, which add computes,

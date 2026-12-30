@@ -1194,8 +1194,12 @@ function gateReuseLine(at) {
   const ms = () => `${Date.now() - t0} ms`;
   try {
     const GC = require('./lib/gateClass.js');
+    // A task type's own list (`type:<name>`): one that is not known here is no list to reuse a run of, so the gates run.
+    const typed = gateClass?.startsWith(GC.TYPE_ARG) ? GC.readArg(gateClass, K) : null;
+    if (gateClass?.startsWith(GC.TYPE_ARG) && !typed) return `GATE EVIDENCE none ${TIP} | the gates of ${gateClass} are not in the config (${ms()})`;
+    const gateRows = typed ? GC.withLists([], typed.types) : GC.classList(K.gates, gateClass).rows;
     const commands =
-      gateClass && GC.byClassOn(K.gates) ? GC.classList(K.gates, gateClass).commands : require('./lib/controls.js').commandsOf(K.gates?.quick);
+      typed ? gateRows : gateClass && GC.byClassOn(K.gates) ? GC.classList(K.gates, gateClass).commands : require('./lib/controls.js').commandsOf(K.gates?.quick);
     if (!commands.length) return null;
     const head = at?.sha ?? git('rev-parse', '--verify', 'HEAD').trim();
     const GE = require('./lib/gateEvidence.js');
@@ -1213,7 +1217,6 @@ function gateReuseLine(at) {
     const base0 = mb.status === 0 ? mb.stdout.trim() : null;
     // The base before the merge is in TIP exactly when it is their merge base (it is then the only best one).
     const heldBase = base0 !== null && base0 === HEAD_BEFORE;
-    const gateRows = GC.classList(K.gates, gateClass).rows;
     const fromTop = pathsFromTop(gateRows);
     // Only a moved base and a row with a paths list need the track's own files.
     const trackFiles = base0 && (!heldBase || fromTop) ? names(base0, TIP) : null;

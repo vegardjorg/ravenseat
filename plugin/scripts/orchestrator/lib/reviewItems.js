@@ -195,8 +195,14 @@ function newerReview(o, bound) {
  * REVIEW-COUNT-1: a `running` report (fileReportsOf) gives none, since an item stays open beside the corrected finding.
  * `last`: this may be the last read of it (a new receive, or past the review gate: cli/reviewItem.mjs registerRunning), so
  * its findings go on the task as they are.
+ * TYPE-REVIEW-1: a finding of a reviewer that does not block in that round (quietIn) is `noted` instead of `open`.
  */
-function reportItems(o, r, { last = false } = {}) {
+function reportItems(o, r, x) {
+  const items = roundItems(o, r, x);
+  return quietIn(o, reportRound(o, r)).includes(r?.type) ? items.map((y) => ({ ...y, status: NOTED })) : items;
+}
+
+function roundItems(o, r, { last = false } = {}) {
   if (r?.running && !last) return [];
   const why = strayOf(o, r);
   const newerThan = why ? null : newerReview(o, r?.bound);
@@ -517,6 +523,8 @@ function mergeItems(existing, incoming, { now } = {}) {
       if (known && raw.invalid) unparsed.add(x);
       if (!known) n += 1;
     }
+    // Its reviewer blocks now (a security path came in): the finding counts from here on, and never the other way.
+    if (known?.status === NOTED && raw.status === 'open') known.status = 'open';
     if (known && foundAgain(known, raw)) stillThere(known, { ...raw, key: runKey(raw.key, n) }, now);
     if (known?.stray && !raw.stray && known.status === 'open') {
       delete known.stray;
@@ -582,6 +590,12 @@ function raiseToJoined(item, p) {
 }
 
 /**
+ * A noted finding never joins one that counts, nor the other way: joined, it could hide a finding that must stop the merge,
+ * or raise and hold open one that would not.
+ */
+const sameWeight = (x, p) => (x.status === NOTED) === (p.status === NOTED);
+
+/**
  * The item that is the same finding as `p` from another reviewer, or from another client of the same reviewer type: same
  * round, file, line and class. `otherReport`: `p` is known to come from another report than the items (mergeItems), so an
  * item of the same reviewer and client counts too.
@@ -593,6 +607,7 @@ function sameFinding(items, p, { otherReport = false } = {}) {
     items.find(
       (x) =>
         (otherReport || x.reviewer !== p.reviewer || (x.client ?? null) !== (p.client ?? null)) &&
+        sameWeight(x, p) &&
         x.round === p.round &&
         !x.invalid &&
         !x.stray &&
@@ -616,6 +631,7 @@ function repeatedFinding(items, p) {
     items.find(
       (x) =>
         x.reviewer === p.reviewer &&
+        sameWeight(x, p) &&
         Number.isInteger(x.round) &&
         x.round < p.round &&
         !x.invalid &&
@@ -632,7 +648,7 @@ function repeatedFinding(items, p) {
 /** GATE-ROUND-1: open a fixed item again that a later review repeats; the old close stays in `reopened`. */
 function reopen(x, p, now) {
   x.reopened = [...(x.reopened ?? []), { key: p.key, round: p.round, at: now ?? null, was: x.disposition, closed: x.closed ?? null }];
-  x.status = 'open';
+  x.status = p.status === NOTED ? NOTED : 'open';
   x.disposition = null;
   delete x.closed;
   delete x.by;
@@ -668,6 +684,13 @@ function stillThere(x, p, now) {
 
 /** The open items of a task. */
 const openItems = (o) => (Array.isArray(o?.review_items) ? o.review_items : []).filter((x) => x?.status === 'open');
+
+/**
+ * TYPE-REVIEW-1: the status of a finding from a reviewer that does not block (`blocks: false` in a task type). A status of
+ * its own, so every stop that asks for open items passes it by. It is on the task, listed, and can still be closed.
+ */
+const NOTED = 'noted';
+const notedItems = (o) => (Array.isArray(o?.review_items) ? o.review_items : []).filter((x) => x?.status === NOTED);
 
 /**
  * Is the done stop on? reviewItems.stop decides when it is set; without it, on in full mode and off in lite mode
@@ -711,7 +734,8 @@ function itemLine(x) {
   const claim = x.status === 'open' && x.claimed_fixed?.sha ? ` (track claims fixed in ${String(x.claimed_fixed.sha).slice(0, 12)}, unverified)` : '';
   const stray = x.stray?.high ? ` (HIGH in a report ${x.stray.why})` : '';
   const asked = x.status === 'open' && x.asked?.question ? ` (owner question ${x.asked.question})` : '';
-  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''}${claim}${stray}${asked} ${where}: ${x.text}`;
+  const noted = x.status === NOTED ? ' (does not stop the merge)' : '';
+  return `${x.key}${also} ${x.severity}${x.mark ? ` ${x.mark}` : ''}${claim}${stray}${asked}${noted} ${where}: ${x.text}`;
 }
 
 /**
@@ -934,7 +958,7 @@ function closeItem(o, ref, { kind, ref: what, note = null, now, by = null }) {
   const found = findItem(o, ref);
   if (found.error) return { error: found.error };
   const x = found.item;
-  if (x.status !== 'open') return { error: `${o.id} ${x.key} is already closed (${x.disposition?.kind ?? '?'} ${x.disposition?.ref ?? ''})`.trim() };
+  if (x.status !== 'open' && x.status !== NOTED) return { error: `${o.id} ${x.key} is already closed (${x.disposition?.kind ?? '?'} ${x.disposition?.ref ?? ''})`.trim() };
   if (!KINDS.includes(kind)) return { error: `unknown way to close: ${kind}` };
   if (!allowedKinds(x).includes(kind)) {
     const why = x.invalid
@@ -973,8 +997,71 @@ function roundOf(resumed, time) {
   return fixes.length + 1;
 }
 
-/** Reviewers the merge gate never waits for: the light review is a helper for missing checks, not a class reviewer. */
+/** Reviewers the merge gate does not wait for: the light review is a helper for missing checks. As a type's step it is (gateOf). */
 const ADVISORY_REVIEWERS = ['reviewer-light'];
+
+// ---- The reviews a task type chose (TYPE-REVIEW-1) -------------------------------------------------------------------
+// `review_steps` on the task has one entry per review round that ran with a type's reviews, written by receive:
+// { round, type, steps, sha?, quiet?, waits?, none? }. `steps` is what the type said when the round started, which a later
+// receive of that round uses again. `sha`: the commit of the task's newest finished delivery, or of its newest PARTIAL one
+// (`partial`) when none was finished (null: not known). An older entry has none. `quiet`: the reviewers of the round that do not block. `waits`: those of ADVISORY_REVIEWERS that do, as steps of the type. `none`: the type asked for nobody.
+
+const stepRounds = (o) => (Array.isArray(o?.review_steps) ? o.review_steps : []);
+/** The entry of one review round, or null. */
+const stepsOf = (o, round) => stepRounds(o).find((x) => x && Number.isInteger(round) && x.round === round && Array.isArray(x.steps)) ?? null;
+/** The entry with the commit the merge may take, or null when the newest receive had no reviews of a type. */
+const receivedSteps = (o) => stepRounds(o).findLast((x) => x?.sha !== undefined) ?? null;
+/** The reviewers that do not block in one review round. A round nobody noted has none: then each one blocks. */
+const quietIn = (o, round) => {
+  const quiet = stepsOf(o, round)?.quiet;
+  return Array.isArray(quiet) ? quiet : [];
+};
+
+/**
+ * Notes what a delivery's reviewers came from (changes `o`): `typed` is reviewersForTask's ({ type, steps }, empty without
+ * a type's reviews), `reviewers` the final list and `sha` the commit received. A round whose type sets none any more loses its
+ * entry. `partial`: the delivery is unfinished, so it is no review, and the commit of a finished one before it stays.
+ */
+function noteSteps(o, round, typed, reviewers, { sha = null, partial = false } = {}) {
+  const before = receivedSteps(o);
+  const kept = partial && before && !before.partial;
+  const at = kept ? { sha: before.sha } : { sha: sha || null, ...(partial ? { partial: true } : {}) };
+  // `none`, `sha` and `partial` are about the newest delivery only (nobodyLine, mergeGate).
+  const rest = stepRounds(o)
+    .filter((x) => x && x.round !== round)
+    .map(({ none: _none, sha: was, partial: _partial, ...x }) => (kept && was !== undefined ? { ...x, sha: was } : x));
+  const quiet = reviewers.filter((x) => x.blocks === false).map((x) => x.type);
+  const waits = reviewers.filter((x) => x.step && x.blocks !== false && ADVISORY_REVIEWERS.includes(x.type)).map((x) => x.type);
+  const entry = typed?.type
+    ? [{
+        round, type: typed.type, steps: typed.steps, ...at, ...(quiet.length ? { quiet } : {}),
+        ...(waits.length ? { waits } : {}), ...(reviewers.length ? {} : { none: true }),
+      }]
+    : [];
+  if (rest.length || entry.length) o.review_steps = [...rest, ...entry];
+  else delete o.review_steps;
+}
+
+/** The line for a task whose newest delivery nobody reviews because its type (not a plugin) asks for nobody, or null. */
+function nobodyLine(o) {
+  const last = stepRounds(o).at(-1);
+  return last?.none && !o.review_choice?.none ? `Class ${o.class}: no review (task type ${last.type} asks for none here), so nobody reviewed ${o.id}.` : null;
+}
+
+/**
+ * What the merge says about the reviewers that do not block: their findings, and who has not given a report that counts. The
+ * merge goes on, but it is never silent about a verdict nobody has read. No lines without such a reviewer.
+ */
+function quietLines(o, reports, { cli = 'ravenseat' } = {}) {
+  const g = gateOf(o);
+  const quiet = quietIn(o, g.round).filter((t) => g.required?.includes(t));
+  const missing = quiet.length ? reviewGate({ ...g, required: quiet, reports, advisory: [] }).missing : [];
+  const noted = notedItems(o);
+  return [
+    ...(noted.length ? [`REVIEW NOTES ${o.id}: ${noted.length} finding(s) from a reviewer that does not block (${cli} review-item ${o.id} closes or lists them):`, ...noted.map((x) => `  ${itemLine(x)}`)] : []),
+    ...(missing.length ? [`REVIEW NOTES ${o.id}: no readable report from ${missing.join(', ')}. That reviewer does not block, so the merge does not wait; it is not an approval.`] : []),
+  ];
+}
 
 // ---- The review binding (REVIEW-SHA-1, LOG-1 and LOG-12 of the logic review 13.12) ---------------------------------
 // receive writes one line into each reviewer prompt: the commit the package covers and the review round. The reviewer
@@ -1024,13 +1111,18 @@ function reportRound(o, r) {
  * The review the task's last receive recorded, as the gate reads it: the chosen reviewers, the receive's time, the
  * commit the package covered and the round. Shared by solo merge (cli/merge/mergeChecks.mjs), batch merge
  * (cli/merge.mjs batchFacts) and receive (reviewComplete), so all read the same review.
+ * `advisory`: the reviewers nothing waits for, only there when the round's type says which ones block (quietIn, `waits`).
  */
 function gateOf(o) {
+  const round = Number.isFinite(Date.parse(o?.review_at ?? '')) ? roundOf(o?.resumed, o.review_at) : null;
+  const quiet = quietIn(o, round);
+  const waits = stepsOf(o, round)?.waits ?? [];
   return {
     required: o?.review_reviewers,
     since: o?.review_at ?? o?.t_receive ?? null,
     sha: typeof o?.review_sha === 'string' && o.review_sha ? o.review_sha : null,
-    round: Number.isFinite(Date.parse(o?.review_at ?? '')) ? roundOf(o?.resumed, o.review_at) : null,
+    round,
+    ...(quiet.length || waits.length ? { advisory: [...ADVISORY_REVIEWERS.filter((t) => !waits.includes(t)), ...quiet] } : {}),
   };
 }
 
@@ -1045,7 +1137,7 @@ const boundTo = (r, sha, round) => Boolean(sha) && Number.isInteger(round) && r?
  * and `round`; `tip` (the branch tip about to merge) other than `sha` is a stale review (commits after it), and an
  * invalid or missing `since` with reviewers required is every reviewer missing (fail closed, B4 of 14.12). Without
  * `sha` (the board badge until it passes gateOf), the time rule alone, as before.
- * reviewer-light is never required (ADVISORY_REVIEWERS): its findings still become items, but it stands in for the
+ * reviewer-light is not required (ADVISORY_REVIEWERS) unless `advisory` leaves it out: its findings still become items, but it stands in for the
  * checks a K project lacks, so a stop on it would block every K task in a project without gates.
  * A missing type whose latest report after `since` is bound elsewhere (or not at all) is in `unbound` too (only then).
  * @returns {{ missing: string[], high: { type: string, H: number }[], stale: null | { sha: string|null, tip: string|null },
@@ -1144,9 +1236,16 @@ function stillHigh(o, gate, reports) {
  * FILL-MSG-1B: a HIGH of reviewer T no longer stops the merge once each of T's H items of the gate's round is closed
  * (fixed in a commit, placed or rejected with `ravenseat review-item`): the stop asked for exactly that. No items
  * keeps the stop (fail closed).
+ * TYPE-REVIEW-1: when the newest receive ran with the reviews of a type, commits after it are stale also when it waits for
+ * nobody: what they change can bring reviewers the type left out. A fix round that has started since changes nothing.
  */
 function mergeGate(o, { tip, reports }) {
   const g = reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
+  const steps = receivedSteps(o);
+  if (steps && !g.stale) {
+    const sha = steps.sha ?? g.sha;
+    if (!tip || tip !== sha) g.stale = { sha, tip: tip || null };
+  }
   if (g.high.length) g.high = stillHigh(o, g, reports);
   return g;
 }
@@ -1175,7 +1274,8 @@ function reviewComplete(o, reports) {
   } catch {
     return false; // a broken entry in review_items (mergeItems throws on it): not done, so receive makes the whole package
   }
-  const types = (Array.isArray(o?.review_reviewers) ? o.review_reviewers : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
+  const { advisory = ADVISORY_REVIEWERS } = gateOf(o);
+  const types = (Array.isArray(o?.review_reviewers) ? o.review_reviewers : []).filter((t) => !advisory.includes(t));
   return types.length > 0 && !g.noSince && !g.missing.length && !g.high.length;
 }
 
@@ -1184,10 +1284,10 @@ function reviewComplete(o, reports) {
  * `round`? Findings do not matter, open or not: the question is only who has read the commits. `unread`: one answered, but
  * its report does not count. `noted`: the reviewers whose answer noteAnswered kept, so their report may be gone.
  */
-function reviewAnswered(reports, { required, since, sha, round, noted = [] }) {
+function reviewAnswered(reports, { required, since, sha, round, noted = [], advisory: aside = ADVISORY_REVIEWERS }) {
   const types = Array.isArray(required) ? required : [];
   if (!types.length) return { all: false, unread: false };
-  const advisory = types.every((t) => ADVISORY_REVIEWERS.includes(t)) ? [] : ADVISORY_REVIEWERS;
+  const advisory = types.every((t) => aside.includes(t)) ? [] : aside;
   const g = reviewGate({ required: types, since, reports, sha: sha ?? null, round, advisory });
   // Not the gate's own `unread`: a late report of an earlier review hides that one.
   const unread = reports.some((r) => r?.problem && types.includes(r.type) && boundTo(r, sha, round));
@@ -1253,10 +1353,10 @@ function lastAnswered(o, reports, required) {
  * waits for nobody.
  * @returns {null | { done: number, total: number, missing: string[], high: { type: string, H: number }[] }}
  */
-function progress({ required, since, reports, sha, round }) {
-  const types = (Array.isArray(required) ? required : []).filter((t) => !ADVISORY_REVIEWERS.includes(t));
+function progress({ required, since, reports, sha, round, advisory = ADVISORY_REVIEWERS }) {
+  const types = (Array.isArray(required) ? required : []).filter((t) => !advisory.includes(t));
   if (!types.length) return null;
-  const g = reviewGate({ required: types, since, reports, ...(sha !== undefined ? { sha, round } : {}) });
+  const g = reviewGate({ required: types, since, reports, advisory: [], ...(sha !== undefined ? { sha, round } : {}) });
   return { done: types.length - g.missing.length, total: types.length, missing: g.missing, high: g.high };
 }
 
@@ -1996,6 +2096,11 @@ module.exports = {
   shortCodes,
   shortCodeFor,
   ADVISORY_REVIEWERS,
+  notedItems,
+  stepsOf,
+  noteSteps,
+  nobodyLine,
+  quietLines,
   recordClaims,
   claimLines,
   deltaCloseOn,

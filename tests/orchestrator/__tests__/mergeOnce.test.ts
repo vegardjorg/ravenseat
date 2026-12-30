@@ -642,6 +642,25 @@ describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge'
     expect(mergeTrack('someone-else')).not.toContain('REUSED');
     expect(mergeTrack(own)).toContain(`REUSED RECEIVE EVIDENCE ${p.tip()}`);
   }, 180_000);
+
+  // TYPE-REVIEW-1, e2e-ok: gateReuseLine is in the merge-track.mjs script; only its process shows which gates it asks for
+  it('merge-track.mjs reuses a green run of the gates of a task type only for that type', () => {
+    const p = repoRootProject({ gates: { quick: ['node --version'] }, taskTypes: { site: { base: 'D', gates: [GATE] } } });
+    const file = path.join(p.folder, 'queue.json');
+    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
+    Object.assign(q.tasks.find((t: { id: string }) => t.id === 'A'), { class: 'D', type: 'site' });
+    fs.writeFileSync(file, JSON.stringify(q));
+    p.commitOk();
+    p.receive();
+    const before = p.head();
+    const mergeTrack = (...cls: string[]) => {
+      p.g(['reset', '-q', '--hard', before]);
+      return runNode(path.join(ORCH, 'merge-track.mjs'), ['queue/A', '--keep-worktree', ...cls], { env: { ...p.env, GIT_AUTHOR_NAME: 'Merge Once', GIT_AUTHOR_EMAIL: 'merge-once@test.local', GIT_COMMITTER_NAME: 'Merge Once', GIT_COMMITTER_EMAIL: 'merge-once@test.local' }, cwd: p.repo }).out;
+    };
+    expect(mergeTrack('--gate-class', 'type:site')).toContain(`REUSED RECEIVE EVIDENCE ${p.tip()}`);
+    expect(mergeTrack()).not.toContain('REUSED');
+    expect(mergeTrack('--gate-class', 'type:other')).toContain('the gates of type:other are not in the config');
+  }, 180_000);
 });
 
 /** stagedProject with the repo itself as the project root (the helper's root is no checkout, where no row is path-skipped). */

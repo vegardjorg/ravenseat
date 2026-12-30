@@ -1004,8 +1004,10 @@ export function reviewGrantReviewer(reviewerList, readGrants) {
   if (!brief) return null;
   const reason = grants ? `files granted without the owner (review-grant): ${grants.map((g) => g.path).join(', ')}` : 'the files granted without the owner could not be read (review-grant)';
   const there = reviewerList.find((x) => x.type === 'reviewer-security');
-  if (there) there.reasons = [...(there.reasons ?? []), reason];
-  else reviewerList.push({ type: 'reviewer-security', fixed: false, raised: true, reasons: [reason] });
+  if (there) {
+    there.reasons = [...(there.reasons ?? []), reason];
+    delete there.blocks; // a step of a task type that does not block: nobody else checks these files, so it does here
+  } else reviewerList.push({ type: 'reviewer-security', fixed: false, raised: true, reasons: [reason] });
   return brief;
 }
 
@@ -1142,9 +1144,16 @@ export function receivePackage({
     packageJsonBase, packageJsonBaseUnreadable, changedPaths: [...copy, ...skipped.map((h) => h.path)],
   });
   const blockedAsked = [];
+  // TYPE-REVIEW-1: what the task's type chose for this round, the round the prompts' binding gets below.
+  const typed = {};
+  const typeNotes = [];
+  const reviewRound = require('./lib/reviewItems.js').roundOf(o0.resumed, new Date().toISOString());
   const standardList = HELP.reviewersForTask(o0, {
     config: CONFIG,
     blockedAsked,
+    round: reviewRound,
+    typed,
+    notes: typeNotes,
     tested: !lightReasons.length, // review.classK off: only a delivery that really ran tests goes without a reviewer
     queue: read(),
     changedPaths: [...copy, ...skipped.map((h) => h.path)],
@@ -1154,6 +1163,7 @@ export function receivePackage({
     // The review signals (lib/reviewSignals.js) read what the whole track diff adds.
     diff,
   });
+  for (const t of typeNotes) console.log(`Task type ${o0.type ?? typed.type}: ${t}.`);
   // PLUGIN-DECIDE-2: what the picked plugin adds and removes. Before the two below, so a reviewer that a grant without the
   // owner or a test regression needs is there whatever the plugin says.
   const PD = require('./lib/pluginDecide.js');
@@ -1206,11 +1216,13 @@ export function receivePackage({
   // AUD-B6-5 (verify-B 3.5): the regression check may add reviewer-tests to the lists, so it runs before deltaScope
   // decides the package from them (a reviewer the last review did not have gets the whole diff).
   const regression = ['PARTIAL'].includes(result?.status) ? null : regressionCheck(o0, { branch, pin, report: reportText ?? trackReply, reviewerList, reviewers });
+  // A type cannot make the reviewer this check asks for one that does not block.
+  if (regression && require('./lib/testRegression.js').needsReviewer(regression.record)) delete reviewerList.find((x) => x.type === 'reviewer-tests')?.blocks;
   // The list is complete now: with review.classK off and nobody on it, this line stands in for the light review's.
   // PL-FINDING-483: a reviewer that was asked for and is blocked is named instead, whoever else runs.
   const blockedLine = HELP.blockedReviewerLine(blockedAsked, checked.setup);
   if (blockedLine) lightSkipped = [lightSkipped, blockedLine].filter(Boolean).join('\n');
-  else if (o0.class === 'K' && CONFIG.review?.classK === false && !lightReasons.length && !reviewers.length && !pluginChoice?.removed.length)
+  else if (!typed.type && o0.class === 'K' && CONFIG.review?.classK === false && !lightReasons.length && !reviewers.length && !pluginChoice?.removed.length)
     lightSkipped = HELP.noReviewerLine(gateCheck.record?.tests_seen);
   // PLUGIN-DECIDE-2: the list is complete now, so what the plugin changed in the end is known.
   const putBack = PD.putBackLine(pluginChoice, reviewers);
@@ -1542,7 +1554,7 @@ export function receivePackage({
   // REVIEW-SHA-1: the commit and review round this package covers, as one line in each prompt (RI.bindingLine). The
   // merge gate counts a report only when its prompt carried the task's review_sha and round. The round is the one the
   // record gets (lib/deltaReview.js reviewRecord keeps review_at only while no fix round came since).
-  const binding = reviewTip ? RI.bindingLine({ sha: reviewTip, round: RI.roundOf(o0.resumed, new Date().toISOString()) }) : null;
+  const binding = reviewTip ? RI.bindingLine({ sha: reviewTip, round: reviewRound }) : null;
   // RESUME-NAMES-1: the same commit and round again: who has reported, so only the rest is started. Read after the package
   // folder was made anew (a report file it held no longer counts). A reading that fails says nothing: every reviewer starts.
   if (result?.status !== 'PARTIAL') {
@@ -1572,6 +1584,6 @@ export function receivePackage({
   return {
     secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip, reviewBase, picked, delta, copied,
     customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase, fixKind, catalogCheck, wiringRead,
-    prompts, commitFixes, lightSkipped, reviewChoice,
+    prompts, commitFixes, lightSkipped, reviewChoice, typed, reviewRound,
   };
 }

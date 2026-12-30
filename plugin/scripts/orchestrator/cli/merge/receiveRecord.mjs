@@ -173,13 +173,19 @@ export function reviewerBlock(id, prompts, customReviewers, deps = {}, { routes 
   return require('./lib/reviewerStart.js').reviewerLines(agents, { id, root: MAIN_TREE, cfg, cli: CLI }, deps) ?? L.concurrentBlock(agents);
 }
 
+/** The routes of the reviewers with what the steps of the task's type say (lib/taskTypes.js reviewRoutes). */
+function stepRoutes(reviewerList, routes) {
+  if (!reviewerList.some((x) => x.client || x.model || x.effort)) return routes;
+  return require('./lib/taskTypes.js').reviewRoutes(reviewerList, { routes, cfg: CONFIG, hostId: require('./lib/clients/index.js').currentHost() });
+}
+
 /** The record and the closing lines of `ravenseat receive` (the last step; everything before it is passed in). */
 export function receiveRecord({
   id, o0, gi, folder, scratch, branch, result, asked, openQuestion, trackFound, trackReply, files, reportText,
   gateCheck, doneCheck, recordAttempt, secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip,
   reviewBase, picked, delta, copied, customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase,
   fixKind, catalogCheck, wiringRead, prompts, diff, pin, commitFixes = { claims: [], skipped: [] }, reportOnly = false,
-  reviewChoice = null,
+  reviewChoice = null, typed = {}, reviewRound = null,
 }) {
   const PD = require('./lib/pluginDecide.js');
   const DSIG = require('./lib/decisionSignals.js');
@@ -265,6 +271,8 @@ export function receiveRecord({
     // PLUGIN-DECIDE-2: who chose the reviewers of this delivery, a PARTIAL one too: it can be merged, and then the findings of
     // an earlier round must not count as its review.
     PD.recordReviewers(o, reviewChoice, { partial: result?.status === 'PARTIAL' });
+    // TYPE-REVIEW-1: the steps this round runs with, and which of them do not block. A PARTIAL delivery starts the round too.
+    RI.noteSteps(o, reviewRound, typed, reviewerList, { sha: reviewTip, partial: result?.status === 'PARTIAL' });
     // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
     // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
     // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).
@@ -448,6 +456,8 @@ export function receiveRecord({
             ? `Raised review (${x.type}): ${x.reasons.join('; ')}.`
             : `Helper agent ${x.type}: ${x.reasons.join(', ')} (ravenseat helpers off ${x.type} turns it off).`,
     );
+  const typeLine = typed.type ? require('./lib/taskTypes.js').reviewLine(typed.type, reviewerList) : null;
+  if (typeLine) console.log(typeLine);
   // OUTPUT-REPEAT-1: with reviewers, their start lines and the merge line are one block the summary prints, once.
   const startBlock = [];
   // PLUGIN-DECIDE-2: a list a plugin left without a full review is never called one, also when reviewer-light still runs.
@@ -455,10 +465,11 @@ export function receiveRecord({
   const reviewed = prompts.length > 0 && !noReview;
   if (noReview && prompts.length) console.log(noReview);
   if (prompts.length)
-    startBlock.push(...reviewerBlock(id, prompts, customReviewers, {}, { routes: r?.client_routes }));
+    startBlock.push(...reviewerBlock(id, prompts, customReviewers, {}, { routes: stepRoutes(reviewerList, r?.client_routes) }));
   else
     console.log(
       noReview ??
+        RI.nobodyLine(r) ??
         `Class ${o0.class}: no review (config().reviewers has none for the class, and no helper agent is on and hits).`,
     );
   // CLW-2: a report delivery (class U, no commits) has nothing to merge; the line says how it ends instead.

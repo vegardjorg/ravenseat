@@ -683,7 +683,7 @@ function reviewPackageIndex({
     lines.push('', '## Reviewers', '');
     if (!reviewers.length) lines.push('- (none for this task)');
     for (const x of reviewers)
-      lines.push(`- \`${x.type}\`: ${x.fixed ? 'fixed for the class' : x.signal ? 'review signal' : x.raised ? 'raised for security/batch' : 'helper agent'}. why: ${x.reasons.join(', ')}`);
+      lines.push(`- \`${x.type}\`: ${x.step ? `from the task's type${x.blocks === false ? ', does not stop the merge' : ''}` : x.fixed ? 'fixed for the class' : x.signal ? 'review signal' : x.raised ? 'raised for security/batch' : 'helper agent'}. why: ${x.reasons.join(', ')}`);
   }
   lines.push('', '## Diff statistics', '', '```', String(stat ?? '').trimEnd(), '```', '');
   return lines.join('\n');
