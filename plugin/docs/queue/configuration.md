@@ -335,6 +335,7 @@ four classes. A type gives a new task its class, and the agent that builds the t
 - A task that has started keeps its client, model and effort in later rounds, also when you change the type or turn it off.
 - `fill`, `start` and `ravenseat info <id>` say what comes from the type. When its client cannot be used, the client that leads the
   queue does the task. A model that client does not know, or an effort it does not take, is left out. The line names the type.
+  The same goes for a model on the task itself that the client of the type does not take: the model of the type is used then.
 - `ravenseat types` lists the four built-in types and yours, each value with where it comes from. `types off|on <name>` and
   `types set <name> client|model|effort <value>` change yours in queue.json, and `types reset <name>` takes the changes away.
 - queue.json is normally outside git, so such a change is only for you. With `share.queueData` on it is shared with the queue.

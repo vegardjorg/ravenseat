@@ -191,7 +191,7 @@ function runsWith(task, models, start = null, chosen = null) {
   const route = chosen ?? MR.resolveTaskRouting(task, models);
   const from = (mine, any) => (mine ? 'task' : any ? 'task type' : 'default');
   const type = chosen?.ownType;
-  const modelFrom = chosen ?chosen.from : from(own.model, route.model);
+  const modelFrom = chosen ? chosen.from : from(own.model, route.model);
   const started = start ? start(task.class, route) : null;
   const says = Boolean(started && (started.agent || started.model));
   const unused = says && route.model && started.model !== route.model ? ` This client does not take ${route.model} (${modelFrom}).` : '';

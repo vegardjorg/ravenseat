@@ -78,8 +78,8 @@ const NO_EFFORT = ['antigravity'];
 const typeText = (type) => `your type ${type}`;
 
 /**
- * What the task's own type gives this start, of what it says (`choice.typed`): only what the task does not set itself and the
- * client takes. `notes` has one text for each value that is left out. Nothing is said of a model written for a client that did
+ * What the task's own type gives this start, of what it says (`choice.typed`): only what the task does not set itself (a
+ * model the client does not take counts as not set) and the client takes. `notes` has one text for each value that is left out. Nothing is said of a model written for a client that did
  * not get the task when the start has a line about that already (standInLine, spareLine).
  */
 function fromType(task, choice, { cfg, clients, host }) {
@@ -93,10 +93,13 @@ function fromType(task, choice, { cfg, clients, host }) {
   // A launch command of the project's own (tracks.launch) gets any name, as it does without a type.
   const anyName = () => client === host && its && require('./trackLauncher.js').isEnabled(cfg);
   const takes = (model) => anyName() || (LISTED_ONLY.includes(client) ? modelsOf(client).includes(model) : takesModel(client, model, typed.client ? its : client === host, clients));
-  if (typed.model && !own.model) {
+  // A model of the task that this client is never given (modelFor) does not stand in the way of the type's.
+  const dropped = own.model && client !== host && !takesModel(client, own.model, choice.by === 'task', clients);
+  if (typed.model && (!own.model || dropped)) {
     if (takes(typed.model)) use.model = typed.model;
     else if (its || choice.by === 'task') use.notes.push(`${nameOf(client)} does not take its model ${typed.model}, so that is not used`);
   }
+  if (dropped && (use.client || use.model)) use.notes.push(`${nameOf(client)} does not take the task's own model ${own.model}, so that is not used`);
   if (typed.effort && !own.explicitEffort) {
     if (!NO_EFFORT.includes(client)) use.effort = typed.effort;
     else use.notes.push(`${nameOf(client)} is started without an effort, so its effort ${typed.effort} is not used`);

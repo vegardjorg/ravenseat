@@ -52,6 +52,15 @@ describe('the order: the task, its type, then the settings', () => {
     expect(line(FULL, { client: 'claude', model: 'opus', effort: 'high' })).toBeNull();
   });
 
+  it('a model of the task that the client of the type does not take gives way to the type\'s, and the line says so', () => {
+    const own = "Codex does not take the task's own model opus, so that is not used";
+    expect(start(FULL, { model: 'opus' })).toEqual({ client: 'codex', by: 'route', model: 'gpt-5', effort: 'low', from: 'your type payments' });
+    expect(line(FULL, { model: 'opus' })).toBe(`T-1: from your type payments: client Codex, model gpt-5, effort low; ${own}.`);
+    expect(start({ client: 'codex' }, { model: 'opus' }).model).toBeNull();
+    expect(line({ client: 'codex' }, { model: 'opus' })).toBe(`T-1: from your type payments: client Codex; ${own}.`);
+    expect(start({ model: 'opus' }, { model: 'haiku' })).toMatchObject({ model: 'haiku', from: 'task' });
+  });
+
   it('what the type leaves out comes from the settings, and the leader as client is a choice too', () => {
     expect(start({ effort: 'low' }, {}, settings)).toMatchObject({ client: 'antigravity', model: 'gemini-x', from: 'Routing' });
     expect(start({ client: 'codex' }, {}, { clientRoutes: { build: { client: 'codex', model: 'gpt-6' } } })).toMatchObject({ client: 'codex', model: 'gpt-6', from: 'Routing' });
