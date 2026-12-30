@@ -214,6 +214,17 @@ describe('queueFindings (pure)', () => {
       expect(JSON.stringify(reg.entries[0])).toBe(plan);
     });
 
+    it('a closed plan with the same title as an open finding: the report counts on the open one', () => {
+      const reg = start('Slow query');
+      reg.entries.push({ id: 'PL-X-1', title: 'Faster pages', project: 'app', priority: 'later', priority_set_by: 'agent', maturity: 'idea' });
+      expect(P.combineTogether(reg, 'PL-X-1', [ONE]).error).toEqual([]);
+      reg.entries[0].title = 'Slow query';
+      const built = [{ id: 'A-9', status: 'done', plan: 'PL-X-1' }];
+      expect(report(reg, 'slow query', 'A-2', {}, built)).toMatchObject({ created: true, entry: { id: 'PL-FINDING-2' } });
+      expect(report(reg, 'slow query', 'A-3', {}, built)).toMatchObject({ duplicate: 'PL-FINDING-2', finding: true });
+      expect(reg.entries.map((p) => p.id)).toEqual(['PL-X-1', 'PL-FINDING-2']);
+    });
+
     it('named_by: the finished tasks that name a new finding in the title or mission, by its whole id', () => {
       const reg = start('Slow query', 'Lost row');
       for (let i = 3; i <= 10; i++) report(reg, `Other ${i}`, 'A-1');

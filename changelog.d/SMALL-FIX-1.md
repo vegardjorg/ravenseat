@@ -1,0 +1,1 @@
+Fixed: a yes with a number taken away ("yes to all - 2") approves nothing by itself, a quoted question after a list is seen, `explain` agrees with `fill` when a task waits for triage, and a failed start on another machine leaves no wrong mark.

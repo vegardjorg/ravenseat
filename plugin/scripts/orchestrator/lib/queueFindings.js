@@ -103,13 +103,13 @@ function closedAfter(entry, tasks = []) {
 }
 
 /**
- * The entry a report with this title belongs to: the live one with the title, or the one a finding with the title was
- * combined into (undefined when that one carries no finding, as after a combine from before joinFinding).
+ * The entry a report with this title belongs to: the live one with the title (an open one before a closed one), or the one a
+ * finding with the title was combined into (undefined when that one carries no finding, as after a combine from before joinFinding).
  */
-function entryFor(reg, key) {
+function entryFor(reg, key, tasks) {
   const entries = reg.entries ?? [];
-  const live = entries.find((p) => findingKey(p.title) === key);
-  if (live) return live;
+  const live = entries.filter((p) => findingKey(p.title) === key);
+  if (live.length) return live.find((p) => !closedAfter(p, tasks)) ?? live[0];
   let at = Object.values(reg.archive ?? {}).find((p) => p?.finding && p.merged_to && findingKey(p.title) === key);
   for (const seen = new Set(); at?.merged_to && !seen.has(at.merged_to); at = reg.archive[at.merged_to]) {
     const to = entries.find((p) => p.id === at.merged_to);
@@ -154,7 +154,7 @@ function recordFinding(reg, input, ctx = {}) {
   const files = input.files ?? [];
   const task = input.task ?? null;
   const causes = [...new Set((input.causes ?? []).filter(Boolean))];
-  const same = entryFor(reg, key);
+  const same = entryFor(reg, key, ctx.tasks);
   if (same && !same.finding) return { error: [], warnings: [], entry: same, duplicate: same.id, finding: false };
   const again = same ? closedAfter(same, ctx.tasks) : null;
   // A plan that took a finding in keeps its own priority and maturity: once it is closed, a new report is a new finding.

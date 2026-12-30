@@ -120,6 +120,17 @@ describe('a task that never takes a slot by itself: the reason is named, not a f
     expect(r).toMatchObject({ verdict: 'blocked', lines: ['Blocked: it waits for a triage verdict (ravenseat triage).'] });
     expect(explain(free({})).verdict).toBe('ready: starts at the next fill');
   });
+
+  it('another task waits for a triage verdict: explain says ready for exactly the tasks fill starts, and counts no place for it', () => {
+    const q = queue({ wants: ['src/TOP.ts'] });
+    q.limits.maxConcurrent = 2;
+    const io = { L, now: NOW, skip: new Set(['TOP']) };
+    const starts = L.selectNext(q, NOW, { skip: io.skip }).map((v: Any) => v.id);
+    expect(starts).toEqual(['X']);
+    const ready = ['TOP', 'X', 'Y'].filter((id) => EX.explainTask(q, id, io).verdict.startsWith('ready'));
+    expect(ready).toEqual(starts);
+    expect(EX.explainTask(q, 'Y', io).lines.join('\n')).toContain('Place 2 of 2');
+  });
 });
 
 describe('the text is as before', () => {
