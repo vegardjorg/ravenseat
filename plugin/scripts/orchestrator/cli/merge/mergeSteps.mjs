@@ -925,7 +925,11 @@ export async function mergeSteps({
       // Green, but the run changed tracked files (or saw uncommitted ones): the merge is in, so the base is unverified,
       // never green. Settled whatever the base gate commands are: they would run on the changed files.
       const head = git(['rev-parse', '--verify', 'HEAD']);
-      const own = gateRowsNow().filter((e) => e?.sha === head && e.kind === 'quick' && Date.parse(e.time) >= stepStarted - 1000).at(-1);
+      const own = gateRowsNow().filter((e) => {
+        const at = Date.parse(e?.time);
+        // A row with an unreadable time counts as this run's, so its clean false is heard.
+        return e?.sha === head && e.kind === 'quick' && (!Number.isFinite(at) || at >= stepStarted - 1000);
+      }).at(-1);
       const why = notCleanWhy(own, r.out);
       if (why) {
         setNoVerdict('they changed tracked files, or the checkout had uncommitted ones');
