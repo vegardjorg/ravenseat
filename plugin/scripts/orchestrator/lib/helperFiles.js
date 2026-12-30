@@ -102,6 +102,30 @@ const LOCK_WAIT_MS = 10_000;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/** The most findings of the scan that a dialog shows for one agent file. */
+const NOTES_MAX = 20;
+const oneLine = (s) => String(s).replace(/[\p{C}\s]+/gu, ' ').trim();
+
+/**
+ * What a dialog shows of a plugin's agent file before the yes: { name, file, tools, level, notes, sha256 }. notes: the red and
+ * yellow findings of the scan, a short line each, red first. sha256 is the same with either kind of line end.
+ */
+function agentFacts({ name, file }, data) {
+  const HS = require('./helperScan.js');
+  const text = data.toString('utf8');
+  const { level, findings } = HS.scanHelper(text);
+  const tools = HS.readFrontmatter(text.split(/\r?\n/)).entries.filter((e) => e.key === 'tools').map((e) => (e.list ? e.list.join(', ') : e.value));
+  const found = ['red', 'yellow'].flatMap((l) => findings.filter((f) => f.level === l)).map((f) => `${f.level}, line ${f.line}: ${oneLine(f.text)}`);
+  return {
+    name,
+    file,
+    tools: oneLine(tools.join(', ')) || 'every tool',
+    level,
+    notes: found.length > NOTES_MAX ? [...found.slice(0, NOTES_MAX), `${found.length - NOTES_MAX} more`] : found,
+    sha256: sha256(Buffer.from(text.replace(/\r\n/g, '\n'), 'utf8')),
+  };
+}
+
 /** The custom helpers in queue.json that a plugin brought. */
 const broughtBy = (queue, plugin) =>
   Object.entries(isObject(queue?.helpers) ? queue.helpers : {})
@@ -186,7 +210,7 @@ function setPluginReviewers(plugin, wanted, { root, folder, config = {}, yes = f
       ...(yes && !red ? { approved_sha256: sha, approved_path: copy.rel, approved_by: `the yes to the plugin ${plugin}`, approved_at: at, approved_scan: { ...summary, forced: false } } : {}),
     };
     if (helpers[name].approved_sha256 !== sha) lines.push(approveLine(name, copy.rel, sha, red));
-    else if (copy.hash !== sha) lines.push(`The reviewer ${name} is approved (${copy.rel}). Claude Code reads it at the next session start, or when you open /agents.`);
+    else if (copy.hash !== sha) lines.push(`The reviewer ${name} is approved (${copy.rel}${scan.counts.yellow ? `, with the yellow findings of its scan: ${scan.counts.yellow}` : ''}). Claude Code reads it at the next session start, or when you open /agents.`);
   };
 
   try {
@@ -208,4 +232,4 @@ function setPluginReviewers(plugin, wanted, { root, folder, config = {}, yes = f
   return lines;
 }
 
-module.exports = { sha256, insideRoot, fileHash, currentHashes, verifiedSetup, pluginAgentNames, readSource, setPluginReviewers };
+module.exports = { sha256, insideRoot, fileHash, currentHashes, verifiedSetup, pluginAgentNames, readSource, AGENT_BYTES, agentFacts, setPluginReviewers };

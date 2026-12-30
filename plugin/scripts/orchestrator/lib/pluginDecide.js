@@ -455,8 +455,10 @@ function chooseModels(queue, ids, o) {
   if (r.value === null) return got;
   const chosen = [];
   for (const t of open) {
-    const answer = Object.hasOwn(r.value, t.id) ? r.value[t.id] : {};
+    let answer = Object.hasOwn(r.value, t.id) ? r.value[t.id] : {};
     const client = answer.client == null || ownClient(t, o.config) ? null : answer.client;
+    // The user's own client stays, and a model that was named for another client is not one for it.
+    if (answer.client != null && client === null && answer.client !== clientOf(t)) answer = { ...answer, model: null };
     const error = (client === null ? null : clientError(client, t, o)) ?? choiceError(answer, namesOf(t, client ?? undefined));
     if (error) got.lines.push(standardLine('model', r.by, error, t.id));
     const choice = error ? {} : { ...(client ? { client } : {}), ...Object.fromEntries(['model', 'effort'].filter((k) => answer[k] != null && !t[k]).map((k) => [k, answer[k]])) };

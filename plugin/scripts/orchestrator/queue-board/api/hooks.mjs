@@ -315,12 +315,14 @@ function pluginFacts(p, env, every = null) {
     pagesProblem: pagesProblem(p),
     issues: p.issues ? { run: p.issues.run.join(' '), every: require('../../lib/issueSources.js').intervalOf({ chosen: every, plugin: p.issues.every }).every } : null,
     env: p.env.map((e) => ({ ...e, set: typeof env[e.name] === 'string' && env[e.name] !== '' })),
-    brings: brings(p),
   };
 }
 
-/** The task types and the agent files a plugin brings, for the page. */
-const brings = (p) => ({ types: Object.entries(p.types ?? {}).map(([name, t]) => ({ name, base: PM.clean(t.base) })), reviewers: p.reviewers });
+/** What a look says of the task types and the agent files a plugin brings, for the page: the same as the terminal's dialog. */
+const brings = ({ plugin, agents }) => ({
+  types: Object.entries(plugin.types ?? {}).map(([name, t]) => ({ name, base: PM.clean(t.base), changes: require('../../lib/taskTypes.js').changeLines(t) })),
+  reviewers: agents.map(({ name, file, tools, level, notes }) => ({ name, file, tools, level, notes })),
+});
 
 /** The time between two fetches of issues that the user chose for a plugin, or null. */
 function chosenEvery(folder, name) {
@@ -450,6 +452,7 @@ function lookAnswer(look, env, fileCount) {
   return {
     ok: true,
     ...pluginFacts(look.plugin, env),
+    brings: brings(look),
     source: PF.shown(look.source),
     commit: look.commit,
     fileCount,
@@ -494,7 +497,7 @@ const PLUGIN_ACTIONS = {
     const changes = plan.changes.map((c) => ({ ...c, rel: PF.shown(c.rel), diff: c.diff.map(mask) }));
     return {
       status: 200,
-      answer: { ok: true, name: b.name, upToDate: false, version: look.plugin.version, from: plan.from, commit: look.commit, digest: PF.digestOf(plan.files), mayBeFork: look.mayBeFork === true, changes, events: look.plugin.events, laterEvents: look.plugin.laterEvents, issues: plan.hadIssues ? null : pluginFacts(look.plugin, o.env).issues, given, fresh: plan.fresh, later: plan.later, leftOut: plan.leftOut.map(PF.shown), edited, on: plan.on, brings: brings(look.plugin) },
+      answer: { ok: true, name: b.name, upToDate: false, version: look.plugin.version, from: plan.from, commit: look.commit, digest: PF.digestOf(plan.files), mayBeFork: look.mayBeFork === true, changes, events: look.plugin.events, laterEvents: look.plugin.laterEvents, issues: plan.hadIssues ? null : pluginFacts(look.plugin, o.env).issues, given, fresh: plan.fresh, later: plan.later, leftOut: plan.leftOut.map(PF.shown), edited, on: plan.on, brings: brings(look) },
     };
   },
   async update(b, o) {

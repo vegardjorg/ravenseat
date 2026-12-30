@@ -390,10 +390,15 @@ const forkWarning = (l) =>
   l.mayBeFork ? el('p', { class: 'plugin-warning', text: 'This commit may come from a fork of that repository: GitHub shows the commits of forks at the same address, and this one was not found on its main branch.' }) : null;
 
 /** The task types and reviewers a plugin brings. on: the answer here turns it on or keeps it on, and so approves its agent files. */
-const bringsText = (b, on) => [
-  b?.types.length ? el('p', { text: `Task types it brings: ${b.types.map((t) => `${t.name} (on top of ${t.base})`).join(', ')}.` }) : null,
-  b?.reviewers.length ? el('p', { class: 'plugin-warning', text: `Reviewers it brings, as agent files: ${b.reviewers.map((r) => `${r.name} (${r.file})`).join(', ')}.${on ? ` ${on} also approves these files. One that changes later needs a new yes.` : ''}` }) : null,
-];
+const bringsText = (b, on) => {
+  const part = (head, lines) => [el('p', { text: head }), lines.length ? el('ul', { 'aria-label': head }, lines.map((text) => el('li', { text }))) : null];
+  const red = b?.reviewers.some((r) => r.level === 'red');
+  return [
+    (b?.types ?? []).map((t) => part(`Task type ${t.name}, on top of ${t.base}`, t.changes)),
+    (b?.reviewers ?? []).map((r) => part(`Reviewer ${r.name}, an agent file (${r.file})`, [`tools: ${r.tools}`, `scan: ${r.level}`, ...r.notes])),
+    b?.reviewers.length && on ? el('p', { class: 'plugin-warning', text: `${on} also approves these agent files as reviewers${red ? ', except one with a red scan' : ''}. One that changes later needs a new yes.` }) : null,
+  ].flat(2);
+};
 
 /** Said with the yes when the dialog named agent files: the server approves none without it. */
 const showedAgents = (l) => (l.brings?.reviewers.length ? { agents: true } : {});

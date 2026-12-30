@@ -511,7 +511,31 @@ function cannotTurnOn(plugin) {
   return null;
 }
 
-/** Reads one source as far as the dialog needs it: the commit and the manifest, nothing else. */
+/** The address of one file of a plugin on GitHub, at exactly the commit in `at`. */
+const rawUrl = (src, at, rel) =>
+  `https://raw.githubusercontent.com/${src.owner}/${src.repo}/${at.commit}/${[...(at.dir ? at.dir.split('/') : []), ...rel.split('/')].map(encodeURIComponent).join('/')}`;
+
+/** What the dialog shows of the plugin's agent files (lib/helperFiles.js agentFacts). dataOf: a file's bytes, or null. */
+async function agentsOf(plugin, dataOf) {
+  const out = [];
+  for (const r of plugin.reviewers) {
+    const data = await dataOf(r.file);
+    if (!data) refuse(`The agent file ${r.file} is missing`);
+    out.push(require('./helperFiles.js').agentFacts(r, data));
+  }
+  return out;
+}
+const dataIn = (files) => (rel) => files.find((f) => f.rel === rel)?.data ?? null;
+
+/** One agent file of a link, read before the yes. */
+const agentFrom = (l, io) => async (rel) => {
+  const r = await get(rawUrl(l.src, l, rel), { accept: 'text/plain', max: require('./helperFiles.js').AGENT_BYTES, what: rel, fetchImpl: io.fetchImpl });
+  if (r.status === 404) return null;
+  if (r.status !== 200) refuse(statusLine(r.status, l.source));
+  return r.body;
+};
+
+/** Reads one source as far as every look needs it: the commit and the manifest. */
 async function look(text, { root, cwd = process.cwd(), io = {} }) {
   const limits = { ...LIMITS, ...io.limits };
   const src = parseSource(text, { root, cwd });
@@ -526,9 +550,7 @@ async function look(text, { root, cwd = process.cwd(), io = {} }) {
     body = fs.readFileSync(file, 'utf8');
   } else {
     at = await resolveCommit(src, io);
-    const rel = [...(at.dir ? at.dir.split('/') : []), PM.MANIFEST_FILE].map(encodeURIComponent).join('/');
-    const url = `https://raw.githubusercontent.com/${src.owner}/${src.repo}/${at.commit}/${rel}`;
-    const r = await get(url, { accept: 'text/plain', max: limits.manifestBytes, what: PM.MANIFEST_FILE, fetchImpl: io.fetchImpl });
+    const r = await get(rawUrl(src, at, PM.MANIFEST_FILE), { accept: 'text/plain', max: limits.manifestBytes, what: PM.MANIFEST_FILE, fetchImpl: io.fetchImpl });
     if (r.status === 404) refuse(`${src.source} has no ${PM.MANIFEST_FILE} at commit ${at.commit}, so it is not a Ravenseat plugin. Is the plugin in a folder of the repository? Then use the link to that folder`);
     if (r.status !== 200) refuse(statusLine(r.status, src.source));
     body = r.body.toString('utf8');
@@ -539,7 +561,7 @@ async function look(text, { root, cwd = process.cwd(), io = {} }) {
 
 /**
  * All files of what was looked at, from exactly that commit, checked: the manifest must be the one that was shown.
- * Answers { files, leftOut }; leftOut: the private files of a source folder that are not taken along.
+ * Answers { files, leftOut, agents }; leftOut: the private files of a source folder that are not taken along; agents: agentsOf.
  */
 async function fetchFiles(l, io) {
   const limits = { ...LIMITS, ...io.limits };
@@ -563,9 +585,7 @@ async function fetchFiles(l, io) {
   if (!manifest || JSON.stringify(readManifest(manifest.data.toString('utf8'), l.source).raw) !== JSON.stringify(l.raw))
     refuse(`${PM.MANIFEST_FILE} in the fetched files is not the one that was shown`);
   if (!files.some((f) => f.rel === l.plugin.script)) refuse(`The script ${l.plugin.script} is missing`);
-  const agent = l.plugin.reviewers.find((r) => !files.some((f) => f.rel === r.file));
-  if (agent) refuse(`The agent file ${agent.file} is missing`);
-  return { files, leftOut: leftOut.sort() };
+  return { files, leftOut: leftOut.sort(), agents: await agentsOf(l.plugin, dataIn(files)) };
 }
 
 // ---- queue.config.json -------------------------------------------------------------------------------------------------
@@ -868,19 +888,20 @@ function checkFree(name, { root, configFile }) {
 const HERE_ALREADY = (name) => `${PM.PLUGIN_DIR}/${name} is already there with other files, and it is never overwritten. Move or delete it first`;
 
 /**
- * The look before an add. Reads the commit and the manifest only.
+ * The look before an add. Reads the commit, the manifest and the agent files it names, nothing else of a link.
  * @param {string} text a GitHub link or a folder
  * @param {{ root: string, configFile: string, cwd?: string, io?: { fetchImpl?: Function, limits?: object } }} o
  * @returns {Promise<{ ok: true, look: { source: string, commit: string|null, plugin: object, powers: object[],
- *   cannotTurnOn: string|null, digest: string|null } } | { ok: false, line: string }>} plugin: pluginManifest.checkManifest's
- *   fields; digest: the hash of a folder's files (null for a link, whose commit says it)
+ *   cannotTurnOn: string|null, digest: string|null, agents: object[] } } | { ok: false, line: string }>} plugin:
+ *   pluginManifest.checkManifest's fields; agents: agentsOf; digest: the hash of a folder's files (null for a link, whose commit says it)
  */
 const lookUp = step(async (text, o) => {
   const l = await look(text, o);
   checkFree(l.plugin.name, o);
   // A folder has no commit that holds its files, so the yes is bound to all of them as they are now.
-  const digest = l.src.folder ? digestOf(filesFromFolder(l.src.folder, { ...LIMITS, ...o.io?.limits }, { leftOut: [] })) : null;
-  return { look: { ...l, digest } };
+  const files = l.src.folder ? filesFromFolder(l.src.folder, { ...LIMITS, ...o.io?.limits }, { leftOut: [] }) : null;
+  const agents = await agentsOf(l.plugin, files ? dataIn(files) : agentFrom(l, o.io ?? {}));
+  return { look: { ...l, digest: files && digestOf(files), agents } };
 });
 
 /** What the record keeps of the yes to a plugin's task types (pluginManifest.js pluginTypes compares it), or nothing. */
@@ -914,9 +935,9 @@ const addPlugin = step(async (l, { on, may = [], agents = false }, { root, confi
   const given = on ? checkMay(l.powers, may) : [];
   if (on && l.cannotTurnOn) refuse(`${name} cannot be turned on: ${l.cannotTurnOn}. It can be added and left off`);
   checkFree(name, { root, configFile });
-  const { files, leftOut } = await fetchFiles(l, io);
+  const { files, leftOut, agents: fetched } = await fetchFiles(l, io);
   const digest = digestOf(files);
-  if (l.digest && l.digest !== digest) refuse(`The files in ${shown(l.source)} are not the ones you were shown any more: look at it again`);
+  if ((l.digest && l.digest !== digest) || JSON.stringify(fetched) !== JSON.stringify(l.agents)) refuse(`The files in ${shown(l.source)} are not the ones you were shown any more: look at it again`);
   tidyUp(name, root, checkFree(name, { root, configFile })); // again: the fetch took time
   const asked = askable(l).map((p) => p.power);
   const save = () => saveConfig(name, { root, configFile, io }, { on, more: given, record: { on, may: given, asked, source: l.source, commit: l.commit, digest, ...typesOf(l.plugin) } });
@@ -955,7 +976,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
   const settled = !missing && !fresh.length && (!l.plugin.types || record.types === PM.typesMark(l.plugin.types));
   const upToDate = { upToDate: true, look: l, given, edited: now.edited };
   if (settled && l.commit && l.commit === record.commit) return upToDate;
-  const { files, leftOut } = await fetchFiles(l, io);
+  const { files, leftOut, agents } = await fetchFiles(l, io);
   if (settled && !l.commit && digestOf(files) === record.digest) return upToDate;
   const installed = now.files?.find((f) => f.rel === PM.MANIFEST_FILE);
   let was = null;
@@ -966,7 +987,7 @@ const planUpdate = step(async (name, { root, configFile, io = {} }) => {
   }
   return {
     upToDate: false,
-    look: l,
+    look: { ...l, agents },
     files,
     leftOut,
     record,
@@ -1201,10 +1222,10 @@ const timeLogLines = (events) =>
 const issuesText = (issues) => `${issues.run.join(' ')}, by itself every ${require('./issueSources.js').intervalOf({ plugin: issues.every }).every} while it is on`;
 
 /** The task types and agent files a plugin brings, as the dialog and an update name them, or none. yes: what approves the files. */
-const bringsLines = (p, yes) => [
-  ...Object.entries(p.types ?? {}).map(([name, t]) => `  Task type: ${name}, on top of ${shown(PM.clean(t.base))}`),
-  ...p.reviewers.map((r) => `  Reviewer: ${r.name}, an agent file (${r.file})`),
-  ...(p.reviewers.length && yes ? [`  ${yes} also approves these agent files as reviewers. One that changes later needs a new yes.`] : []),
+const bringsLines = ({ plugin: p, agents }, yes) => [
+  ...Object.entries(p.types ?? {}).flatMap(([name, t]) => [`  Task type: ${name}, on top of ${shown(PM.clean(t.base))}`, ...require('./taskTypes.js').changeLines(t).map((c) => `    ${c}`)]),
+  ...agents.flatMap((r) => [`  Reviewer: ${r.name}, an agent file (${r.file})`, `    tools: ${r.tools}`, `    scan: ${r.level}`, ...r.notes.map((n) => `      ${n}`)]),
+  ...(agents.length && yes ? [`  ${yes} also approves these agent files as reviewers${agents.some((r) => r.level === 'red') ? ', except one with a red scan' : ''}. One that changes later needs a new yes.`] : []),
 ];
 
 /** The trusted-source dialog as text. The board shows the same facts. */
@@ -1221,7 +1242,7 @@ function dialogLines(l, { env = process.env } = {}) {
   if (p.issues) lines.push(`  Fetches issues: ${issuesText(p.issues)}`);
   if (p.poll) lines.push(`  On a timer: every ${p.poll} seconds while it is on`);
   for (const e of p.env) lines.push(`  Environment: ${e.name}${e.required ? ' (required)' : ''}${env[e.name] ? '' : ', not set'}${e.help ? `: ${e.help}` : ''}`);
-  lines.push(...bringsLines(p, l.cannotTurnOn ? null : 'Your answer here, when it turns the plugin on,'));
+  lines.push(...bringsLines(l, l.cannotTurnOn ? null : 'Your answer here, when it turns the plugin on,'));
   if (l.powers.length) lines.push('Powers it asks for:', ...powerLines(l.powers));
   lines.push('The plugin runs with your rights on this machine.');
   if (l.cannotTurnOn) lines.push(`It cannot be turned on now: ${l.cannotTurnOn}.`);
@@ -1237,7 +1258,7 @@ function updateLines(plan) {
   const [events, later] = [l.plugin.events, l.plugin.laterEvents].map((list) => list.filter((e) => !plan.had.includes(e)));
   if (events.length + later.length) lines.push(`  New events: ${eventText(events, later)}`, ...timeLogLines(events));
   if (l.plugin.issues && !plan.hadIssues) lines.push(`  New: fetches issues: ${issuesText(l.plugin.issues)}`);
-  lines.push(...bringsLines(l.plugin, plan.on ? 'Your answer here' : null));
+  lines.push(...bringsLines(l, plan.on ? 'Your answer here' : null));
   if (!plan.changes.length) lines.push('No file is different.');
   for (const c of plan.changes) lines.push(`  ${c.change} ${shown(c.rel)}`);
   for (const c of plan.changes) lines.push('', `--- ${shown(c.rel)} (${c.change})`, ...c.diff);

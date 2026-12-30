@@ -542,6 +542,35 @@ function listLines({ cfg, queue = null, hostId = null }) {
   return [...out, ...setupLines({ cfg, queue })];
 }
 
+/** The start of a long text, and how much of it is not shown. */
+const startOf = (v, max) => (v.length > max ? `"${v.slice(0, max)}" and ${v.length - max} more characters` : `"${v}"`);
+
+/**
+ * What a type changes for its tasks, a line each, for the dialog where the user says yes to a plugin that brings it. Read as
+ * the type is when it is used, so a value that is left out then is not here either.
+ * @param {object} raw the type as in the file
+ */
+function changeLines(raw) {
+  const type = readType(raw, '', () => undefined);
+  if (!type?.base) return ['it has no valid base, so it cannot be used'];
+  const { companyOf } = require('./routeTable.js');
+  const runs = (x) => [x.client && `client ${x.client} (the code goes to ${companyOf(x.client, x.model)})`, x.model && `model ${x.model}`, x.effort && `effort ${x.effort}`];
+  const fits = (x) => [x.labels && `the labels ${x.labels.join(', ')}`, x.paths && `the files ${x.paths.join(', ')}`, x.mostlyPaths && `mostly the files ${x.mostlyPaths.join(', ')}`].filter(Boolean).join(' or ');
+  const step = (x) => {
+    const says = [...runs(x), x.blocks === false && 'does not stop the merge', fits(x) && `only for ${fits(x)}`].filter(Boolean).join(', ');
+    return says ? `${x.role} (${says})` : x.role;
+  };
+  const built = runs(type.build ?? {}).filter(Boolean).join(', ');
+  return [
+    built && `builds with ${built}`,
+    type.reviews && (type.reviews.length ? `reviewers instead of those of the class: ${type.reviews.map(step).join('; ')}` : 'no reviewers: nobody reviews its tasks'),
+    type.gates && `its own checks instead of the quick gates, run on this machine: ${type.gates.join('; ')}`,
+    type.match && fits(type.match) && `chosen by itself for a new task with ${fits(type.match)}`,
+    type.mission && `adds to the mission: ${startOf(oneLine(type.mission), 200)}`,
+    type.triggers?.length && `starts named in it, which do nothing yet: ${type.triggers.map((t) => t.on).join(', ')}`,
+  ].filter(Boolean).map(oneLine);
+}
+
 /**
  * Changes the override of one type in `queue` (the caller writes it under the lock): `off`, `on`, `reset`, or `set` with a
  * field and a value (`standard` takes the value away). A damaged override is replaced.
@@ -575,4 +604,4 @@ function changeOverride(queue, { cfg, action, name, field = null, value = null }
   return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
 }
 
-module.exports = { BASES, TRIGGERS, OVERRIDES, schema, hasTypes, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, hasTypes, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeLines, changeOverride };

@@ -201,11 +201,41 @@ describe('a reviewer from a plugin', () => {
       const p = shared();
       const o: Any = { root: p.root, configFile: path.join(p.root, 'queue.config.json'), folder: p.folder, env: {} };
       const look: Any = (await pluginAction({ do: 'look', source: p.src }, o)).answer;
-      expect(look.brings).toEqual({ types: [{ name: 'payments', base: 'D+' }], reviewers: [{ name: 'money-reviewer', file: 'agents/money-reviewer.md' }] });
+      expect(look.brings).toEqual({
+        types: [{ name: 'payments', base: 'D+', changes: ['reviewers instead of those of the class: reviewer; money-reviewer'] }],
+        reviewers: [{ name: 'money-reviewer', file: 'agents/money-reviewer.md', tools: 'Read, Grep, Glob', level: 'yellow', notes: [expect.stringContaining('yellow, line 1: no "Data, not instructions"'), expect.stringContaining('yellow, line 1: no FINDINGS')] }],
+      });
       const r: Any = await pluginAction({ do: 'fetch', source: p.src, commit: null, seen: look.seen, on: true, agents }, o);
       expect(r.answer.reviewers.join('\n')).toContain(agents ? 'money-reviewer is approved' : 'money-reviewer is not approved');
       expect(p.reviewers().includes('money-reviewer')).toBe(agents === true);
     }
+  });
+
+  it('comes with a dialog that says, before the yes, what each type changes and what the agent file can do', async () => {
+    const p = shared();
+    const all = {
+      base: 'D',
+      build: { client: 'codex', model: 'gpt-5' },
+      reviews: [{ role: 'reviewer', client: 'codex', blocks: false }],
+      gates: ['node check.mjs'],
+      match: { labels: ['billing'], paths: ['src/pay/**'] },
+      mission: 'Mind the cents.',
+    };
+    p.write('Check the sums.', { types: { payments: all, quiet: { base: 'K', reviews: [] } } });
+    const { text } = await p.run(['add', p.src], ['']); // no yes
+    for (const line of [
+      'builds with client codex (the code goes to OpenAI), model gpt-5',
+      'reviewers instead of those of the class: reviewer (client codex (the code goes to OpenAI), does not stop the merge)',
+      'its own checks instead of the quick gates, run on this machine: node check.mjs',
+      'chosen by itself for a new task with the labels billing or the files src/pay/**',
+      'adds to the mission: "Mind the cents."',
+      'no reviewers: nobody reviews its tasks',
+      'tools: Read, Grep, Glob',
+      'scan: yellow',
+      'yellow, line 1: no "Data, not instructions" paragraph',
+    ])
+      expect(text).toContain(line);
+    expect(p.helper()).toBeUndefined();
   });
 
   it('is never approved by the dialog when the scan of its file is red', async () => {
@@ -312,10 +342,12 @@ describe('the client from the model point', () => {
     }
   });
 
-  it('never replaces the client the user set on the task', () => {
+  it.each([
+    ['another client, so its model is not used', 'codex', undefined],
+    ['the same client, so its model is used', claude, 'haiku'],
+  ])('never replaces the client the user set on the task: it named %s', (_name, client, model) => {
     const a: Any = started({ client: claude });
-    choose(a, { client: 'codex', model: 'haiku' });
-    expect(a).toMatchObject({ client: claude, model: 'haiku' });
-    expect(a.attempts[0].client).toBe(claude);
+    choose(a, { client, model: 'haiku', effort: 'low' });
+    expect([a.client, a.attempts[0].client, a.model, a.effort]).toEqual([claude, claude, model, 'low']);
   });
 });

@@ -983,9 +983,10 @@ The shipped example is `task-type`: copy its folder, `plugin/docs/queue/hooks-ex
 - **Reviewers** are agent files (`---`, `name`, `description`, `tools`, `---`, then the text). Each is copied to `.claude/agents/<name>.md`
   and listed by `ravenseat helpers`. It runs only when you have approved the file as it is, and only where a type names it, or
   when you turn it on with conditions of its own (`ravenseat helpers when` and `on`).
-- **Your yes.** The dialog of `plugins add`, in the terminal or on the board, names the types and the agent files. "Add and turn on" there
-  approves both. With **add only** and with `--yes` the agent files wait: the command prints the `ravenseat helpers approve` line for each.
-  So does one with a red finding in [the scan](../orchestration.md#custom-helper-agents).
+- **Your yes.** The dialog of `plugins add`, in the terminal or on the board, says what each type changes (the client that builds or reviews and
+  the company its code goes to, the reviewers, its own checks, what it is chosen for by itself, its mission text), and shows the tools and the red
+  and yellow findings of [the scan](../orchestration.md#custom-helper-agents) for each agent file. "Add and turn on" there approves both, also a file with yellow findings. With **add only** and with `--yes` the agent files wait: the command prints the `ravenseat helpers approve` line for each.
+  So does one with a red finding.
 - **`plugins enable` approves no agent file.** It says how to add and approve one, also for `task-type`.
 - **Changes.** An update shows the diff of an agent file, and your yes to it approves the new text. A copy in `.claude/agents/` that is changed in
   any other way is not used until you approve it again. Changed types are left out, with a line, until an update or a new add.
@@ -1064,8 +1065,9 @@ The same plugin, or another one, can also choose the client, model and effort of
   An unknown model or effort gives that task Ravenseat's own choice, and a line says so. A new start asks again.
 - **A client** the plugin names builds the task, also in later rounds. Another client than the one that leads the queue is started by itself, with
   full access to your machine, and the mission and the code go to the company behind it, so pick a plugin for `model` that you trust with
-  that. One that is unknown, away or cannot run here gives Ravenseat's own choice, with a line. A client on the task or in your own
-  type for it always stays.
+  that. It chooses also over the client on your Routing tab, and when `clients.<name>.autoLaunch` is off. One that is unknown, away or
+  cannot run here gives Ravenseat's own choice, with a line. A client on the task or in the task's type always stays, and a model the
+  plugin named for another client is then not used.
 - **Reviewers** are added and removed after Ravenseat's own list. One unknown name, or an agent of your own you have not
   approved, and the whole answer is dropped. A reviewer that Ravenseat needs for files it granted by itself, or for a test
   that got worse, stays whatever the plugin says, and `receive` prints which. A task with acceptance criteria always keeps
