@@ -77,7 +77,7 @@ export async function deliverPreflight({ id, o, branch, tip, stop }) {
   if (!PRF.isSent(o, tip)) {
     // Also before the gates: a finding is told at once, and the owner's yes to one is taken here.
     const from = git(['rev-parse', '-q', '--verify', `${TRACK_BASE}^{commit}`]);
-    if (from && outboundOrStop({ id, branch, tip, from, ask: true })) liftReceiveSecret(id, o);
+    if (from && outboundOrStop({ id, tip, from, ask: true })) liftReceiveSecret(id, o);
     return null;
   }
   if (pr) return `${LABEL} ALREADY OPEN: ${id}: ${pr.url} holds ${branch} at ${tip.slice(0, 12)}. Nothing new to send; your team reviews and merges it on GitHub.`;
@@ -135,7 +135,7 @@ function liftReceiveSecret(id, o) {
  * owner's recorded yes let the findings through. `ask`: before the gates, where this call's own yes is taken; the check
  * right before the push only reads the record.
  */
-function outboundOrStop({ id, branch, tip, from, ask = false }) {
+function outboundOrStop({ id, tip, from, ask = false }) {
   const kept = shareDetail({ root: GIT_ROOT, folder: FOLDER, cfg: CONFIG, from, to: tip });
   if (kept) die(`${LABEL}: ${id}: ${kept} Nothing was sent.`);
   if (CONFIG.secretScan?.enabled === false) return false;
@@ -225,7 +225,7 @@ export async function deliverPullRequest({ id, o, branch, trackTip: tip, allowGu
   guardsOrStop({ id, branch, tip, allowGuard });
   const from = git(['rev-parse', '-q', '--verify', `${TRACK_BASE}^{commit}`]);
   if (!from) die(`${LABEL}: ${id}: ${TRACK_BASE} is not here. Run git fetch ${remote}, then ${CLI} merge ${id} again. Nothing was sent.`);
-  outboundOrStop({ id, branch, tip, from });
+  outboundOrStop({ id, tip, from });
   const text = textOrStop({ o, tip, repo, gate, doneRan });
   if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) !== tip)
     die(`${LABEL}: ${id}: ${branch} moved after the checks. Nothing was sent; run ${CLI} receive ${id}, then ${CLI} merge ${id}.`);
