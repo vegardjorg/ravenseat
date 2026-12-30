@@ -818,7 +818,7 @@ async function cmdSecurityCheck() {
   if (to === 'off' && !byOwner)
     die(
       `ISSUES: with the security check off, the text of every issue from ${source} goes straight to the agent, and nothing looks for hidden instructions first. ` +
-        `So the owner says it: do they trust everyone who can write there? Nothing changed. With their line: ${CLI} issues security-check ${source} off --by owner --owner-said "<their line, word for word>"`,
+        `Nothing changed. Tell the owner that and ask in chat, as the only question: "Turn off the security check for ${source}?" On a yes or ja: ${CLI}issues security-check ${source} off --by owner --owner-said "<their line, word for word>"`,
     );
   const { guardWeakening, logWeakened } = await import('./settings.mjs');
   const w = guardWeakening(TRUSTED_KEY, next, { now: CONFIG.issues?.check?.trusted, confirmed: byOwner });

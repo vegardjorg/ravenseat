@@ -7,7 +7,7 @@
 
 const { ownerLineKey, plainWords, splitSaid, readingOf, SECRET_FLAG, sendsBranch, secretCodes } = require('./ownerSaid.js');
 const { valuesOf } = require('./calls.js');
-const { idWords, callIds, lineTokens, lineNamesCall, allowFlags, commandWordsBeforeIds, namesId, BARE_ASSENTS, LINE_VERBS, askedIds, ownWords, hasQuestionMark, quotesQuestion } = require('./ownerLine.js');
+const { idWords, callIds, lineTokens, lineNamesCall, allowFlags, commandWordsBeforeIds, namesId, BARE_ASSENTS, LINE_VERBS, askedIds, ownWords, hasQuestionMark, quotesQuestion, asksCheckOff } = require('./ownerLine.js');
 
 // ---- OWNER-YES-1 (owner 17.12): the hidden row approvals.assent, loose (the setting's default) or rigid ----------------
 
@@ -427,6 +427,7 @@ function yesCovers(line, call, { ids = [], files = [], trusted = false, stopped 
     const asked = line?.loose?.asked ?? line?.asked;
     if (typeof asked !== 'string') return false;
     const name = String(call?.name ?? '').toLowerCase();
+    if (trusted && name === 'issues') return yesToCheckOff(line, call, asked);
     if (trusted) {
       const { askedQuestions } = require('./ownerCall.js');
       const words = [...lineTokens(trustWords(call))];
@@ -630,7 +631,7 @@ function mergeYesLack(line, call, { stopWhy = null, short = false } = {}) {
       const hits = answeredBy(yes, call, ids);
       if (!hits.length) return null; // a yes for another task: the general text
       if (!codeFits(call, hits.map((x) => x.item.text).join('\n'))) return 'does not name the code in --reading, and no other';
-      return hits.every((x) => answersAlarm(x, asked)) ? `does not ask only if the possible secret in ${ids[0].toUpperCase()} is a false alarm` : 'takes only yes or ja, with no advice against it, or "as recommended" when every advice beside it is a yes';
+      return hits.every((x) => answersYes(x, asked)) ? `does not ask only if the possible secret in ${ids[0].toUpperCase()} is a false alarm` : 'takes only yes or ja, with no advice against it, or "as recommended" when every advice beside it is a yes';
     }
     const lack = plainLack(yes, asked, call, ids);
     if (lack) return lack;
@@ -666,10 +667,10 @@ const codeFits = (call, text) => secretCodes(text).length === 1 && secretCodes(t
 /** The text for advicesIn without its reply hint, so that neither the hint nor italics hide an advice beside them. */
 const bareAdvice = (t) => t.replace(/[*_]/g, '').replace(NO_BRANCH, ' ').replace(/\b(?:reply|svar)\s*:/gi, ' ');
 /**
- * Do the owner's words answer "is it a false alarm?"? "Ok" and "do it" may accept another proposal, so they never do. "As
- * recommended" does when every advice in the text, a quoted one too, starts with a yes.
+ * Are the owner's words a plain yes to the question? "Ok" and "do it" may accept another proposal, so they never are. "As
+ * recommended" is when every advice in the text, a quoted one too, starts with a yes.
  */
-function answersAlarm({ item, said: words }, asked) {
+function answersYes({ item, said: words }, asked) {
   const said = words.replace(/ (?:please|thanks|thank you|(?:tusen )?takk)(?= |$)/g, '');
   if (/^(?:yes|ja)(?: (?:to|til))?$/.test(said)) return !adviceStops({ upToNext: bareAdvice(item.upToNext) }, bareAdvice(asked), false);
   const advice = advicesIn(bareAdvice(asked));
@@ -683,10 +684,17 @@ function answersAlarm({ item, said: words }, asked) {
 function yesToFalseAlarm(line, call, ids) {
   const asked = line?.loose?.asked ?? line?.asked;
   const [hit, ...more] = answeredBy(yesTo(line.text, askedItems(asked), 'merge'), call, ids);
-  if (ids.length !== 1 || !hit || more.length || answersSeveral([hit], asked) || !answersAlarm(hit, asked)) return false;
+  if (ids.length !== 1 || !hit || more.length || answersSeveral([hit], asked) || !answersYes(hit, asked)) return false;
   const [text = ''] = sentencesOf(hit.item);
   const own = text.replace(ownId(ids[0]), '§');
   return [...askedNames([hit.item], call, ids).keys()].join() === ids[0] && codeFits(call, text) && own !== text && ASKS_FALSE_ALARM.test(own);
+}
+
+/** Is the owner's line a plain yes to one question, if the security check of the source in this `issues` call is to be off? */
+function yesToCheckOff(line, call, asked) {
+  const [hit, ...more] = yesTo(line.text, askedItems(asked), 'issues');
+  if (!hit || hit.only || more.length || answersSeveral([hit], asked) || !answersYes(hit, asked)) return false;
+  return asksCheckOff(sentencesOf(hit.item)[0], call, true);
 }
 
 // OWNER-LINE-LLM-1 (owner 17.12): the hold-back reading (lineHoldsBack: "wait with X-1", "not T-2") is gone. Meaning is

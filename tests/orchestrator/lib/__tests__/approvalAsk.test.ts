@@ -3880,25 +3880,71 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
 describe('issues security-check: only the owner\'s own line turns the check of a source off, with approvals.ask off', () => {
   const R = 'raven' + 'seat';
   const now = Date.parse('2026-12-30T12:00:00Z');
-  const LINE = 'turn off the security check for github, only my team writes there';
+  const LINE = 'yes, turn off the security check for github';
   const at = (text: string, minutes = 1, asked?: string) => ({ text, key: 'u-1', at: now - minutes * 60_000, ...(asked ? { asked, loose: { asked } } : {}) });
   const guard = (line: object | null, more: object = {}) => {
     const spent = new Set<string>();
     const ownerSpend = (key: string) => (spent.has(key) ? 'spent' : Boolean(spent.add(key)));
-    return (words: string) => AA.overrideFinding(`${R} issues ${words}`, { ask: false, ownerAssent: 'loose', queueWork: true, boardPort: 2000, now, ownerLine: () => line, ownerSpend, ...more })?.decision ?? 'free';
+    const finding = (words: string) => AA.overrideFinding(`${R} issues ${words}`, { ask: false, ownerAssent: 'loose', queueWork: true, boardPort: 2000, now, ownerLine: () => line, ownerSpend, ...more });
+    return Object.assign((words: string) => finding(words)?.decision ?? 'free', { finding });
   };
   const off = (said: string, words = 'security-check github off') => `${words} --by owner --owner-said "${said}"`;
-  const ASKED = 'Issues security-check github off?';
+  const ASKED = 'Turn off the security check for github?';
+  const ADVISED = `With it off, nothing looks for hidden instructions.\n${ASKED}\nRec: yes, because only your team writes there.\nReply: ja / nei`;
 
-  it('a real line passes, by itself or as a yes to the question that names the source', () => {
-    expect(guard(at(LINE))(off(LINE))).toBe('allow');
-    expect(guard(at('ja', 1, ASKED))(off('ja'))).toBe('allow');
+  it.each([
+    ['the request', LINE],
+    ['the request, the other way round', 'please switch the security check for github off'],
+    ['the request in Norwegian', 'slå av sikkerhetssjekken for github'],
+    ['a yes', 'ja', ASKED],
+    ['a yes with thanks', 'ja takk', ADVISED],
+    ['as recommended', 'som anbefalt', ADVISED],
+  ])('%s passes once; the same line again is refused with the question', (_n, said, asked = undefined) => {
+    const g = guard(at(said, 1, asked));
+    expect([g(off(said)), g(off(said))]).toEqual(['allow', 'deny']);
+    expect(g.finding(off(said))?.reason).toContain(ASKED);
+  });
+
+  it('a yes passes with approvals.assent rigid too, and the question is the one the guard gives', () => {
+    expect(guard(at('ja', 1, ASKED), { ownerAssent: 'rigid' })(off('ja'))).toBe('allow');
+    expect(guard(at('hello there')).finding(off(LINE))?.reason).toContain(`"${ASKED}"`);
+  });
+
+  it.each([
+    ["I wouldn't turn off the security check for github"],
+    ["you shouldn't turn off the security check for github"],
+    ['wait before you turn off the security check for github'],
+    ['the security check for github was off yesterday'],
+    ['nicht turn off the security check for github'],
+    ['turn off the security check for github tomorrow'],
+    ['turn off the security check for github?'],
+  ])('a line with any other word asks, with the ready question: %s', (said) => {
+    const f = guard(at(said)).finding(off(said));
+    expect(f?.decision).toBe('ask');
+    expect(f?.reason).toContain(ASKED);
+  });
+
+  it('a call with no owner message in the chat asks; a request with a newer message after it does not count', () => {
+    expect(guard(null)(off(LINE))).toBe('ask');
+    const newer = { ...at('no, keep it'), loose: { asked: null, earlier: [{ text: LINE, key: 'u-0', at: now - 120_000 }] } };
+    expect(guard(newer)(off(LINE))).toBe('ask');
+  });
+
+  it.each([
+    ['an ok', 'ok', ASKED],
+    ['a yes with a condition', 'ja, men vent til i morgen', ASKED],
+    ['as recommended with no advice', 'som anbefalt', ASKED],
+    ['as recommended when the advice is no', 'som anbefalt', `${ASKED}\nRec: no, strangers write there.`],
+    ['a yes to two questions', 'ja', `Merge T-1?\n\n${ASKED}`],
+    ['a yes to a question with more in it', 'ja', 'Turn off the security check for github and linear?'],
+    ['a yes to the opposite question', 'ja', 'Should I not turn off the security check for github?'],
+  ])('%s asks', (_n, said, asked) => {
+    expect(guard(at(said, 1, asked))(off(said))).toBe('ask');
   });
 
   it.each([
     ['a made-up line', at('hello there'), off(LINE)],
     ['a line about another source', at('turn off the security check for linear'), off('turn off the security check for linear')],
-    ['a line that says no', at("don't turn off the security check for github"), off("don't turn off the security check for github")],
     ['a yes to a question about another source', at('ja', 1, ASKED.replace('github', 'linear')), off('ja')],
     ['the session\'s own reading of a line', at('fine by me'), `${off('fine by me')} --reading "security-check github off because 'fine by me'"`],
     ['a last word known only at run time', at('hello'), off('hello', 'security-check github $TO')],

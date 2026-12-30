@@ -11,7 +11,7 @@ const { TAIL, MERGE, valueOf, idsOf, callAt, overrideOf, ownerFlagOf, OWNER_ANSW
 const { OWNER_SAID_FLAG, readingOf, readingBindsLine, flagOwnerCall, ownerLineKey, splitSaid, SECRET_FLAG, sendsBranch, secretCall, secretCodes, secretQuestion } = require('./ownerSaid.js');
 const { groupsOf } = require('./setup.js');
 const { CHAT_PATH_NOTE } = require('./awayBridge.js');
-const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags, otherCommands } = require('./ownerLine.js');
+const { callIds, readingCovers, lineNamesCall, assentNamesCall, applyFileIds, readApplyFile, unnamedFileIds, allowFlags, otherCommands, checkOffQuestion } = require('./ownerLine.js');
 const { assentMode, ASSENT_KEEP_MS, ASSENT_WORDS, looseAssentNamesCall, answerLines, yesCovers, mergeYesLack, choiceAsked, trustWords, lineMode } = require('./assent.js');
 const { grantText, GRANT_TOKEN, ALWAYS_RULES, QUEUE_WORK_TOKEN, queueWorkNote, coveringGroup, answerGroup, keptRule, trustCall, unsafeNeighbour, bulkDecideBlocked, recommendedOwnerCall, grantDialogOn, GRANT_DIALOG_NOTE, grantFiles } = require('./grants.js');
 const { bareOwnerLine, callKey, variantKey, ownerLineFrom, recordedOwnerAnswer, addOnly, protectedGrant, questionGrantFiles, questionGrantMarked, lineOwnerCall, chatCall, ownerLineSpentDeny, ownerFlagLineDeny, guardStop } = require('./ownerCall.js');
@@ -836,8 +836,9 @@ function lineIsOld(line, now) {
   return now - at > ASSENT_KEEP_MS || at > now + ASSENT_KEEP_MS;
 }
 
-/** SECRET-YES-1: the question a merge past a found secret needs a yes to, or null for any other call. */
+/** The one question a merge past a found secret, or turning a source's security check off, needs a yes to; null for any other call. */
 function secretAsk(call) {
+  if (call?.name === 'issues') return checkOffQuestion(call);
   const [id, ...more] = callIds(call).ids;
   return sendsBranch(call) && allowFlags(call).includes(SECRET_FLAG) && id && !more.length ? secretQuestion(String(id).toUpperCase(), readingOf(call)) : null;
 }
@@ -1032,7 +1033,7 @@ function ownerMissingText(call, why, names = [], line = null, files = []) {
     old: `the owner's newest chat line is over 30 minutes old: ${ask}`,
     trust: `a trust-setting call passes only on the owner's own answer to a question that names it (never on --reading): ${ask}`,
     file: `${names[0]}${why === 'file' ? fileCallText(call, names[0], line) : ''}`,
-    quote: "its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: quote the line word for word, all of it",
+    quote: `its --owner-said is not one of the owner's whole chat lines of the last 30 minutes: quote the line word for word, all of it${secretAsk(call) ? `. If it is no yes to this, ${ask}` : ''}`,
     part: names[0],
     quotes: `${SINGLE_QUOTES_WHY}: ${SINGLE_QUOTES_FIX}`,
     ids: 'the guard cannot read which questions it answers: give them as one literal list, --ids "Q-1,Q-2"',
@@ -1295,6 +1296,7 @@ function findingOf(
       // call) keeps the one dialog.
       const mixed = ownerCall && unsafeBeside(c);
       const trusted = trustCall(call);
+      const checkOff = trusted && call.name === 'issues'; // passes once, on the owner's newest line only
       // OWNER-GUARD-NODIALOG-1 (FR-91): a merge --allow-guard / --allow-unreviewed passes on the owner's fresh line,
       // once per line and call; otherwise it is a deny with a pointer, never the dialog and never a pass on a note.
       const flagCall = flagOwnerCall(call, o);
@@ -1343,8 +1345,8 @@ function findingOf(
       // follow-up question does not make it stale. The model states its reading; the owner's words are logged with it.
       // OWNER-ASK-FIX-1 (FR-216): a several-line answer counts per line, so one whole line of it is a quote of the owner too.
       // SECRET-YES-1: for a secret only the newest line, whole: a newer word of the owner always ends an older yes.
-      const whole = newest ? [newest, ...(secret ? [] : (newest.loose?.earlier ?? []).map(asLine))] : [];
-      const cands = secret ? whole : whole.flatMap((x) => [x, ...answerLines(x.text).map((text) => ({ text, key: x.key, ...(Number.isFinite(x.at) ? { at: x.at } : {}) }))]);
+      const whole = newest ? [newest, ...(secret || checkOff ? [] : (newest.loose?.earlier ?? []).map(asLine))] : [];
+      const cands = secret || checkOff ? whole : whole.flatMap((x) => [x, ...answerLines(x.text).map((text) => ({ text, key: x.key, ...(Number.isFinite(x.at) ? { at: x.at } : {}) }))]);
       // OWNER-LINE-PLAIN-1 r2: the owner line the --owner-said quotes whole, else a fresh one it quotes only a part of.
       const raw = hasSaid ? splitSaid((call.args ?? []).map(String)).raw : null;
       const quotedLine = cands.find((x) => sameOwnerLine(raw, x.text)) ?? null;
@@ -1383,7 +1385,7 @@ function findingOf(
       const stop = flagCall && !secret && newest && !byLine && !byReading ? guardStop(call, newest, { taskOf, tipOf }) : null;
       const stopped = stop?.open === true;
       const onNewest =
-        (loose || secret) && itsChoice && !byLine && newest != null && !lineIsOld(newest, now) &&
+        (loose || secret || checkOff) && itsChoice && !byLine && newest != null && !lineIsOld(newest, now) &&
         (autoSaid || sameOwnerLine(raw, newest.text) || answerLines(newest.text).some((l) => sameOwnerLine(raw, l))) &&
         lineOwnerCall(said(newest.text), o, protectedPaths, false);
       const byYes = onNewest && !isBulk && yesCovers(newest, call, { ids: yesIds, files, trusted, stopped });
@@ -1431,7 +1433,7 @@ function findingOf(
         ? null
         : byAssent
           ? `${line.key}\u0000assent`
-          : byLoose || secret || (byYes && !isGrant)
+          : byLoose || secret || checkOff || (byYes && !isGrant)
             ? looseKey() // for a secret too: one owner line sends one commit, whatever else the call or its --reading says
             : isGrant
               ? // Two questions of one round may grant one task two files, so a short yes spends per task and files.
@@ -1463,7 +1465,7 @@ function findingOf(
       }
       // LOCK-GUARD-1 (item 2, owner 17.12 freshness rule): a fresh line has no one-use rule for local reversible queue
       // calls: the same call on the same owner line runs again, silently (git push keeps its own one use in lib/pushGuard.js).
-      if (named && line && !isGrant && !flagCall) {
+      if (named && line && !isGrant && !flagCall && !checkOff) {
         pass(null);
         continue;
       }
@@ -1536,7 +1538,7 @@ function findingOf(
       // mixed line. approvals.ownerLine ask brings the dialog back.
       if (addOnly(call, o, protectedPaths) && !mixed && modeOf(ownerLineMode) !== 'ask') continue;
       // r6 (item 3): a trust-setting call on a line that does not name it asks even where no allow rule covers it.
-      if (!covering && !(trustCall(call) && line)) continue;
+      if (!covering && !checkOff && !(trusted && line)) continue;
       // DIALOG-ZERO-1 (owner 18.12, "no dialogs"): an owner call the line cannot confirm names what is missing first in
       // its reason; NO-DIALOG-1 (lib/noDialog.js held, approvals.dialog off, the default) makes the ask a deny that keeps
       // it, and approvals.dialog on, away mode and approvals.ownerLine ask keep their handling of the ask.
