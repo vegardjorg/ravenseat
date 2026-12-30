@@ -114,6 +114,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
 | `team` | `worktree.created`, `before.merge`, `after.push`, `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
+| `fair-share` | `agent.*`, `gate.finished`, `task.status-changed` | one number of running tasks for all your projects on this PC, in equal parts, and what one does not use is lent to the others, see [Several projects on one PC](../fair-share.md) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
@@ -491,7 +492,7 @@ how well it is tried, and how to check it. In the commands, write the plugin's n
 
 **Turn any of them off** with `ravenseat plugins disable <name>`. It stops from then on and its files stay. What it has already sent,
 moved or approved is not taken back. For one that uses a token, also revoke the token at the service when you no longer need it.
-`ravenseat plugins remove <name>` also deletes the folder of `discord`, `jira`, `linear`, `machines`, `ntfy`, `slack`, `team` and `telegram`. The others are one file in
+`ravenseat plugins remove <name>` also deletes the folder of `discord`, `fair-share`, `jira`, `linear`, `machines`, `ntfy`, `slack`, `team` and `telegram`. The others are one file in
 `.ravenseat/hooks/`: delete it yourself.
 
 ### Checks before a merge
@@ -565,6 +566,12 @@ What a message can and cannot do is the same for all three: [Answers from a chat
   File paths outside the project are left out.
 - With no contact your own work goes on, and `team status` says what is wrong. A `team` command that did not get through says so: run it again.
 - Run `ravenseat team leave` before you turn the plugin off for good: it hands back your open tasks and removes the copy.
+
+### Several projects on one PC
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `fair-share` | `"pluginDecides": { "slots": "fair-share" }` in each project | writes counts and the project's name and folder to `~/.ravenseat/fair-share/`. **Changes how many tasks run at once.** Sends nothing | local | `ravenseat fair-share status` after a fill in each project |
 
 ## The folder
 
