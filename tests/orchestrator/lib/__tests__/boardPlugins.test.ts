@@ -1197,6 +1197,20 @@ describe('add from link', () => {
     expect(($('plugin-link') as HTMLInputElement).value).toBe('');
   });
 
+  it('shows what a type changes and what an agent file can do, and only then says with the yes that it did', async () => {
+    await board();
+    const brings = {
+      types: [{ name: 'payments', base: 'D+', changes: ['builds with client codex (the code goes to OpenAI)'] }],
+      reviewers: [{ name: 'sums', file: 'agents/sums.md', tools: 'Read, Bash', level: 'yellow', notes: ['yellow, line 4: unrestricted Bash'] }],
+    };
+    onPlugin = () => ({ body: look({ powers: [], brings }) });
+    await lookUp();
+    for (const part of ['payments', 'the code goes to OpenAI', 'agents/sums.md', 'tools: Read, Bash', 'line 4: unrestricted Bash', 'also approves these agent files']) expect(text(dialog())).toContain(part);
+    button('Add and turn on', dialog()).click();
+    await settle();
+    expect(sent('fetch')[0].body).toMatchObject({ on: true, agents: true });
+  });
+
   it('shows owner-answer unticked, with a line that says so', async () => {
     await board();
     onPlugin = () => ({ body: look({ powers: [{ power: 'owner-answer', why: null, what: 'takes messages as yours', known: true }, { power: 'approve', why: null, what: 'x', known: true }] }) });

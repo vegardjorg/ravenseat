@@ -275,7 +275,7 @@ const entryNames = (p) => (p.events.length || p.laterEvents.length ? p.events : 
 const eventsText = (p) => p.events.join(', ') || 'no event';
 
 /** How to try a plugin that no event runs, as a sentence. */
-const tryText = (p) => (p.commands.length ? `Try it with: ravenseat ${p.name} ${p.commands[0].name}` : 'Its panels and pages are on the board');
+const tryText = (p) => (p.commands.length ? `Try it with: ravenseat ${p.name} ${p.commands[0].name}` : p.types && !p.panels.length && !p.pages.length ? 'Its task types are in: ravenseat types' : 'Its panels and pages are on the board');
 
 /** The sample by name, or null. */
 function sampleFor(name) {
@@ -638,6 +638,10 @@ function noticeLines(p) {
   if (p.paused) lines.push(`Paused, ${watches ? 'gets no events' : 'its commands are refused'}: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
   if (p.poll) lines.push(`On a timer: it is run every ${p.poll} seconds while it is on, also when the queue is quiet, so the background reader stays running.`);
   if (p.issues) lines.push(`An issue source: while it is on, ${p.issues.run.join(' ')} is run to fetch issues for the board's Issues page (ravenseat issues every ${p.name} <time> sets how often).`);
+  for (const [name, t] of Object.entries(p.types ?? {}))
+    lines.push([`Task type it brings while it is on: ${name}, on top of ${PM.clean(t.base)}`, ...require('./taskTypes.js').changeLines(t)].join('. '));
+  // Turning a plugin on is no yes to its agent files: only the add dialog, which names them, and helpers approve are.
+  for (const r of p.reviewers ?? []) lines.push(`Brings the reviewer ${r.name}, which runs only when you have approved it. See ravenseat helpers; when it is not there: ravenseat helpers add ${HOOK_DIR}/${p.name}/${r.file}, then ravenseat helpers approve ${r.name}`);
   if (p.older) lines.push(p.older);
   lines.push(...clashLines(p.name, p.clash), ...unsetLines(p.missingEnv));
   if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);

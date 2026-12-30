@@ -172,9 +172,16 @@ function namedSteps(steps, { cfg, queue, say }) {
   return out.length ? out : undefined;
 }
 
+/** Where a type is written, as `types` shows it. */
+const sourceOf = (row) => (row.plugin ? `plugin ${row.plugin}` : 'queue.config.json');
+
+/** Is there a type at all, the project's own or one a plugin that is on brings? */
+const hasTypes = (cfg) => (isObject(cfg?.taskTypes) && Object.keys(cfg.taskTypes).length > 0) || require('./pluginManifest.js').pluginTypes(cfg).types.length > 0;
+
 /**
- * The project's types, checked, with the override of queue.json on top. A name whose type cannot be used has `type`
- * null and says why in `broken`. `from` says which file each of client, model and effort is from.
+ * The project's types, then those of the plugins that are on (lib/pluginManifest.js pluginTypes; their rows have `plugin`),
+ * checked, with the override of queue.json on top. A name whose type cannot be used has `type`
+ * null and says why in `broken`. `from` says where each of client, model and effort is from.
  * @param {{ cfg: object, queue?: object|null }} o
  * @returns {{ types: Map<string, { type: object|null, base: string|null, off: boolean, broken: string|null, from: object }>, problems: { name: string|null, text: string }[] }}
  */
@@ -183,11 +190,20 @@ function typesOf({ cfg, queue = null }) {
   const problems = [];
   const own = cfg?.taskTypes;
   if (own != null && !isObject(own)) problems.push({ name: null, text: 'the setting taskTypes must be an object, so no type is read' });
-  for (const [name, raw] of Object.entries(isObject(own) ? own : {})) {
+  const brought = require('./pluginManifest.js').pluginTypes(cfg);
+  problems.push(...brought.problems.map((t) => ({ name: null, text: t })));
+  const mine = Object.entries(isObject(own) ? own : {}).map(([name, raw]) => ({ name, raw, plugin: null }));
+  for (const { name, raw, plugin } of [...mine, ...brought.types]) {
     if (COMMENT.test(name)) continue;
+    // The project's own type wins without a word, since the user wrote it. Between two plugins the first one wins.
+    if (plugin && types.has(name)) {
+      const first = types.get(name).plugin;
+      if (first) problems.push({ name, text: `the plugins ${first} and ${plugin} both bring it, so the one from ${first} is used` });
+      continue;
+    }
     const at = problems.length;
     const bad = (t) => void problems.push({ name, text: `${t}, so it is left out` });
-    const row = { type: null, base: null, off: false, broken: null, from: {} };
+    const row = { type: null, base: null, off: false, broken: null, from: {}, ...(plugin ? { plugin, setsReviews: raw.reviews != null } : {}) };
     if (shippedName(name)) row.broken = 'the name is one of the built-in types';
     else if (name.trim().toLowerCase() === NONE) row.broken = 'the name none means a task without a type';
     else if (!NAME.test(name)) row.broken = 'the name must be 1 to 40 lower case letters, digits and dashes';
@@ -202,7 +218,7 @@ function typesOf({ cfg, queue = null }) {
     }
     // One line for a type that cannot be used: what else is wrong in it changes nothing.
     if (row.broken) problems.splice(at, Infinity, { name, text: `${row.broken}, so its tasks run as their class` });
-    for (const key of OVERRIDES) if (row.type?.build && Object.hasOwn(row.type.build, key)) row.from[key] = 'queue.config.json';
+    for (const key of OVERRIDES) if (row.type?.build && Object.hasOwn(row.type.build, key)) row.from[key] = sourceOf(row);
     types.set(name, row);
   }
   override(queue?.taskTypes, types, problems);
@@ -295,8 +311,8 @@ function reviewsOf(task, { cfg, queue, round = null, lines = [] }) {
 /** Does the task's type decide the reviews of round `round`, also when none of them can be used (reviewsOf is then null)? */
 function setsReviews(task, { cfg, queue, round = null }) {
   if (require('./reviewItems.js').stepsOf(task, round)) return true;
-  const type = typeOf(task, { cfg, queue });
-  return Boolean(type) && cfg?.taskTypes?.[type.name]?.reviews != null;
+  const row = rowOf(task, { cfg, queue });
+  return Boolean(row?.type) && !row.off && (row.plugin ? row.setsReviews : cfg?.taskTypes?.[row.type.name]?.reviews != null);
 }
 
 /**
@@ -334,7 +350,7 @@ function missionOf(task, o) {
 
 /** Does a type in use name a client? Then a task that names the leading client says something (lib/clientRoutes.js choosesTasks). */
 function namesClient(cfg) {
-  if (!isObject(cfg?.taskTypes)) return false;
+  if (!hasTypes(cfg)) return false;
   return [...typesOf({ cfg, queue: savedQueue(cfg) }).types.values()].some((row) => !row.off && row.type?.build?.client);
 }
 
@@ -426,7 +442,7 @@ function fitting(task, usable) {
  * @returns {string[]} one line per task that a type fits or that has no files to go by, and one per fault in a `match`
  */
 function matchNew(tasks, { cfg, queue = null, byHand = [], cli = 'ravenseat' }) {
-  if (!isObject(cfg?.taskTypes) || !Object.keys(cfg.taskTypes).length) return [];
+  if (!hasTypes(cfg)) return [];
   const { types, problems } = typesOf({ cfg, queue });
   const usable = [...types.values()].filter((row) => row.type?.match && !row.off).map((row) => row.type);
   const lines = [];
@@ -554,10 +570,39 @@ function listLines({ cfg, queue = null, hostId = null }) {
     const { name: _name, base, build = {}, ...rest } = row.type;
     out.push(`  ${name}: on top of ${base}${row.off ? ', turned off (queue.json)' : ''}`);
     out.push(...listed(OVERRIDES.filter((k) => Object.hasOwn(build, k)).map((k) => [k, build[k], row.from[k]])));
-    out.push(...listed(Object.entries(rest).map(([k, v]) => [k, valueText(v), 'queue.config.json'])));
+    out.push(...listed(Object.entries(rest).map(([k, v]) => [k, valueText(v), sourceOf(row)])));
   }
   if (!types.size) out.push('No types of your own (taskTypes in queue.config.json).');
   return [...out, ...setupLines({ cfg, queue })];
+}
+
+/** The start of a long text, and how much of it is not shown. */
+const startOf = (v, max) => (v.length > max ? `"${v.slice(0, max)}" and ${v.length - max} more characters` : `"${v}"`);
+
+/**
+ * What a type changes for its tasks, a line each, for the dialog where the user says yes to a plugin that brings it. Read as
+ * the type is when it is used, so a value that is left out then is not here either.
+ * @param {object} raw the type as in the file
+ */
+function changeLines(raw) {
+  const type = readType(raw, '', () => undefined);
+  if (!type?.base) return ['it has no valid base, so it cannot be used'];
+  const { companyOf } = require('./routeTable.js');
+  const runs = (x) => [x.client && `client ${x.client} (the code goes to ${companyOf(x.client, x.model)})`, x.model && `model ${x.model}`, x.effort && `effort ${x.effort}`];
+  const fits = (x) => [x.labels && `the labels ${x.labels.join(', ')}`, x.paths && `the files ${x.paths.join(', ')}`, x.mostlyPaths && `mostly the files ${x.mostlyPaths.join(', ')}`].filter(Boolean).join(' or ');
+  const step = (x) => {
+    const says = [...runs(x), x.blocks === false && 'does not stop the merge', fits(x) && `only for ${fits(x)}`].filter(Boolean).join(', ');
+    return says ? `${x.role} (${says})` : x.role;
+  };
+  const built = runs(type.build ?? {}).filter(Boolean).join(', ');
+  return [
+    built && `builds with ${built}`,
+    type.reviews && (type.reviews.length ? `reviewers instead of those of the class: ${type.reviews.map(step).join('; ')}` : 'no reviewers: nobody reviews its tasks'),
+    type.gates && `its own checks instead of the quick gates, run on this machine: ${type.gates.join('; ')}`,
+    type.match && fits(type.match) && `chosen by itself for a new task with ${fits(type.match)}`,
+    type.mission && `adds to the mission: ${startOf(oneLine(type.mission), 200)}`,
+    type.triggers?.length && `starts named in it, which do nothing yet: ${type.triggers.map((t) => t.on).join(', ')}`,
+  ].filter(Boolean).map(oneLine);
 }
 
 /**
@@ -593,4 +638,4 @@ function changeOverride(queue, { cfg, action, name, field = null, value = null }
   return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
 }
 
-module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, hasTypes, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeLines, changeOverride };

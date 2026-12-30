@@ -403,7 +403,7 @@ export function cmdAdd() {
   // A task nobody chose a type for gets the first that fits: on the files as they are now, and before the checks below
   // read its class.
   const typeMatch = [];
-  if (Object.keys(CONFIG.taskTypes ?? {}).length) {
+  if (TT.hasTypes(CONFIG)) {
     types ??= { cfg: CONFIG, queue: read() };
     typeMatch.push(...TT.matchNew(newOnes, { ...types, byHand, cli: CLI }));
   }

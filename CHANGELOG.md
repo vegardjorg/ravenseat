@@ -57,6 +57,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - OpenCode, Grok and an agent of your own can do the external review when you name them (they have no sandbox), and one agent for it can have a model and an effort of its own (Routing tab, or `ravenseat route adversarial <client> [model] [--effort <level>]`). The company of OpenCode is read from the model's name, and the result says when it cannot be told. Not yet tried with the real programs.
 - A task type can choose its reviewers, each with its own client, model and effort and whether it can stop the merge, and its own gates.
 - The same reviewer can review a delivery twice, for example on two providers. Give a review step of a task type a `name`; the merge waits for both reports, and each finding says which of the two it is from.
+- A plugin can bring task types and reviewers of its own. The dialog when you add it names them, your yes covers them, and an agent file that changes needs a new yes. The model decision of a plugin can also choose the client.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
