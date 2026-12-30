@@ -144,7 +144,7 @@ describe('acceptance 1: an agent added in settings runs a task and a review, wit
   });
 
   it('two projects on one computer do not see each other\'s, and a task whose agent is removed says so and waits', () => {
-    const first = process.env.QUEUE_CONFIG;
+    const first = project({ clients: { gemini: { acp: GEMINI } } });
     project({ clients: { goose: { acp: { command: 'goose', args: ['acp'] } } } });
     expect(CL.clientIds()).toEqual([...SHIPPED, 'goose']);
     expect(CL.source({ client: 'gemini' })).toBeNull();

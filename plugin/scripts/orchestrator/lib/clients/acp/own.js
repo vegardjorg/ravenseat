@@ -18,7 +18,6 @@ const MAX_LIST = 50;
 const TAKEN = Object.freeze(['standard']);
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-// eslint-disable-next-line no-control-regex
 const oneLine = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v);
 const fullPath = (p) => path.win32.isAbsolute(p) || path.posix.isAbsolute(p);
 
