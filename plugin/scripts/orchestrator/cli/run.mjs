@@ -954,9 +954,11 @@ function startTask(id, { away, spare }) {
   // The checks before a task starts (PS-1..3, lib/startChecks.js), as at add: warnings only, the task has started.
   for (const l of startCheckLines(r)) console.log(l);
   // The agent line from the descriptor: the effort by class (K and U medium, D and D+ high) and the adapter's agent.
-  // A plain start names no model of its own; one a plugin or the task's own type chose is named (PLUGIN-DECIDE-2).
+  // A plain start names no model of its own; one a plugin or the task's own type chose is named (PLUGIN-DECIDE-2), and so is the
+  // effort of the choice on the Routing tab.
   const asked = RT.modelFor(routed, { cfg: CONFIG });
-  const route = routed.plugin_model || asked.ownType?.model || asked.ownType?.effort ? asked : {};
+  const ofChoice = asked.effortFrom === 'Routing' ? { effort: asked.effort, explicitEffort: asked.explicitEffort } : {};
+  const route = routed.plugin_model || asked.ownType?.model || asked.ownType?.effort ? asked : ofChoice;
   const d = descriptorOf(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id, ...route });
   console.log(CL.worker(d.client).startLine(d));
   if (a.includes('--force') || CLN.launchable(r, CONFIG).ok)

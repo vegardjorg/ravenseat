@@ -435,7 +435,7 @@ function shippedLines(base, cfg, hostId) {
   const choice = require('./taskFields.js').clientChoice(task, { cfg, hostId });
   const kind = base === 'U' ? 'investigate' : 'build';
   // The same function a start uses, so a model the client does not take is not shown.
-  const { model, effort, explicitEffort, from: modelFrom } = require('./routeTable.js').modelFor(task, { cfg, hostId });
+  const { model, effort, explicitEffort, from: modelFrom, effortFrom } = require('./routeTable.js').modelFor(task, { cfg, hostId });
   const from = (set, key) => (set ? key : 'built in');
   const reviewers = Array.isArray(cfg?.reviewers?.[base]) ? cfg.reviewers[base] : [];
   const changed = JSON.stringify(reviewers) !== JSON.stringify(STANDARD.reviewers[base]);
@@ -444,7 +444,7 @@ function shippedLines(base, cfg, hostId) {
     ...listed([
       ['client', choice.client ?? 'the one that leads the queue', from(choice.client, `clientRoutes.${kind}`)],
       ['model', model ?? "the client's default", from(model, modelFrom === 'Routing' ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
-      ['effort', effort, from(explicitEffort, 'models')],
+      ['effort', effort, from(explicitEffort, effortFrom ? `clientRoutes.${kind}` : 'models')],
       ['reviews', reviewers.map(valueText).join(', ') || 'none', from(changed, `reviewers.${base}`)],
     ]),
   ];

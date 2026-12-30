@@ -173,7 +173,7 @@ function reviewFile(prompt, role, client) {
 function fallbackOf(x, host, { root, review }, d) {
   if (!host?.helper) return null;
   const role = roleOf(x);
-  const { model: _named, ...own } = x; // the model that was named is the other client's
+  const { model: _named, effort: _level, ...own } = x; // the model and effort that were named are the other client's
   try {
     const access = accessOf(host.helper, d.findProgram(host.helper.program, { script: host.helper.script }), root, d);
     return { client: host.id, ...host.helper.settings({ ...own, role, root }), ...access, input: inputOf(x, host.helper, access.note), report_file: reportOf(x, host.id, review) };
@@ -286,10 +286,11 @@ function startHelpers(agents, { root, cfg = {}, review = true, kind }, deps = {}
   const plan = agents.map((given) => {
     const route = routeOf(given, { ...ctx, clients });
     const adapter = starterFor({ ...deps, ...ctx, x: given });
-    // `named` keeps the text of a client nobody named as it was. A model is only there when the route has one.
-    const x = { ...given, ...(route?.client ? { named: true } : {}), ...(route?.model ? { model: route.model } : {}) };
+    // `named` keeps the text of a client nobody named as it was. A model and an effort are only there when the route has one.
+    const effort = route?.effort ? { effort: route.effort } : {};
+    const x = { ...given, ...(route?.client ? { named: true } : {}), ...(route?.model ? { model: route.model } : {}), ...effort };
     const away = Boolean(adapter) && adapter.id !== host.id;
-    return { given, x, adapter, away, host: away && hostRuns ? host : null, instead: route?.problem ?? null };
+    return { given, x, effort, adapter, away, host: away && hostRuns ? host : null, instead: route?.problem ?? null, wrongEffort: route?.effortProblem ?? null };
   });
 
   const runs = new Map();
@@ -303,7 +304,8 @@ function startHelpers(agents, { root, cfg = {}, review = true, kind }, deps = {}
   }
   start(plan.filter((p) => p.again && p.adapter));
 
-  const notes = [];
+  // A wrong effort is no reason for another client. One that runs elsewhere after all has its own line.
+  const notes = plan.filter((p) => p.wrongEffort && !p.instead).map((p) => `ROUTE ${p.x.id ?? roleOf(p.x)}: ${p.wrongEffort}, so it runs on ${p.adapter?.id ?? host.id} with its usual effort.`);
   const own = [];
   for (const p of plan.filter((q) => !q.adapter)) {
     const name = p.x.id ?? roleOf(p.x);
@@ -312,11 +314,11 @@ function startHelpers(agents, { root, cfg = {}, review = true, kind }, deps = {}
     // The host's adapter says which model names its agents take: it keeps one of those and drops any other.
     else if (x.model && x.model !== p.given.model && host.dispatch({ model: x.model }).model !== x.model) {
       notes.push(`ROUTE ${name}: ${host.id} starts no agent with the model ${x.model}, so it runs on ${host.id} with its usual model.`);
-      x = p.given;
+      x = { ...p.given, ...p.effort };
     }
     own.push(x);
   }
-  if (!runs.size && !notes.length && own.every((x, i) => x.model === agents[i].model)) return null;
+  if (!runs.size && !notes.length && own.every((x, i) => x.model === agents[i].model && x.effort === agents[i].effort)) return null;
   return { host, runs: plan.flatMap((p) => runs.get(p.given) ?? []), own, notes };
 }
 
@@ -374,7 +376,7 @@ function startedBlock(lines) {
 /** What reviewerLines wrote above the block of the host's own agents, when `lines` ends right above that one; else []. */
 function routedBlock(lines) {
   let i = lines.length - (startedBlock(lines)?.length ?? 0);
-  while (/^ROUTE [\w-]+: .+, so it runs on [a-z0-9]+ (?:instead|with its usual model)\.$/.test(lines[i - 1] ?? '')) i -= 1;
+  while (/^ROUTE [\w-]+: .+, so it runs on [a-z0-9]+ (?:instead|with its usual (?:model|effort))\.$/.test(lines[i - 1] ?? '')) i -= 1;
   return lines.slice(i);
 }
 
@@ -405,7 +407,8 @@ function startCheck(x, { root, cfg = {}, onHost = false, otherModel = () => null
   const at = route?.client ?? host.id;
   // Asked for as a route is: a model goes only to the client it was chosen for, also when another one takes over.
   const model = route?.model || route?.problem ? null : otherModel(at);
-  const asked = model ? { ...own, clientRoutes: { ...own.clientRoutes, findings: { client: at, model } } } : own;
+  // The effort as it stands in the setting, so a wrong one is still said.
+  const asked = model ? { ...own, clientRoutes: { ...own.clientRoutes, findings: { client: at, model, effort: own.clientRoutes?.findings?.effort } } } : own;
   const r = startHelpers([x], { root, cfg: asked, review: false, kind: 'findings' }, deps);
   const run = r?.runs[0];
   if (run?.why) return { why: `${run.client}: ${run.why}` };

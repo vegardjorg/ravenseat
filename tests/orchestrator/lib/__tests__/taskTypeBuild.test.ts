@@ -87,13 +87,13 @@ describe('acceptance 3: a value that cannot be used is left out in one line that
     expect(start(build, {}, wrong)).toMatchObject({ client: null, model: null, from: 'default' });
   });
 
-  it('a model the client does not know, and an effort it cannot take', () => {
+  it('a model the client does not know; the effort is used for every client', () => {
     expect(start({ model: 'gpt-5' }).model).toBeNull();
     expect(line({ model: 'gpt-5' })).toBe('T-1: from your type payments: Claude does not take its model gpt-5, so that is not used.');
     expect(line({ client: 'claude', model: 'gpt-5', effort: 'low' })).toBe('T-1: from your type payments: client Claude, effort low; Claude does not take its model gpt-5, so that is not used.');
     expect(line({ model: 'opus' }, { client: 'codex' })).toBe('T-1: from your type payments: Codex does not take its model opus, so that is not used.');
-    expect(start({ client: 'antigravity', effort: 'low' })).toMatchObject({ client: 'antigravity', effort: 'high' });
-    expect(line({ client: 'antigravity', effort: 'low' })).toBe('T-1: from your type payments: client Antigravity; Antigravity is started without an effort, so its effort low is not used.');
+    expect(start({ client: 'antigravity', effort: 'low' })).toMatchObject({ client: 'antigravity', effort: 'low' });
+    expect(line({ client: 'antigravity', effort: 'low' })).toBe('T-1: from your type payments: client Antigravity, effort low.');
   });
 
   it('a launch command of the project\'s own gets any model name, as it does without a type', () => {
