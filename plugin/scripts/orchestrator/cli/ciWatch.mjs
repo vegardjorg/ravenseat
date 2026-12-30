@@ -351,7 +351,7 @@ async function watch() {
       return { id, existed: true };
     }
     const projects = Object.keys(queue.projects ?? {});
-    const task = CW.fixTask({ sha, branch: BASE, runs: checks, reportFile, project: projects.length === 1 ? projects[0] : null, ...history });
+    const task = CW.fixTask({ sha, branch: BASE, runs: checks, reportFile, project: projects.length === 1 ? projects[0] : null, blocksMerge: BLOCKS_MERGE && BASE_SETUP.enabled, ...history });
     const errors = L.validate(task, tasks);
     if (errors.length) return { id, error: errors };
     task.status = L.statusAtAdd(task, tasks);

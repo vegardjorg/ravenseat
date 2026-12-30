@@ -10,8 +10,8 @@
 // The verdict (cli/ciWatch.mjs acts on it):
 //   green  every run completed with success, skipped or neutral.
 //   check  a run failed because a check failed: one fix task CI-<sha7> (value 10, class K, added_by "ci watch", so
-//          waiting, as the base fix task), and the base is marked red at that tip the way the base gate does it (with
-//          CI-<sha7> as its fix task), so ravenseat merge refuses other tracks until it is fixed.
+//          waiting, as the base fix task), and the next push of the base stops until it is fixed. With
+//          push.ciRedBlocksMerge the base is also marked red at that tip, so ravenseat merge refuses other tracks too.
 //   infra  every red run failed for a reason outside the code (cancelled, timed out, a runner that never started or
 //          went away, billing): an owner question ci-<sha7>-infra (rerun or ignore). Nothing is frozen.
 // Never twice: the task id and the question id are derived from the sha, so a rerun that is red again finds them.
@@ -311,8 +311,9 @@ function earlierLine(shas) {
  * The fix task for a failed CI check (not yet validated or added): K, value 10 (as the base fix task: the queue waits on
  * it), `added_by` "ci watch" (so waiting, not proposed), a mission that names the commit, the red runs and the report
  * file, and never the log. `earlier`: earlierSame's commits. `gatesGreen`: a green full run on this commit is recorded.
+ * `blocksMerge`: this red also marks the base red (push.ciRedBlocksMerge), so merge refuses too and not only the push.
  */
-function fixTask({ sha, branch, runs, reportFile, project = null, earlier = [], gatesGreen = false }) {
+function fixTask({ sha, branch, runs, reportFile, project = null, earlier = [], gatesGreen = false, blocksMerge = false }) {
   const names = (runs ?? []).map(runName).join(', ') || 'the CI run';
   return {
     id: taskId(sha),
@@ -326,7 +327,10 @@ function fixTask({ sha, branch, runs, reportFile, project = null, earlier = [], 
       `\n\n${earlierLine(earlier)}` +
       `The tail of the failed jobs' log (redacted) is in ${reportFile} (read it first; the runs are linked there).\n\n` +
       `Make CI green on top of ${branch} as it is now with the smallest change. When the cause is the CI setup and not ` +
-      'the code, say so in the report. ravenseat merge refuses every other track until this task is merged and the base is green.',
+      'the code, say so in the report. ' +
+      (blocksMerge
+        ? 'ravenseat merge refuses every other track until this task is merged and the base is green.'
+        : `The next push of ${branch} stops until this task is merged or CI is green again; ravenseat merge goes on.`),
     value: 10,
     content_min: 30,
     migr_tens: 0,
