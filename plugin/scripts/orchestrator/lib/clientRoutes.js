@@ -1,9 +1,9 @@
 // =============================================================
-// clientRoutes.js: which client and model runs a reviewer, or the triage helper, for one task (ROUTE-HELPERS-1).
+// clientRoutes.js: which client, model and effort runs a reviewer, or the triage helper, for one task (ROUTE-HELPERS-1).
 //
 // Order: the task's `client_routes`, then the setting `clientRoutes`, then the client that leads the queue (null here). Both
-// are one map from a role to a client:
-//   { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
+// are one map from a role to a client, or to { client, model, effort } where the last two can be left out:
+//   { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet", "effort": "low" }, "triage": "codex" }
 // A role is a reviewer type, `review` for every reviewer without a line of its own, `triage`, or `adversarial`
 // (ADV-TRIGGERS-1: the adversarial review, lib/advReview.js; only from the setting, before adversarialReview.agents), or
 // `findings` (ADV-VERIFY-1: the helper that checks its findings, lib/advVerify.js; only from the setting), or
@@ -32,25 +32,31 @@ const TASK_KINDS = ['build', 'investigate', 'spare'];
 /** Is a client chosen for Build, Investigate or Spare? Then a task that names the leading client says something, and that name is kept. */
 const choosesTasks = (cfg) => isObject(cfg?.clientRoutes) && TASK_KINDS.some((k) => Object.hasOwn(cfg.clientRoutes, k));
 
-/** One value of a map: { client, model, problem }. With a problem there is no client. `at`: where it stands, for the text. */
+/**
+ * One value of a map: { client, model, problem }, with `effort` when it names one. With a problem there is no client. A wrong
+ * effort is no such problem: the client stays, uses its own effort, and `effortProblem` says why. `at`: where it stands, for the text.
+ */
 function readTarget(value, at, clients) {
   const bad = (problem) => ({ client: null, model: null, problem });
   const v = typeof value === 'string' ? { client: value } : value;
   if (!isObject(v) || typeof v.client !== 'string' || !v.client.trim()) return bad(`${at} needs a client: its name, or { "client": "<name>", "model": "<model>" }`);
-  if (Object.keys(v).some((k) => k !== 'client' && k !== 'model')) return bad(`${at} takes only client and model`);
+  if (Object.keys(v).some((k) => !['client', 'model', 'effort'].includes(k))) return bad(`${at} takes only client, model and effort`);
   const client = v.client.trim().toLowerCase();
   const known = clients.clientIds();
   if (!known.includes(client)) return bad(`${at} names the unknown client "${v.client.replace(/\s+/g, ' ').trim().slice(0, 40)}" (known: ${known.join(', ')})`);
-  const [wrong] = require('./modelRouting.js').modelErrors({ model: v.model });
+  const { modelErrors, effortErrors } = require('./modelRouting.js');
+  const [wrong] = modelErrors({ model: v.model });
   if (wrong) return bad(`${at}: ${wrong}`);
-  return { client, model: v.model?.trim() || null, problem: null };
+  const [level] = effortErrors({ effort: v.effort });
+  const effort = level ? { effortProblem: `${at}: ${level}` } : v.effort?.trim() ? { effort: v.effort.trim().toLowerCase() } : {};
+  return { client, model: v.model?.trim() || null, problem: null, ...effort };
 }
 
 /**
- * The client and model for one helper, or null when nothing names one: the host runs it.
+ * The client, model and effort for one helper, or null when nothing names one: the host runs it.
  * @param {string} role the reviewer type (not read for the other kinds)
  * @param {{ kind?: 'review'|'triage'|'adversarial'|'findings'|'build'|'investigate'|'spare', routes?: object|null, cfg?: object, clients?: object }} o routes: the task's client_routes
- * @returns {{ client: string|null, model: string|null, problem: string|null }|null} problem: why it names no client
+ * @returns {{ client: string|null, model: string|null, problem: string|null, effort?: string, effortProblem?: string }|null} problem: why it names no client
  */
 function routeFor(role, { kind = 'review', routes = null, cfg = {}, clients = require('./clients/index.js') } = {}) {
   // `review` sends a task's code; it is no yes to sending the base branch and the plans there too.
@@ -67,23 +73,23 @@ function routeProblems(map, label, clients = require('./clients/index.js')) {
   return Object.entries(map).flatMap(([name, value]) => {
     if (!ROLE.test(name)) return [`${label}: ${JSON.stringify(name.slice(0, 40))} is no reviewer type, review, triage, adversarial, findings, build, investigate or spare (lower case letters, digits and dashes)`];
     if (label === 'client_routes' && TASK_KINDS.includes(name)) return [`${label}.${name} is read by nothing: name the client that builds this task in its field client`];
-    return readTarget(value, `${label}.${name}`, clients).problem ?? [];
+    const at = readTarget(value, `${label}.${name}`, clients);
+    return at.problem ?? at.effortProblem ?? [];
   });
 }
 
 /**
  * What a task's client_routes say, in one line for the person who approves it (`proposals`, `approve`), or null for a task
- * without them. Only names that passed the check are printed; a wrong value sends nothing, and the line says why.
+ * without them. Only names that passed the check are printed; a wrong value sends nothing, and the line says why. With only a wrong
+ * effort the client still gets the code, so it is named before the reason.
  */
 function routesLine(id, routes, clients = require('./clients/index.js')) {
   if (routes == null || (isObject(routes) && !Object.keys(routes).length)) return null;
   const wrong = routeProblems(routes, 'client_routes', clients);
-  if (wrong.length) return `${id} client_routes: ${wrong.join('; ')}.`;
-  const parts = Object.entries(routes).map(([name, value]) => {
-    const t = readTarget(value, name, clients);
-    return `${name} runs on ${t.client}${t.model ? ` (model ${t.model})` : ''}`;
-  });
-  return `${id} client_routes: ${parts.join('; ')}.`;
+  const parts = isObject(routes) ? Object.entries(routes).map(([name, value]) => [name, readTarget(value, name, clients)]) : [];
+  if (wrong.length > parts.filter(([, t]) => t.effortProblem).length) return `${id} client_routes: ${wrong.join('; ')}.`;
+  const says = (t) => [t.model && `model ${t.model}`, t.effort && `effort ${t.effort}`].filter(Boolean).join(', ');
+  return `${id} client_routes: ${[...parts.map(([name, t]) => `${name} runs on ${t.client}${says(t) ? ` (${says(t)})` : ''}`), ...wrong].join('; ')}.`;
 }
 
 /** The problems of the setting, for doctor. */

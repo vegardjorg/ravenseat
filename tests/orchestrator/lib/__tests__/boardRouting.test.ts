@@ -13,6 +13,8 @@ import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-boar
 import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
 // @ts-expect-error: a plain .mjs module without types
 import { routingLooks, routingNow } from '../../../../plugin/scripts/orchestrator/queue-board/data/routing.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { routeWords } from '../../../../plugin/scripts/orchestrator/cli/route.mjs';
 import { CLIENT } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
@@ -24,6 +26,7 @@ const AR = require(`${LIB}/advReview.js`) as any;
 const QC = require(`${LIB}/queueConfig.js`) as any;
 const R = require(`${LIB}/settingsRegistry.js`) as any;
 const SV = require(`${LIB}/settingsView.js`) as any;
+const RT = require(`${LIB}/routeTable.js`) as any;
 
 /** The server's own way from the post to the command. */
 async function action(body: any) {
@@ -37,6 +40,8 @@ describe('the server of the Routing tab', () => {
   it('runs the chat command, and never passes on a word that could be a flag', async () => {
     expect((await action({ type: 'route-set', kind: 'review', client: 'codex', model: 'gpt-5' })).ran).toEqual([['route', 'review', 'codex', 'gpt-5']]);
     expect((await action({ type: 'route-set', kind: 'adversarial', client: 'claude,codex' })).ran).toEqual([['route', 'adversarial', 'claude,codex']]);
+    expect((await action({ type: 'route-set', kind: 'review', client: 'codex', effort: 'low' })).ran).toEqual([['route', 'review', 'codex', '--effort', 'low']]);
+    for (const effort of ['--by', 'low high', ['low']]) expect(await action({ type: 'route-set', kind: 'review', client: 'codex', effort }), String(effort)).toMatchObject({ ran: [], no: 'invalid effort' });
     expect((await action({ type: 'route-reset' })).ran).toEqual([['route', 'reset']]);
     for (const bad of [{ kind: 'review' }, { kind: 'review', client: '--by' }, { kind: 'review', client: 'codex', model: 'a b' }, { kind: ['review'], client: 'codex' }])
       expect(await action({ type: 'route-set', ...bad }), JSON.stringify(bad)).toMatchObject({ ran: [], no: expect.stringContaining('invalid choice') });
@@ -111,6 +116,12 @@ async function serve(url: string, body: any, s: { file: string; refuse: string |
   const no = (message: string) => ({ status: 400, answer: { ok: false, message } });
   const run = async (args: string[]) => {
     s.ran.push(args);
+    if (args[0] === 'route') {
+      const { words, effort } = routeWords(args.slice(1));
+      const r = RT.changeText(s.file, { kind: words[0], client: words[1], model: words[2], effort }, { cfg: QC.merge(QC.STANDARD, JSON.parse(s.file)), host: 'claude', refusals: {} });
+      s.file = r.text ?? s.file;
+      return r.error ? { status: 409, answer: { ok: false, message: r.error } } : { status: 200, answer: { ok: true, message: '' } };
+    }
     const [, , key, raw] = args;
     const p = SV.parseValue(R.rowFor(key), raw);
     if (s.refuse ?? p.error) return { status: 409, answer: { ok: false, message: s.refuse ?? p.error } };
@@ -166,6 +177,54 @@ describe('ROUTE-NOTE-1: the first note on the Routing tab', () => {
       expect(notes[0]).toContain(ONE_CLIENT);
       expect(notes.filter((n: string) => n.includes('One client is enough'))).toHaveLength(1);
     }
+  });
+});
+
+describe('the effort of a choice on the Routing tab', () => {
+  /** Chooses a value in one control, as a person does. */
+  async function choose(p: ReturnType<typeof tab>, id: string, value: string) {
+    const c = p.byId(id);
+    c.value = value;
+    for (const [type, fn] of c.listeners) if (type === 'change') fn();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  const shown = (p: ReturnType<typeof tab>, kind: string) => p.byId(`routing-effort-${kind}`).all().find((o: El) => o.selected !== undefined)?.textContent; // el() writes a set attribute as ''
+  const routes = (p: ReturnType<typeof tab>) => JSON.parse(p.s.file).clientRoutes;
+
+  it('acceptance 3: the tab shows it, sets it and takes it away; the model and the effort keep each other', async () => {
+    const p = tab({ clientRoutes: { review: { client: 'codex', model: 'gpt-5', effort: 'low' } } });
+    expect(shown(p, 'review')).toBe('low');
+    await choose(p, 'routing-effort-review', 'high');
+    expect(p.s.posts.at(-1)).toEqual(['/api/action', { type: 'route-set', kind: 'review', client: 'codex', model: 'gpt-5', effort: 'high' }]);
+    expect(routes(p).review).toEqual({ client: 'codex', model: 'gpt-5', effort: 'high' });
+    expect(shown(p, 'review')).toBe('high');
+    await choose(p, 'routing-model-review', '');
+    expect(routes(p).review).toEqual({ client: 'codex', effort: 'high' });
+    await choose(p, 'routing-effort-review', '');
+    expect(routes(p).review).toBe('codex');
+    expect(shown(p, 'review')).toBe('Its usual effort');
+  });
+
+  it('for the tasks of the client that leads: without a client chosen, and a model that is taken away leaves the effort', async () => {
+    const p = tab({ models: { byClass: { K: 'opus', D: 'opus', 'D+': 'opus' } } });
+    await choose(p, 'routing-effort-build', 'max');
+    expect(routes(p).build).toEqual({ client: 'claude', effort: 'max' });
+    expect(shown(p, 'build')).toBe('max');
+    await choose(p, 'routing-model-build', '');
+    expect(JSON.parse(p.s.file)).toEqual({ clientRoutes: { build: { client: 'claude', effort: 'max' } } });
+    await choose(p, 'routing-effort-build', '');
+    expect(routes(p)?.build).toBeUndefined();
+  });
+
+  it('says where none can be chosen, that a level is not checked for Antigravity, and that a wrong one is not used', () => {
+    const p = tab({ clientRoutes: { build: { client: 'antigravity', effort: 'low' }, review: { client: 'codex', effort: 'huge' } } });
+    const row = (kind: string) => p.main.all().find((n: El) => n.tagName === 'tr' && n['data-kind'] === kind)!.textContent;
+    expect(row('build')).toContain('Not checked which effort levels Antigravity takes.');
+    expect(row('review')).toContain('The effort chosen for Codex is wrong, so it uses its usual one');
+    expect(row('issues')).toContain('Always medium.');
+    expect(row('adversarial')).toContain('No effort can be chosen for this review.');
+    for (const kind of ['issues', 'adversarial']) expect(p.byId(`routing-effort-${kind}`), kind).toBeNull();
+    expect(p.byId('routing-effort-findings').disabled).toBe(true); // no client chosen yet
   });
 });
 

@@ -289,6 +289,10 @@ function action(ctx, b, c) {
   if (type === 'route-set') {
     const words = [b.kind, b.client, ...(b.model == null || b.model === '' ? [] : [b.model])];
     if (!words.every((w) => typeof w === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@,-]{0,119}$/.test(w))) return no('invalid choice: use letters, digits and . _ : / @ - only');
+    if (b.effort != null && b.effort !== '') {
+      if (typeof b.effort !== 'string' || !/^[a-z]{1,20}$/.test(b.effort)) return no('invalid effort');
+      words.push('--effort', b.effort);
+    }
     return run(['route', ...words], `route ${words.join(' ')}`);
   }
   const issueAnswer = issueAction(type, b, c);

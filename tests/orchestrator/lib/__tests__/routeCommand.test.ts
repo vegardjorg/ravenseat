@@ -19,8 +19,8 @@ const READY = { claude: { why: null }, codex: { why: null }, antigravity: { why:
 const refusals = (looks: object = READY) => RT.refusalsOf(looks, { host });
 const rows = (own: object = {}) => Object.fromEntries(RT.rowsOf({ cfg: cfgOf(own), host }).map((r: any) => [r.kind, r]));
 /** A change to the file `own`: the new file as an object, or the reason it is refused. */
-const change = (own: any, kind: string, client: string, model: string | null = null, looks: object = READY) => {
-  const r = RT.changeText(JSON.stringify(own, null, 2), { kind, client, model }, { cfg: cfgOf(own), host, refusals: refusals(looks) });
+const change = (own: any, kind: string, client: string, model: string | null = null, looks: object = READY, effort: string | null = null) => {
+  const r = RT.changeText(JSON.stringify(own, null, 2), { kind, client, model, effort }, { cfg: cfgOf(own), host, refusals: refusals(looks) });
   return r.error ?? JSON.parse(r.text);
 };
 
@@ -184,6 +184,51 @@ describe('a change', () => {
     const all = [...RT.rowsOf({ cfg: cfgOf(), host }).flatMap((r: any) => [r.standard, r.what, ...RT.rowLines(r, refusals(), host)]), change({}, 'findings', 'codex')];
     expect(all.join('\n')).not.toMatch(/\blead/i);
     expect(change({}, 'findings', 'codex')).toEqual({ clientRoutes: { findings: 'codex' } });
+  });
+});
+
+describe('the effort of a choice', () => {
+  const withEffort = (own: object, kind: string, client: string, model: string | null, effort: string) => change(own, kind, client, model, READY, effort);
+
+  it('is stored beside the client, with or without a model, and the row says it', () => {
+    expect(withEffort({}, 'review', 'codex', null, 'Low')).toEqual({ clientRoutes: { review: { client: 'codex', effort: 'low' } } });
+    const own = withEffort({}, 'review', 'codex', 'gpt-5', 'low');
+    expect(own).toEqual({ clientRoutes: { review: { client: 'codex', model: 'gpt-5', effort: 'low' } } });
+    expect(RT.rowLines(rows(own).review, refusals(), host)).toEqual(['Review (review): Codex, model gpt-5, effort low. Code goes to OpenAI.']);
+    expect(change(own, 'review', 'codex')).toEqual({ clientRoutes: { review: 'codex' } }); // a new choice replaces the whole old one
+    const agy = rows(withEffort({}, 'build', 'antigravity', null, 'low')).build;
+    expect(RT.rowLines(agy, refusals(), host)).toEqual(['Build (build): Antigravity, its usual model, effort low. Code goes to Google.', '  Not checked which effort levels Antigravity takes.']);
+  });
+
+  it('for the tasks of the client that leads it stands in the choice, and the models of the task types stay unless they are named', () => {
+    const mixed = { models: { byClass: { K: 'sonnet', D: 'opus' } } };
+    const own = withEffort(mixed, 'build', 'claude', null, 'high');
+    expect(own).toEqual({ ...mixed, clientRoutes: { build: { client: 'claude', effort: 'high' } } });
+    expect(rows(own).build).toMatchObject({ who: 'Claude', effort: 'high', set: { client: 'claude' }, mixed: expect.stringContaining('Small task: sonnet') });
+    expect(withEffort(mixed, 'build', 'claude', 'haiku', 'high')).toEqual({ models: { byClass: { K: 'haiku', D: 'haiku', 'D+': 'haiku' } }, clientRoutes: { build: { client: 'claude', effort: 'high' } } });
+    expect(withEffort(own, 'build', 'claude', 'standard', 'high')).toEqual({ clientRoutes: { build: { client: 'claude', effort: 'high' } } });
+    // Without the effort again: only the choice goes.
+    expect(change(own, 'build', 'claude')).toEqual(mixed);
+  });
+
+  it('a level nobody knows, one for `standard` and one for a row that has none to choose are refused', () => {
+    expect(withEffort({}, 'review', 'codex', null, 'huge')).toBe('effort must be one of low, medium, high, max');
+    expect(withEffort({}, 'review', 'standard', null, 'low')).toBe('standard takes no effort');
+    for (const kind of ['adversarial', 'issues']) expect(withEffort({}, kind, 'claude', null, 'low'), kind).toMatch(/^the effort of .* cannot be chosen$/);
+  });
+
+  it('one in the file that is not used is said on its row: a wrong level, and one for a row that has none', () => {
+    const { review, issues } = rows({ clientRoutes: { review: { client: 'codex', effort: 'huge' }, issues: { client: 'claude', effort: 'low' } } });
+    expect(RT.rowLines(review, refusals(), host)).toEqual(['Review (review): Codex, its usual model. Code goes to OpenAI.', '  The effort chosen for Codex is wrong, so it uses its usual one: clientRoutes.review: effort must be one of low, medium, high, max.']);
+    expect(issues).toMatchObject({ effort: null, efforts: [], effortNote: 'Always medium.', effortWarn: 'The effort in the setting is not used here.' });
+  });
+
+  it('the words of the command: --effort anywhere after `route`, once, with a level', async () => {
+    // @ts-expect-error: a plain .mjs module without types
+    const { routeWords } = await import('../../../../plugin/scripts/orchestrator/cli/route.mjs');
+    expect(routeWords(['review', 'codex', 'gpt-5'])).toEqual({ words: ['review', 'codex', 'gpt-5'], effort: null, wrong: false });
+    expect(routeWords(['review', 'codex', '--effort', 'low'])).toEqual({ words: ['review', 'codex'], effort: 'low', wrong: false });
+    for (const bad of [['review', 'codex', '--effort'], ['review', 'codex', '--effort', '--by'], ['review', '--effort', 'low', 'codex', '--effort', 'high']]) expect(routeWords(bad).wrong, bad.join(' ')).toBe(true);
   });
 });
 

@@ -1,5 +1,5 @@
 // =============================================================
-// routing.js: the Routing tab (ROUTE-BOARD-1): one row per kind of work, with a client and a model to choose.
+// routing.js: the Routing tab (ROUTE-BOARD-1): one row per kind of work, with a client, a model and an effort to choose.
 //
 // The rows come with every state (t.data.routing, data/routing.mjs), so a change made with `ravenseat route` shows on the
 // next poll. A change here runs that same command (POST /api/action, route-set and route-reset), so both save the same
@@ -87,10 +87,10 @@ function routingFill() {
     el(
       'table',
       { class: 'routing-table' },
-      el('thead', {}, el('tr', {}, ['Work', 'Client', 'Model', 'Code goes to'].map((text) => el('th', { scope: 'col', text })))),
+      el('thead', {}, el('tr', {}, ['Work', 'Client', 'Model', 'Effort', 'Code goes to'].map((text) => el('th', { scope: 'col', text })))),
       el('tbody', {}, d.rows.map((r) => routingRow(r, d, locked))),
     ),
-    d.others.length ? el('p', { class: 'routing-note', text: `Also set by hand in queue.config.json: ${d.others.map((o) => `${o.role} ${o.who ? `is set to ${o.who}` : `runs on ${d.hostName}, because the setting is wrong`}${o.model ? ` (model ${o.model})` : ''}`).join('; ')}.` }) : null,
+    d.others.length ? el('p', { class: 'routing-note', text: `Also set by hand in queue.config.json: ${d.others.map((o) => `${o.role} ${o.who ? `is set to ${o.who}` : `runs on ${d.hostName}, because the setting is wrong`}${o.model ? ` (model ${o.model})` : ''}${o.effort ? ` (effort ${o.effort})` : ''}`).join('; ')}.` }) : null,
     routingTriggers(d, locked),
     el('p', { class: 'routing-note' }, 'The same from the chat: ', el('code', { text: 'ravenseat route' }), '.'),
   ];
@@ -104,7 +104,7 @@ const routingProblem = (kind) => (routing.problems[kind] ? el('p', { class: 'set
 
 /** Asks before every choice is taken away, and names each one that goes. */
 async function routingReset(d) {
-  const model = (x) => (x.mixed ? ` (${x.mixed})` : x.model ? `, model ${x.model}` : '');
+  const model = (x) => `${x.mixed ? ` (${x.mixed})` : x.model ? `, model ${x.model}` : ''}${x.effort ? `, effort ${x.effort}` : ''}`;
   const goes = [
     ...d.rows.filter((r) => r.set || (r.problem && r.kind !== 'security')).map((r) => `${r.title}: ${r.problem ? 'the wrong setting' : `${r.who}${model(r)}`}`),
     ...d.others.map((o) => `${o.role} (set by hand): ${o.who ? `${o.who}${model(o)}` : 'the wrong setting'}`),
@@ -142,6 +142,7 @@ function routingRow(r, d, locked) {
   const lines = [
     r.problem ? `The setting is wrong, so ${d.hostName} does it: ${r.problem}.` : null,
     r.clients.filter((c) => refused[c]).map(waits).join(' '),
+    r.effortWarn,
   ];
   return el(
     'tr',
@@ -149,6 +150,7 @@ function routingRow(r, d, locked) {
     el('th', { scope: 'row' }, el('span', { class: 'routing-work', text: r.title }), el('span', { class: 'routing-what', text: r.what }), lines.filter(Boolean).map((text) => el('span', { class: 'routing-warn', text })), routingProblem(r.kind)),
     el('td', { 'data-label': 'Client' }, r.takesClient ? routingClient(r, d, refused, locked, nameOf) : el('span', { text: `${r.who}, which runs the queue` })),
     el('td', { 'data-label': 'Model' }, r.takesModel ? routingModel(r, d, locked) : el('span', { text: 'Its usual model' })),
+    el('td', { 'data-label': 'Effort' }, r.efforts.length ? routingEffort(r, d, locked) : el('span', { text: r.effortNote })),
     el('td', { 'data-label': 'Code goes to', text: routingNowOf(r, d) }),
   );
 }
@@ -176,17 +178,38 @@ function routingClient(r, d, refused, locked, nameOf) {
   return select;
 }
 
+/** The client a model or an effort of this row is saved for; undefined: one must be chosen first. */
+const routingOwner = (r, d) => r.set?.client ?? (r.ofTasks ? d.host : undefined);
+
+/** The effort of one row. It is saved with the model that stands there, since the command replaces the whole choice. */
+function routingEffort(r, d, locked) {
+  const id = `routing-effort-${r.kind}`;
+  const client = routingOwner(r, d);
+  const why = client ? r.effortNote : 'Choose a client first.';
+  const select = el(
+    'select',
+    { id, 'aria-label': `Effort for ${r.title}`, 'aria-describedby': why ? `${id}-why` : null, disabled: locked || !client },
+    el('option', { value: '', selected: !r.effort, text: 'Its usual effort' }),
+    r.efforts.map((x) => el('option', { value: x, selected: x === r.effort, text: x })),
+  );
+  select.addEventListener('change', () => routingSave(r.kind, { type: 'route-set', kind: r.kind, client, ...(r.model ? { model: r.model } : {}), ...(select.value ? { effort: select.value } : {}) }, `${r.title}: ${select.value ? `effort ${select.value}` : 'its usual effort'}`));
+  return why ? el('div', null, select, el('span', { id: `${id}-why`, class: 'routing-info', text: why })) : select;
+}
+
 /** The model of one row: a list for a client whose names are known, else a field. A row on its standard has no model of its own. */
 function routingModel(r, d, locked) {
   const id = `routing-model-${r.kind}`;
-  const client = r.set?.client ?? (r.ofTasks ? d.host : undefined);
+  const client = routingOwner(r, d);
   const known = r.models ?? routing.looks?.models[client] ?? [];
   const why = client ? r.mixed : 'Choose a client first.';
   const attr = { id, 'aria-label': `Model for ${r.title}`, 'aria-describedby': why ? `${id}-why` : null, disabled: locked || !client };
   const save = (model) => {
-    // Tasks of the client that leads have no client to name: without a model they are back to the standard.
+    // Tasks of the client that leads have no client to name: without a model they are back to the standard. With an effort the client
+    // stays named, and the word `standard` takes the models of the task types away.
     const back = r.ofTasks && client === d.host && !model;
-    routingSave(r.kind, { type: 'route-set', kind: r.kind, client: back ? 'standard' : client, ...(model ? { model } : {}) }, `${r.title}: ${model || 'its usual model'}`);
+    const keeps = r.effort ? { effort: r.effort } : {};
+    const body = back && !r.effort ? { client: 'standard' } : { client, ...(model || back ? { model: model || 'standard' } : {}), ...keeps };
+    routingSave(r.kind, { type: 'route-set', kind: r.kind, ...body }, `${r.title}: ${model || 'its usual model'}`);
   };
   if (client && !known.length) {
     const field = el('input', { ...attr, type: 'text', value: r.model ?? '', placeholder: 'Its usual model', autocomplete: 'off', spellcheck: 'false', maxlength: 120 });

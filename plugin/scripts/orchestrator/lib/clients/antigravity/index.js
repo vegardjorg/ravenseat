@@ -183,8 +183,11 @@ function cliModel(m) {
   return name && !facts.MODELS.includes(name) && !/(?:^|[/.:-])(?:claude|opus|sonnet|haiku|fable)/i.test(name) ? name : null;
 }
 
-/** The arguments of one `agy -p` run: full access, the folders beside its own it works with, and its events as stream-json. */
-function cliArgs({ folders, model, message }) {
+/**
+ * The arguments of one `agy -p` run: full access, the folders beside its own it works with, and its events as stream-json. `effort`:
+ * only one that was chosen. `agy --help` lists the flag and not its levels, so the queue's word is passed on as it is (effortNote).
+ */
+function cliArgs({ folders, model, effort = null, message }) {
   const F = facts.CLI_FLAGS;
   const flat = (x) => x.replace(/\\/g, '/');
   const own = [...new Set(folders.filter(Boolean))];
@@ -194,13 +197,17 @@ function cliArgs({ folders, model, message }) {
     ...own.filter((x) => !own.some((y) => flat(x).startsWith(`${flat(y)}/`))).flatMap((x) => [F.addDir, x]),
     F.outputFormat, F.streamJson,
     ...(cliModel(model) ? [F.model, cliModel(model)] : []),
+    ...(require('../../modelRouting.js').EFFORT_LEVELS.includes(effort) ? [F.effort, effort] : []),
     // The message is the value of -p, or comes right after it: it never starts with "-".
     F.prompt, message,
   ];
 }
 
-/** The builder's arguments for a descriptor, as `dispatch` (cli) gives them and pick prints them. */
-const builderArgs = (d, where, message) => cliArgs({ folders: [folderOf(where.prompt), folderOf(where.report)], model: d.model, message });
+/** Shown where an effort is chosen for this client (lib/routeTable.js). */
+const effortNote = 'Not checked which effort levels Antigravity takes.';
+
+/** The builder's arguments for a descriptor, as `dispatch` (cli) gives them and pick prints them. d.effort is not a choice (trackLauncher.js). */
+const builderArgs = (d, where, message) => cliArgs({ folders: [folderOf(where.prompt), folderOf(where.report)], model: d.model, effort: d.explicit_effort, message });
 
 /**
  * CLW-1: the attempt this run is (pick reserves it for a hand run), with its base commit; the RESULT line carries
@@ -402,8 +409,8 @@ const helper = Object.freeze({
   },
   fullAccess: true, // the start line of reviewerStart.js then says "told to change nothing", not "read only"
   note: 'You run as a command, with full access, and you only read: change no file, commit nothing and start no agent. Use your shell to search and to ask git. Your last message is your whole answer.',
-  /** The role's text, found as for Codex: the project's own file first. Its model and effort are Claude Code's, so they are not used. */
-  settings: (x) => ({ ...require('../codex/index.js').helper.settings(x), model: cliModel(x.model), effort: null }),
+  /** The role's text, found as for Codex: the project's own file first. Its model and effort are Claude Code's, so only those of the route are used. */
+  settings: (x) => ({ ...require('../codex/index.js').helper.settings(x), model: cliModel(x.model), effort: x.effort ?? null }),
   /** @param {object} p the run file (lib/reviewerStart.js) @returns {{ args: string[], input: string }} */
   command(p) {
     const lead = `Your role is ${p.role}. In this run you only read: change no file, commit nothing and start no agent.`;
@@ -413,7 +420,7 @@ const helper = Object.freeze({
       lineLength(whole) <= MAX_PROMPT
         ? whole
         : `${lead} Your instructions and your task are in the JSON file ${runFile}: read all of its fields instructions and input first, then do the task. Where they name the tools Read, Grep, Glob or Bash, use your own. Your last message is your whole answer.`;
-    return { args: cliArgs({ folders: [path.dirname(p.prompt_file)], model: p.model, message }), input: '' };
+    return { args: cliArgs({ folders: [path.dirname(p.prompt_file)], model: p.model, effort: p.effort, message }), input: '' };
   },
 });
 
@@ -602,6 +609,7 @@ function forExecution(execution) {
     quota: (o) => require('./quota.js').read(o),
     reviewReady,
     reviewNote,
+    effortNote,
     reviewModel: cliModel,
     reviewRun,
     reviewAnswer,

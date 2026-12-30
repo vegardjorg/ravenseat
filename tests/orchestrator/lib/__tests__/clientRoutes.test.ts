@@ -311,7 +311,8 @@ describe('what is refused when a route is written', () => {
     ['a value of another type', { triage: 7 }, /needs a client/],
     ['an empty value', { triage: null }, /needs a client/],
     ['a model that is no name', { review: { client: 'codex', model: 'a b' } }, /model must be/],
-    ['a field nobody reads', { review: { client: 'codex', effort: 'high' } }, /only client and model/],
+    ['a field nobody reads', { review: { client: 'codex', speed: 'high' } }, /only client, model and effort/],
+    ['an effort that is no level', { review: { client: 'codex', effort: 'huge' } }, /review: effort must be one of low, medium, high, max/],
     ['a role that is no name', { 'Re view': 'codex' }, /"Re view" is no reviewer type/],
     ['a list', ['codex'], /must be an object/],
     ['a text', 'codex', /must be an object/],
@@ -355,6 +356,9 @@ describe('what is refused when a route is written', () => {
     expect(odd).toContain('unknown client "x Approved"');
     expect(odd).not.toContain('\n');
     expect(CR.routesLine('A', 'codex')).toContain('must be an object');
+    expect(CR.routesLine('A', { review: { client: 'claude', model: 'opus', effort: 'LOW' } })).toBe('A client_routes: review runs on claude (model opus, effort low).');
+    // With only a wrong effort the client gets the code all the same, so the line must name it.
+    expect(CR.routesLine('A', { review: { client: 'codex', effort: 'huge' } })).toMatch(/^A client_routes: review runs on codex; client_routes\.review: effort must be one of/);
   });
 
   it('a new task keeps the field, and a track cannot set it with edit: it chooses who reviews the track', () => {
