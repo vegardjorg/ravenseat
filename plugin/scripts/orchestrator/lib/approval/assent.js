@@ -164,8 +164,8 @@ const IDS_FIRST = /^([a-z]\w*(?:-\w+)+(?:\.\w+)*(?:(?:\s*[,&]\s*|\s+(?:og|and)\s
 const messageLines = (text) => String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
 /**
- * One answer line that says only yes: { nums, ids, both, advised, approves, verbs }, or null for any other word. advised: "as
- * recommended"; approves: it says approve; verbs: the command words beside the yes ("yes, merge it"), for yesTo to check.
+ * One answer line that says only yes: { nums, ids, both, advised, approves, verbs, said }, or null for any other word. advised: "as
+ * recommended"; approves: it says approve; verbs: the command words beside the yes ("yes, merge it"), for yesTo to check; said: its words.
  */
 function yesLine(line) {
   if (/["“”«»`<>]/.test(line) || GO_TO.test(line)) return null; // quoted text is not the owner's own yes
@@ -199,7 +199,7 @@ function yesLine(line) {
     }
     yes = true;
   }
-  return yes ? { nums, ids, both: words.includes('both') || words.includes('begge'), advised: words.some((w) => /^(?:recommend|anbefalt)/.test(w)), approves: words.some((w) => HEAD_VERBS[w]), verbs } : null;
+  return yes ? { nums, ids, both: words.includes('both') || words.includes('begge'), advised: words.some((w) => /^(?:recommend|anbefalt)/.test(w)), approves: words.some((w) => HEAD_VERBS[w]), verbs, said: words.join(' ') } : null;
 }
 
 /**
@@ -405,9 +405,9 @@ function yesTo(text, items, name) {
       for (const n of l.nums) {
         const hit = numbered.filter((x) => x.n === n);
         if (hit.length !== 1) return [];
-        if (forLine(l, hit[0])) out.push({ item: hit[0], only: null, advised: l.advised, picked: true });
+        if (forLine(l, hit[0])) out.push({ item: hit[0], only: null, advised: l.advised, picked: true, said: l.said });
       }
-    } else if (l.ids || lines.length === 1 || (plain && lines.length === count)) out.push(...items.filter((x) => forLine(l, x)).map((item) => ({ item, only: l.ids, advised: l.advised })));
+    } else if (l.ids || lines.length === 1 || (plain && lines.length === count)) out.push(...items.filter((x) => forLine(l, x)).map((item) => ({ item, only: l.ids, advised: l.advised, said: l.said })));
     else return []; // two bare yes lines to three questions: which one has no answer is not known
   }
   return out;
@@ -627,11 +627,10 @@ function mergeYesLack(line, call, { stopWhy = null, short = false } = {}) {
     const ids = callIds(call).ids;
     if (!yes.length || ids.length !== 1) return null;
     if (secretMerge(call)) {
-      const text = answeredBy(yes, call, ids).map((x) => x.item.text).join('\n');
-      if (!text) return null; // a yes for another task: the general text
-      if (!secretCodes(text).length) return 'does not name the code of what was found';
-      if (advisesOther(asked)) return 'does not count, since an advice beside it is no plain yes';
-      return codeFits(call, text) ? `does not ask only if the possible secret in ${ids[0].toUpperCase()} is a false alarm` : 'is about other findings than the code in --reading';
+      const hits = answeredBy(yes, call, ids);
+      if (!hits.length) return null; // a yes for another task: the general text
+      if (!codeFits(call, hits.map((x) => x.item.text).join('\n'))) return 'does not name the code in --reading, and no other';
+      return hits.every((x) => answersAlarm(x, asked)) ? `does not ask only if the possible secret in ${ids[0].toUpperCase()} is a false alarm` : 'takes only yes or ja, with no advice against it, or "as recommended" when every advice beside it is a yes';
     }
     const lack = plainLack(yes, asked, call, ids);
     if (lack) return lack;
@@ -662,16 +661,19 @@ const ASKS_FALSE_ALARM = new RegExp(
 );
 
 /** Does the text name the one code in the call's --reading, and no other? */
-function codeFits(call, text) {
-  const own = secretCodes(readingOf(call));
-  return own.length === 1 && secretCodes(text).join() === own[0];
-}
+const codeFits = (call, text) => secretCodes(text).length === 1 && secretCodes(text)[0] === secretCodes(readingOf(call)).join();
 
+/** The text for advicesIn without its reply hint, so that neither the hint nor italics hide an advice beside them. */
+const bareAdvice = (t) => t.replace(/[*_]/g, '').replace(NO_BRANCH, ' ').replace(/\b(?:reply|svar)\s*:/gi, ' ');
 /**
- * Does the text hold an advice, anywhere in it and quoted too, that is no plain yes? Then an "ok" may be to that advice, and
- * what is sent can not be taken back. Each sentence is read alone, so a reply hint hides no advice after it, nor do italics ("_").
+ * Do the owner's words answer "is it a false alarm?"? "Ok" and "do it" may accept another proposal, so they never do. "As
+ * recommended" does when every advice in the text, a quoted one too, starts with a yes.
  */
-const advisesOther = (asked) => advicesIn(asked.replace(/_|(?<=\.) /g, '\n')).some((t) => !PLAIN_YES.test(t));
+function answersAlarm({ item, said }, asked) {
+  if (/^(?:yes|ja)(?: (?:to|til))?$/.test(said)) return !adviceStops({ upToNext: bareAdvice(item.upToNext) }, bareAdvice(asked), false);
+  const advice = advicesIn(bareAdvice(asked));
+  return /^(?:(?:yes|ja) )?(?:as recommended|som anbefalt)$/.test(said) && advice.length > 0 && advice.every((t) => /^(?:yes|ja)\b/i.test(t));
+}
 
 /**
  * Is the owner's line a plain yes to one question, if the possible secret in this task, and in no other, is a false alarm? The
@@ -680,11 +682,10 @@ const advisesOther = (asked) => advicesIn(asked.replace(/_|(?<=\.) /g, '\n')).so
 function yesToFalseAlarm(line, call, ids) {
   const asked = line?.loose?.asked ?? line?.asked;
   const [hit, ...more] = answeredBy(yesTo(line.text, askedItems(asked), 'merge'), call, ids);
-  if (ids.length !== 1 || !hit || more.length || answersSeveral([hit], asked) || adviceStops(hit.item, asked, hit.advised) || advisesOther(asked)) return false;
+  if (ids.length !== 1 || !hit || more.length || answersSeveral([hit], asked) || !answersAlarm(hit, asked)) return false;
   const [text = ''] = sentencesOf(hit.item);
-  const names = askedNames([hit.item], call, ids);
   const own = text.replace(ownId(ids[0]), '§');
-  return names.size === 1 && names.has(ids[0]) && codeFits(call, text) && own !== text && ASKS_FALSE_ALARM.test(own);
+  return [...askedNames([hit.item], call, ids).keys()].join() === ids[0] && codeFits(call, text) && own !== text && ASKS_FALSE_ALARM.test(own);
 }
 
 // OWNER-LINE-LLM-1 (owner 17.12): the hold-back reading (lineHoldsBack: "wait with X-1", "not T-2") is gone. Meaning is

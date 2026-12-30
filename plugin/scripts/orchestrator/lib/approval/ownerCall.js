@@ -1086,7 +1086,7 @@ function secretLineDeny(call, why, ids, flag, lack) {
     rule: 'owner-flag-line',
     reason:
       `OWNER LINE: merge ${id} ${flag} sends the branch to GitHub only on the owner's word, and ${what}; the call did not run and no dialog was raised. ` +
-      `${next} (only a plain yes to it passes; an advice beside it must be "Recommend: yes, because ..."). Then run the merge once with --owner-said "<their line, word for word>". On a no, do not run it.`,
+      `${next} (only yes or ja to it passes, not "ok" or "do it"). Then run the merge once with --owner-said "<their line, word for word>". On a no, do not run it.`,
   };
 }
 

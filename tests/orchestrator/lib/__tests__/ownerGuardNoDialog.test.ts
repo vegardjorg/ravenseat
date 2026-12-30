@@ -27,13 +27,14 @@ const J = (o: object) => JSON.stringify(o);
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
 /** The push guard's own options over a transcript whose newest owner message is `line` (nothing spent yet). */
-function wired(line: string, uuid = 'u-91', { age = 1, asked = 'DX-1 stops on the merge guard (e2e cap). Merge past it?' } = {}) {
+function wired(line: string, uuid = 'u-91', { age = 1, asked = 'DX-1 stops on the merge guard (e2e cap). Merge past it?', later = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'owner-guard-'));
   dirs.push(dir);
   const data = join(dir, 'data');
   mkdirSync(data, { recursive: true });
   const rows = [
     J({ type: 'assistant', timestamp: ago(age + 1), message: { role: 'assistant', content: [{ type: 'text', text: asked }] } }),
+    ...(later ? [J({ type: 'assistant', timestamp: ago(age + 0.5), message: { role: 'assistant', content: [{ type: 'text', text: later }] } })] : []),
     J({ type: 'user', uuid, timestamp: ago(age), origin: { kind: 'human' }, message: { role: 'user', content: line } }),
   ];
   writeFileSync(join(dir, 'session.jsonl'), `${rows.join('\n')}\n`);
@@ -205,13 +206,16 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
 
   it.each([
     ['yes', ASK],
-    ['som anbefalt', `${ASK} Recommend: yes, because it is a test value.`],
-    ['Ja', `Er den mulige hemmeligheten i DX-1 (${CODE}) en falsk alarm?`],
+    ['ja', `${ASK} Recommend: yes, because it is a test value, not a real key.`],
+    ['ja', `${ASK} Recommend: take it out of the commits.`],
+    ['som anbefalt', `${ASK} Recommend: yes, because it is a test value, not a real key.`],
+    ['as recommended', `Rec: ja, fordi det er en testverdi. ${ASK} Reply: as recommended / no`],
+    ['Ja',`Er den mulige hemmeligheten i DX-1 (${CODE}) en falsk alarm?`],
     ['ja', `DX-1: is the finding (${CODE}) a false alarm?`],
-    ['ok', `The scan found a key in lib/a.ts. Is the key in DX-1 (${CODE}) a false alarm?`],
+    ['yes', `The scan found a key in lib/a.ts. Is the key in DX-1 (${CODE}) a false alarm?`],
     ['1 ja', `1. ${ASK}\n2. Shall I start DX-2?`],
+    ['yes to 1', `1. ${ASK} Recommend: yes.\n2. Shall I start DX-2? Recommend: no.`],
     ['DX-1: ja', ASK],
-    ['ok', `Recommend: yes, because it is a test value. ${ASK} Reply: yes / no`],
   ])('%j to %j passes', (said, asked) => {
     expect(find(call(said), said, OFF, { asked })?.decision).toBe('allow');
   });
@@ -237,8 +241,16 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
     expect(f!.reason).toContain(`"${ASK}"`);
   });
 
-  it('a refusal for the advice says so, so that the same text is not asked again', () => {
-    expect(find(call('ok'), 'ok', OFF, { asked: `${ASK} Recommend: take it out.` })!.reason).toContain('an advice beside it is no plain yes');
+  it.each([
+    ['ok', ASK],
+    ['som anbefalt', `${ASK} Recommend: take it out.`],
+    ['ja', `${ASK} Recommend: no, it is a real key.`],
+  ])('the refusal of %j to %j says which answer counts', (said, asked) => {
+    expect(find(call(said), said, OFF, { asked })!.reason).toContain('takes only yes or ja, with no advice against it, or "as recommended" when every advice beside it is a yes');
+  });
+
+  it('an ok to an advice in a later message is a deny', () => {
+    expect(find(call('ok'), 'ok', OFF, { later: 'On a second look I would take it out of the commits.' })).toMatchObject({ decision: 'deny', rule: 'owner-flag-line' });
   });
 
   it.each([
@@ -269,12 +281,17 @@ describe('SECRET-YES-1: merge --allow-secret with merge.deliver pull-request', (
     ['a step about it', 'ja', `Is it ok to write a rule for the secret in DX-1 (${CODE}) as a false alarm?`],
     ['more than one question', 'ja', `${ASK} Shall I start DX-2?`],
     ['a no as the advice', 'ja', `${ASK} Recommend: no, it is a real key.`],
-    ...['ok', 'agreed', 'gjør det'].map((said) => ['another step as the advice', said, `${ASK} Recommend: take it out of the commits.`]),
-    ['the advice above the question', 'ok', `Recommend: take it out of the commits.\n\n${ASK}`],
-    ['the advice in italics', 'ok', `${ASK}\n_Recommend: take it out of the commits._`],
-    ['the advice after a reply hint', 'ok', `${ASK} Reply: ja / nei. Rec: take it out.`],
-    ['the advice in a block quote', 'ok', `> Recommend: take it out of the commits.\n\n${ASK}`],
-    ['a yes and another advice', 'ok', `Recommend: take it out.\n\n${ASK} Recommend: yes.`],
+    ['a no as the advice in italics, after a reply hint', 'ja', `${ASK} Reply: ja / nei. _Recommend: no, it is a real key._`],
+    ...['ok', 'agreed', 'greit', 'do it', 'gjør det', 'go ahead', 'ja, gjør det', 'as you suggest', '👍'].map((said) => ['words that accept a proposal', said, ASK]),
+    ['the same words after a yes as the advice', 'ok', `${ASK} Recommend: yes, because it is a test value.`],
+    ['the same words after another step as the advice', 'gjør det', `${ASK} Reply: ja / nei. I would take it out.`],
+    ['as recommended with no advice', 'som anbefalt', ASK],
+    ['as recommended with no advice but the reply hint', 'as recommended', `${ASK} Reply: as recommended / no`],
+    ['the advice above the question', 'som anbefalt', `Recommend: take it out of the commits.\n\n${ASK}`],
+    ['a yes and another advice', 'som anbefalt', `Recommend: take it out.\n\n${ASK} Recommend: yes.`],
+    ['a yes and another advice in italics', 'som anbefalt', `${ASK} Recommend: yes.\n_Recommend: take it out of the commits._`],
+    ['a yes and another advice after a reply hint', 'ja, som anbefalt', `${ASK} Recommend: yes. Reply: ja / nei. Rec: take it out.`],
+    ['a yes and another advice in a block quote', 'som anbefalt', `> Recommend: take it out of the commits.\n\n${ASK} Recommend: yes.`],
     ['a yes for another task', 'DX-2: ja', ASK],
     ['an order for another task', 'start DX-2', ASK],
     ['other words than a yes', 'it is a test value', ASK],
