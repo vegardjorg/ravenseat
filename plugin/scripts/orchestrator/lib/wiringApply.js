@@ -787,14 +787,18 @@ function gitRun(args, { cwd, timeout = 120_000 } = {}) {
   return { code: r.error ? 1 : r.status ?? 1, out: String(r.stdout ?? '').trim(), err: String(r.stderr ?? r.error?.message ?? '').trim() };
 }
 
-/** The quick gate on `sha` in the staging copy: gates.mjs --quick on the change since preSha. Exit 0 is green; 3 is not run. */
+/**
+ * The quick gate on `sha` in the staging copy: gates.mjs --quick on the change since preSha. Exit 0 is green, unless the
+ * run changed tracked files (NOT CLEAN: not run); 3 is not run.
+ */
 function gateRun({ id, folder, preSha, sha, log, timeoutMs }) {
   const path = require('node:path');
   const gates = path.join(__dirname, '..', 'gates.mjs');
   const args = [gates, '--quick', '--evidence', '--cwd', folder, '--track-base', preSha, '--track-tip', sha, '--track', id, ...(log ? ['--log', log] : [])];
   const r = require('node:child_process').spawnSync(process.execPath, args, { cwd: folder, encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 1 << 28 });
   if (r.error) return { ok: false, notRun: true, why: `the quick gate did not complete: ${r.error.code === 'ETIMEDOUT' ? 'it reached its time limit' : r.error.message}` };
-  if (r.status === 0) return { ok: true };
+  const unclean = require('./batchMerge.js').notCleanWhy(r.stdout);
+  if (r.status === 0) return unclean ? { ok: false, notRun: true, why: unclean } : { ok: true };
   if (r.status === 3) return { ok: false, notRun: true, why: 'the quick gate did not complete (exit 3)' };
   return { ok: false, why: `the quick gate was red (exit ${r.status ?? 'none'})${log ? `; log: ${log}` : ''}` };
 }

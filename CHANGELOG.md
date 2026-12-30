@@ -23,6 +23,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The Issues page opens in demo mode and keeps your dismissed issues when the repo name changes capitals, a plugin update says when it starts to fetch issues, and the board's state no longer holds hook commands.
 - After a held push, your override word alone lets the same push through on the first retry; with more text in the message, the session answers you first. It opens a push that push-check blocks only when that was the reason you answered, and for the base branch it uses up the "push" you wrote before it.
 - A yes with a number taken away ("yes to all - 2") approves nothing by itself, a quoted question after a list is seen, `explain` agrees with `fill` when a task waits for triage, and a failed start on another machine leaves no wrong mark.
+- A gate run whose commands changed tracked files no longer lets a merge, a batch merge or the background push through, and never marks the base green; the message names the files.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.

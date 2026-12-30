@@ -407,8 +407,9 @@ export function syncBase({ root, base, remote, run = runScript, git = gitIn }) {
 /**
  * The quick gate on the base after a sync. It runs in a clean copy of the commit (`gates --quick --clean`), without the
  * merge lock, so merges go on meanwhile; the copy's own line says which commit it checked, and another one than `head`
- * is `moved`. Not green there: `ravenseat base --recheck`, the check the merges use, decides in the main checkout when it
- * runs the same commands. It holds the merge lock, so other merges wait while it runs, records the verdict and adds the fix task on red; only a green verdict
+ * is `moved`. A run that changed tracked files (NOT CLEAN) is never ok and gets no recheck: an error
+ * when it was green or stopped at its time budget, and its red stands. Not green there otherwise:
+ * `ravenseat base --recheck`, the check the merges use, decides in the main checkout when it runs the same commands. It holds the merge lock, so other merges wait while it runs, records the verdict and adds the fix task on red; only a green verdict
  * it gave now on exactly this tip is ok (a gate that timed out, or an older verdict, proves nothing). A base gate with
  * other commands says nothing about the quick gates: it runs after a green copy, as after a merge, and with a red one, or
  * with baseGate off, the copy's red stands. With no gate set up there is none to run, as for a merge. `reason`: the block
@@ -433,6 +434,12 @@ export function gateBase({ root, folder, cfg, base, head, since = null, clear = 
     if (r.status !== 0 && r.status !== 1) return { ok: false, error: cleanError(r.err || r.out) };
     const checked = /^CLEAN COPY: ([0-9a-f]{12}) in /m.exec(r.out)?.[1] ?? null;
     if (checked && !head.startsWith(checked)) return { ok: false, moved: true };
+    const BM = require('../lib/batchMerge.js');
+    const unclean = BM.notCleanWhy(r.out);
+    if (unclean) {
+      if (BM.gateVerdict({ code: r.status, out: r.out }).notRun) return { ok: false, error: cleanError(unclean) };
+      return { ok: false, reason: 'sync-gate', error: `${AP.TEXTS['sync-gate']} (${cleanError(unclean)})` };
+    }
     if (r.status === 0) {
       if (!checked) return { ok: false, error: 'the quick gate did not say which commit it checked' };
       if (!recheck || sameAsQuick) return { ok: true };
