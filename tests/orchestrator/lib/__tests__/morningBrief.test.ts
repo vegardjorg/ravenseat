@@ -116,6 +116,14 @@ describe('the brief lines', () => {
     expect(brief(answered, stopNight())).toContain(`  ${hhmm} 4 h, waiting on you: T-1.q, T-2.q`);
   });
 
+  it('with more stops than lines the longest are shown, in time order', () => {
+    const runs = [[9.2, 8.4], [7.8, 7.7], [6.7, 6.6], [6, 5.9], [2, 0]];
+    const rows = runs.flatMap(([s, e], i) => [agent(`a${i}`, 'start', s), agent(`a${i}`, 'done', e)]);
+    const stops = brief({ limits: {}, tasks: [] }, rows).filter((l: string) => /^ {2}\d\d:\d\d /.test(l));
+    expect(stops.map((l: string) => l.slice(8).split(',')[0])).toEqual(['36 min', '1 h', '3 h 54 min']);
+    expect(stops[2]).toMatch(/\(\+1 more\)$/);
+  });
+
   it.each([
     ['no work left', [], [], 'nothing left to start'],
     ['a task nobody started', [{ id: 'W-1', status: 'waiting', added_at: at(12) }], [], '1 open task nobody picked up'],

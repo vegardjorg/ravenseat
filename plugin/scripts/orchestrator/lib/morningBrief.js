@@ -39,7 +39,7 @@ const MIN = 60_000;
 const MAX_LINES = 14;
 /** An idle stretch at least this long is a stop. */
 const STOP_MIN_MS = 30 * MIN;
-/** The stop lines listed under "Stops" (the rest is counted). */
+/** The stop lines listed under "Stops": the longest, in time order (the rest is counted). */
 const MAX_STOPS = 3;
 /** At most this many suggestions. */
 const MAX_SUGGESTIONS = 3;
@@ -379,7 +379,8 @@ function briefLines(f, { cli = 'ravenseat' } = {}) {
     if (!s.length) lines.push(`Stops: none, ran ${spanText(f.stops.ranMs)}`);
     else {
       lines.push(`Stops: ${s.length} over 30 min, ran ${spanText(f.stops.ranMs)}`);
-      for (const x of s.slice(0, MAX_STOPS)) lines.push(`  ${clock(x.start)} ${spanText(x.ms)}, ${x.cause}`);
+      const shown = new Set([...s].sort((a, b) => b.ms - a.ms).slice(0, MAX_STOPS));
+      for (const x of s.filter((y) => shown.has(y))) lines.push(`  ${clock(x.start)} ${spanText(x.ms)}, ${x.cause}`);
       if (s.length > MAX_STOPS) lines[lines.length - 1] += ` (+${s.length - MAX_STOPS} more)`;
     }
   }
