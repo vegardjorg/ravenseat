@@ -407,7 +407,18 @@ async function watch() {
   process.exit(EXIT_RED);
 }
 
-if (process.argv.includes('--watch-ci')) await watch();
+/** `--scheduled`, started by the pulse (cli/pulse/collect.mjs scheduledCi): the scheduled runs into their state file. Reads only. */
+async function scheduled() {
+  if (!SETUP.enabled) return;
+  try {
+    await CW.readScheduled({ makeGh: () => makeGh({ required: false }), base: BASE, repoArgs: ghRepoArgs(), ...CW.scheduledStore(FOLDER) });
+  } catch (e) {
+    console.log(`CI SCHEDULED: the scheduled runs could not be read (${e?.message ?? e}); the next read tries again.`);
+  }
+}
+
+if (process.argv.includes('--scheduled')) await scheduled();
+else if (process.argv.includes('--watch-ci')) await watch();
 else if (process.argv.includes('--ci-recheck')) {
   const r = await recheckCiRed();
   const said = {

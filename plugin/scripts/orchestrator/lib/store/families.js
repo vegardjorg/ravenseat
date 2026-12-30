@@ -251,6 +251,8 @@ const LIST = [
       'antigravity-takeover.json',
       // CLIENT-QUOTA-1: the last answer of agy's usage command, percentages and times (lib/clients/antigravity/quota.js FILE).
       'antigravity-quota.json',
+      // CI-SCHEDULED-1: the red scheduled CI runs and which were told; it stops nothing (lib/ciWatch.js SCHEDULED_FILE).
+      'ci-scheduled.json',
     ],
     note: 'one small JSON each: cursors, caches and per-feature state',
   },
