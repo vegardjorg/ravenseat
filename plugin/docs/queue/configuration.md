@@ -262,10 +262,15 @@ per push or fewer suggests `per-merge`, more suggests `owner`. Two or more pushe
 leads the queue:
 
 ```json
-"clientRoutes": { "review": "codex", "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
+"clientRoutes": { "review": { "client": "codex", "effort": "high" }, "reviewer-docs": { "client": "claude", "model": "sonnet" }, "triage": "codex" }
 ```
 
-- A name is a reviewer type, `review` (every reviewer without a line of its own), `triage`, `adversarial` or `findings`. A model is optional.
+- A name is a reviewer type, `review` (every reviewer without a line of its own), `triage`, `adversarial` or `findings`. A model and an
+  effort are optional.
+- **Effort:** `low`, `medium`, `high` or `max`, set with `ravenseat route <kind> <client> [model] --effort <level>`, on the Routing tab
+  or in the file. Without one, the client uses its usual effort. A word that is no level keeps the client: one line says so, and it uses
+  its usual effort. The client that leads the queue can be named with only an effort. For Antigravity it is not checked which levels
+  it takes, so it gets one only from a choice like this or from [your own task type](#your-own-task-types). The external review (`adversarial`) and the issue check have none to choose.
 - `adversarial` is the external review ([External review of the base branch](checks-and-gates.md#external-review-of-the-base-branch)):
   its client comes before the list `adversarialReview.agents`. A new choice of reviewer takes it away, wherever it is made: `ravenseat route`, the Routing tab, Settings on the board or `ravenseat settings set adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
   that review sends the base branch, plans and reports, not one task's diff.
@@ -277,8 +282,8 @@ leads the queue:
 - **What is sent:** a review sends the task's diff, its mission and the files the reviewer reads to the company behind that client
   (OpenAI for Codex, Anthropic for Claude Code), and only a client you name here or on a task gets them
   ([what each client can read](../clients.md#before-you-use-another-client)).
-- When that client is not installed, not signed in or out of quota, one line says so and the client that leads the queue does it. It
-  never goes to a third one.
+- When that client is not installed, not signed in or out of quota, one line says so and the client that leads the queue does it, with
+  its own model and effort. It never goes to a third one.
 - An unknown client is refused in a task, and named by `ravenseat doctor` in the setting; nothing is sent then.
 
 #### Tasks on another client
@@ -295,6 +300,8 @@ leads the queue:
   access to your machine. Tried with Codex and with Antigravity in a small project on Windows (28 December 2026).
 - **Model:** the task's own, then the one of its own type, then the one in this choice, then `models.byClass` when that client knows the name, else the client's own
   default. A Claude model name is never sent to another client.
+- **Effort:** the task's own, then the one of its own type, then the one in this choice, then `models.effortByClass`, else the standard of the class. A task that has
+  started keeps the one its choice gave.
 - When that client is not installed, not signed in or cannot build, the client that leads the queue does the task, and `fill` and
   `start` say why in one line.
 - **What is sent:** the mission and the code the task works on, to the company behind that client.
@@ -334,7 +341,7 @@ It can be chosen for you by label or file. **Its reviewers, gates and triggers d
 - `mission` is put in the mission of every task of the type, before the task's own text, also in a fix round.
 - A task that has started keeps its client, model and effort in later rounds, also when you change the type or turn it off.
 - `fill`, `start` and `ravenseat info <id>` say what comes from the type. When its client cannot be used, the client that leads the
-  queue does the task. A model that client does not know, or an effort it does not take, is left out. The line names the type.
+  queue does the task. A model that client does not know is left out. The line names the type.
   The same goes for a model on the task itself that the client of the type does not take: the model of the type is used then.
 - **A type can be chosen for you.** With `"match": { "labels": ["billing"], "paths": ["src/pay/**"] }` in a type, a new task without a
   type gets it when one of its labels or files fits. Labels come before files, and among several the first in the file wins. `add` says

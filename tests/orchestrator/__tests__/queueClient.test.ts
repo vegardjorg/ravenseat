@@ -687,7 +687,7 @@ describe('resume writes the common protocol per client', () => {
 // clientRoutes.build and .investigate through the real fill, start and resume, with a launcher or a codex program that is a
 // stand-in. The rules themselves are tested without a process in lib/__tests__/clientRoutes.test.ts and routeCommand.test.ts.
 describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () => {
-  type Attempt = { client: string; routed?: { model: string | null } };
+  type Attempt = { client: string; routed?: { model: string | null; effort?: string } };
   type Task = { id: string; status: string; client?: string; attempts: Attempt[] };
   const LAUNCHER = [process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-1'}))"];
   /** Codex with a launcher of the user's own, so nothing asks if codex is installed on this machine. */
@@ -749,12 +749,18 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
   }, 120_000);
 
   // e2e-ok: start and resume are two commands that share the attempt in queue.json
-  it('start follows the choice with its model, and a later round stays with that client when the choice is taken away', () => {
-    const p = routedQueue({ ...WITH_LAUNCHER, clientRoutes: { investigate: { client: 'codex', model: 'gpt-5' } } }, [{ id: 'ASK', class: 'U' }]);
+  it('start follows the choice with its model and effort, and a later round stays with that client when the choice is taken away', () => {
+    const p = routedQueue({ ...WITH_LAUNCHER, clientRoutes: { investigate: { client: 'codex', model: 'gpt-5', effort: 'low' }, build: { client: 'claude', effort: 'low' } } }, [{ id: 'ASK', class: 'U' }, { id: 'HERE', class: 'D' }]);
     const r = p.run('start', 'ASK', '--scratchpad', p.scratch);
     expect(r.code, r.all).toBe(0);
     expect(r.out).toMatch(/^LAUNCHED ASK \(/m);
-    expect(JSON.parse(p.launchOf('ASK'))).toMatchObject({ client: 'codex', model: 'gpt-5' });
+    expect(JSON.parse(p.launchOf('ASK'))).toMatchObject({ client: 'codex', model: 'gpt-5', effort: 'low', explicit_effort: 'low' });
+
+    // The client that leads, with only an effort: a plain start prints its agent line.
+    const here = p.run('start', 'HERE');
+    expect(here.code, here.all).toBe(0);
+    expect(p.taskOf('HERE').attempts[0]).toMatchObject({ client: 'claude', routed: { model: null, effort: 'low' } });
+    expect(here.out).toMatch(/effort=low/);
 
     p.configure({ clientRoutes: {} });
     expect(p.run('attempt', 'close', 'ASK', '--outcome', 'interrupted').code).toBe(0);
@@ -763,8 +769,8 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     const again = p.run('resume', 'ASK', '--reason', 'context', '--scratchpad', p.scratch);
     expect(again.code, again.all).toBe(0);
     expect(again.out).toMatch(/^LAUNCHED ASK-r1 \(/m);
-    expect(JSON.parse(p.launchOf('ASK-r1'))).toMatchObject({ client: 'codex', model: 'gpt-5' });
-    expect(p.taskOf('ASK').attempts.at(-1)).toMatchObject({ client: 'codex', routed: { model: 'gpt-5' } });
+    expect(JSON.parse(p.launchOf('ASK-r1'))).toMatchObject({ client: 'codex', model: 'gpt-5', effort: 'low' });
+    expect(p.taskOf('ASK').attempts.at(-1)).toMatchObject({ client: 'codex', routed: { model: 'gpt-5', effort: 'low' } });
   }, 120_000);
 
   // e2e-ok: what a type gives is stored by fill and read by resume, two commands that share the attempt in queue.json

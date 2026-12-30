@@ -246,11 +246,12 @@ const notStarted = (task) => [undefined, null, 'waiting', 'proposed'].includes(t
  * @param {{ cfg?: object, clients?: object, hostId?: string|null, out?: Record<string, string|{ spare: { client: string, model: string|null }|null }> }} [o]
  *   out: the clients that should get no new task now: the reason one cannot run, or for one that is almost out of quota the
  *   spare that takes its tasks (null: none can). Asked once at a start (lib/routeTable.js startLook), never here
- * @returns {{ client: string|null, by: 'task'|'start'|'route'|null, model: string|null, problem: string|null, away: string|null, typed?: { type: string, client?: string, model?: string, effort?: string }, low?: string, stays?: string }}
+ * @returns {{ client: string|null, by: 'task'|'start'|'route'|null, model: string|null, problem: string|null, away: string|null, typed?: { type: string, client?: string, model?: string, effort?: string }, effortProblem?: string, low?: string, stays?: string }}
  *   client: null is the client that leads the queue. model: the choice's own. problem: why the choice is not followed.
  *   away: the chosen client, when that problem is only that it cannot run now. low: the client that would take the task and is
  *   almost out of quota; the spare is then in `client`, when it can do this task. stays: why it cannot. typed: all the task's own
- *   type gives, only with such a type; its client is a `route` as the setting's is, and a task that has started has it from the attempt
+ *   type gives, only with such a type; its client is a `route` as the setting's is, and a task that has started has it from the attempt.
+ *   effortProblem: why the effort of the choice is not used; its client still is. The effort itself: lib/routeTable.js modelFor
  */
 function clientChoice(task, { cfg, clients = require('./clients/index.js'), hostId = null, out = {} } = {}) {
   const free = notStarted(task);
@@ -272,7 +273,8 @@ function clientChoice(task, { cfg, clients = require('./clients/index.js'), host
   if (!spare) return { ...choice, low };
   const stays = cannotStart(task, spare.client, o);
   if (stays) return { ...choice, low, stays };
-  return { ...choice, client: spare.client, by: 'route', model: spare.model, low };
+  const { effortProblem: _notTheSpares, ...rest } = choice;
+  return { ...rest, client: spare.client, by: 'route', model: spare.model, low };
 }
 
 /** clientChoice for a task that follows the settings, without the spare. */
@@ -280,12 +282,14 @@ function routeChoice(task, none, out, { cfg, clients, hostId }) {
   const route = require('./clientRoutes.js').routeFor(null, { kind: kindOf(task), cfg, clients });
   const own = none.typed?.client;
   // The model of the choice in the settings was written for that client, so it only follows when the type names the same one.
-  const at = own ? { client: own, model: route?.client === own ? route.model : null, problem: null } : route;
+  const at = own && route?.client !== own ? { client: own, model: null, problem: null } : route;
   if (!at) return none;
   const problem = at.problem ?? cannotStart(task, at.client, { cfg, clients, hostId });
   if (problem) return { ...none, problem };
   if (typeof out[at.client] === 'string') return { ...none, problem: out[at.client], away: at.client };
-  return { ...none, client: at.client, by: 'route', model: at.model };
+  // Only said when it would have counted: an effort on the task or in its type comes before it.
+  const wrong = task.effort || none.typed?.effort ? null : at.effortProblem;
+  return { ...none, client: at.client, by: 'route', model: at.model, ...(wrong ? { effortProblem: wrong } : {}) };
 }
 
 /** Why this client cannot start this task as the settings are, or null. The one that leads the queue always can. */

@@ -5,7 +5,8 @@
 // It has no setting of its own. A row reads and writes what already decides:
 //   review, security, plan   clientRoutes.review, .reviewer-security and .triage (lib/clientRoutes.js, ROUTE-HELPERS-1)
 //   build, investigate       clientRoutes.build and .investigate, for tasks that name no client (lib/taskFields.js clientChoice,
-//                            ROUTE-BUILD-CLIENT-1), and models.byClass.<class>: the model of the client that leads
+//                            ROUTE-BUILD-CLIENT-1), and models.byClass.<class>: the model of the client that leads. An
+//                            effort for that client stands in the choice, as { client, effort }
 //   spare                    clientRoutes.spare (startLook, SPARE-CLIENT-1); the only row that is empty without a choice
 //   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model.
 //                            clientRoutes.adversarial, written by hand, comes before it, so a change takes it away
@@ -70,9 +71,32 @@ function takesModel(client, model, meant, clients) {
   return !clients.clientIds().some((id) => modelsOf(id).includes(name));
 }
 
-/** Clients whose agents take only the names in their own list, and clients that are started without an effort. */
+/** Clients that get an effort only when the choice on the Routing tab or the task's own type has one: a task's or a class's never reached them. */
+const EFFORT_BY_CHOICE = ['antigravity'];
+
+/** The kind of a task in the setting, as lib/taskFields.js kindOf. */
+const kindOfTask = (task) => (KINDS.find((k) => k.classes?.includes(task?.class)) ?? KINDS[0]).kind;
+
+/**
+ * The effort of the choice this task follows, or null. A task that has started reads it from its attempt (routedOf), so a
+ * changed setting changes no round of it.
+ */
+function effortOfChoice(task, choice, { cfg, clients = registry() }) {
+  if (choice.by === 'start') return task.attempts?.at?.(-1)?.routed?.effort ?? null;
+  if (choice.by !== 'route') return null;
+  // With `low` the spare took it. A client from elsewhere (a task type) gets the effort only when the setting names the same one.
+  const at = [choice.low ? spareOf(cfg, clients) : null, CR.routeFor(null, { kind: kindOfTask(task), cfg, clients })].find((x) => x?.client === choice.client);
+  return at?.effort ?? null;
+}
+
+/** What the attempt keeps of the choice (`routed`): its model, and its effort when it has one. @param {object} choice clientChoice's answer */
+function routedOf(task, choice, o) {
+  const effort = effortOfChoice(task, choice, o);
+  return { model: choice.model, ...(effort ? { effort } : {}) };
+}
+
+/** Clients whose agents take only the names in their own list. */
 const LISTED_ONLY = ['claude'];
-const NO_EFFORT = ['antigravity'];
 
 /** How a type of the project's own is named beside "task type", which is the class (K, U, D, D+). */
 const typeText = (type) => `your type ${type}`;
@@ -100,10 +124,7 @@ function fromType(task, choice, { cfg, clients, host }) {
     else if (its || choice.by === 'task') use.notes.push(`${nameOf(client)} does not take its model ${typed.model}, so that is not used`);
   }
   if (dropped && (use.client || use.model)) use.notes.push(`${nameOf(client)} does not take the task's own model ${own.model}, so that is not used`);
-  if (typed.effort && !own.explicitEffort) {
-    if (!NO_EFFORT.includes(client)) use.effort = typed.effort;
-    else use.notes.push(`${nameOf(client)} is started without an effort, so its effort ${typed.effort} is not used`);
-  }
+  if (typed.effort && !own.explicitEffort) use.effort = typed.effort;
   return use;
 }
 
@@ -111,11 +132,12 @@ function fromType(task, choice, { cfg, clients, host }) {
  * The model and effort a task starts with (ROUTE-BUILD-CLIENT-1): resolveTaskRouting for the client that builds it
  * (lib/taskFields.js clientChoice). The task's own model comes first, then its own type's, then the choice's, then the task
  * class's; one that the client does not know is left out, and with none it uses its own default (null). The client that leads
- * gets all as before.
+ * gets all as before. The effort has the same order.
  * @param {object} task
  * @param {{ cfg: object, clients?: object, hostId?: string|null }} o
- * @returns {{ model: string|null, effort: string, explicitEffort: string|null, from: string, ownType?: object }} from: where the
- *   model comes from. ownType: what the task's own type gives (fromType), only for a task with one
+ * @returns {{ model: string|null, effort: string, explicitEffort: string|null, from: string, effortFrom?: string, ownType?: object }}
+ *   from: where the model comes from. effortFrom: the same for the effort, only when the type or the choice has one. ownType: what
+ *   the task's own type gives (fromType), only for a task with one
  */
 function modelFor(task, { cfg, clients = registry(), hostId = null }) {
   const choice = require('./taskFields.js').clientChoice(task, { cfg, clients, hostId });
@@ -129,7 +151,12 @@ function modelFor(task, { cfg, clients = registry(), hostId = null }) {
     [MR.resolveClassModel(task?.class, cfg?.models), false, 'task type'],
   ];
   const [model, , from] = names.find(([name, meant]) => name && (client === host || takesModel(client, name, meant, clients))) ?? [null, null, 'default'];
-  return { ...MR.resolveTaskRouting(task, cfg?.models, ownType), model, from, ...(ownType ? { ownType } : {}) };
+  const routing = { ...MR.resolveTaskRouting(task, cfg?.models), model, from, ...(ownType ? { ownType } : {}) };
+  const ofType = choice.typed?.effort;
+  const chosen = ofType ?? effortOfChoice(task, choice, { cfg, clients });
+  if (!chosen) return { ...routing, ...(EFFORT_BY_CHOICE.includes(client) ? { explicitEffort: null } : {}) };
+  const own = MR.resolveTaskRouting(task).explicitEffort;
+  return { ...routing, effort: own ?? chosen, explicitEffort: own ?? chosen, effortFrom: own ? 'task' : ofType ? typeText(choice.typed.type) : 'Routing' };
 }
 
 /** What a task takes from its own type, in words: { type, gives, notes }, the lists empty for a task without one. */
@@ -240,7 +267,7 @@ async function awayNow(ids, deps = {}) {
   return Object.fromEntries(ids.filter((id) => looks[id].out || !looks[id].found).map((id) => [id, looks[id].why ?? (looks[id].restart ? RESTART : 'its program was not found')]));
 }
 
-/** The spare client the owner named (clientRoutes.spare) as { client, model, problem }, or null: none, which is the default. */
+/** The spare client the owner named (clientRoutes.spare), as routeFor gives it, or null: none, which is the default. */
 const spareOf = (cfg, clients = registry()) => CR.routeFor(null, { kind: 'spare', cfg, clients });
 
 /**
@@ -290,7 +317,7 @@ async function startLook(tasks, { cfg, folder, clients = registry(), host = clie
   const spare = why || quota.state === 'low' ? null : { client: at.client, model: at.model };
   return {
     away: { ...away, ...Object.fromEntries(low.map(({ id }) => [id, { spare }])) },
-    spare: { client: at.client, why, state: quota?.state ?? null, percent: quota?.state === 'low' ? lowText(quota, { now, tz }).percent : null, low },
+    spare: { client: at.client, why, state: quota?.state ?? null, percent: quota?.state === 'low' ? lowText(quota, { now, tz }).percent : null, low, ...(at.effortProblem ? { effortProblem: at.effortProblem } : {}) },
   };
 }
 
@@ -318,7 +345,7 @@ function spareLine(spare, choices, host) {
     const unread = spare.state === 'unknown' ? ` How much quota ${name} has left cannot be read.` : '';
     const left = hit.filter((c) => !wentToSpare(c, spare));
     const stays = left.length ? ` ${left.length} ${left.length === 1 ? 'stays' : 'stay'} with ${doers(left)}: ${both([...new Set(left.map((c) => c.stays))])}.` : '';
-    return `${both(from.map((x) => `${nameOf(x.id)} has used ${x.text}`))}: ${moved.length === 1 ? '1 new task goes' : `${moved.length} new tasks go`} to ${name}, your spare.${unread}${stays}`;
+    return `${both(from.map((x) => `${nameOf(x.id)} has used ${x.text}`))}: ${moved.length === 1 ? '1 new task goes' : `${moved.length} new tasks go`} to ${name}, your spare.${unread}${stays}${spare.effortProblem ? ` ${wrongEffort(name, spare.effortProblem)}` : ''}`;
   }
   const lows = both(from.map((x) => `${nameOf(x.id)} is low (${x.percent})`));
   const stay = `ew tasks start with ${doers(hit)} as before.`;
@@ -342,10 +369,13 @@ function withinCaps(selected, { max, leaderMax, onSpare }) {
   return go;
 }
 
-/** The line for a task that does not start with the client chosen for it, or null. `choice`: clientChoice's answer. */
+/** Said of a choice whose effort is no effort: its client keeps the work. */
+const wrongEffort = (name, problem) => `The effort chosen for ${name} is wrong, so it uses its usual one: ${problem}.`;
+
+/** The line for a task that does not start with the client or the effort chosen for it, or null. `choice`: clientChoice's answer. */
 function standInLine(id, choice, host) {
-  if (!choice.problem) return null;
   const doer = nameOf(choice.client ?? host);
+  if (!choice.problem) return choice.effortProblem ? `${id}: ${wrongEffort(doer, choice.effortProblem)}` : null;
   // The choice was the type's own client, not the Routing tab's.
   const type = choice.typed?.client ? typeText(choice.typed.type) : null;
   if (choice.away) return `${id}: ${nameOf(choice.away)}${type ? `, the client of ${type},` : ''} cannot do this now: ${choice.problem}. ${doer} does it.`;
@@ -391,6 +421,18 @@ function refusalsOf(looks, { host, clients = registry() }) {
 /** A task class in the words of the Models card in Settings. */
 const typeName = (cls) => require('./modelPresets.js').CLASS_ROWS.find((r) => r.cls === cls)?.label ?? cls;
 
+/** What the setting says of the effort of one row: { effort, effortProblem }, both left out for a row on its standard. */
+function effortSet(k, { cfg, clients }) {
+  const at = CR.routeFor(k.role ?? null, { kind: k.classes || k.agents ? k.kind : roleKind(k), cfg, clients });
+  return { effort: at?.effort ?? null, effortProblem: at?.effortProblem ?? null };
+}
+
+/** The `kind` of routeFor for a row with a role. */
+const roleKind = (k) => (['triage', 'findings', 'spare', 'issues'].includes(k.role) ? k.role : 'review');
+
+/** The rows whose effort cannot be chosen, and what the tab says there. */
+const NO_EFFORT_CHOICE = { adversarial: 'No effort can be chosen for this review.', issues: 'Always medium.' };
+
 /** The client and model that do one kind now, and what the settings say of it (`set`: null, or the choice that stands there). */
 function nowOf(k, { cfg, host, clients }) {
   const leader = { clients: [host], model: null, set: null, problem: null };
@@ -417,7 +459,7 @@ function nowOf(k, { cfg, host, clients }) {
     return agents.length ? { ...leader, clients: agents, set: { client: agents.join(','), model: null } } : leader;
   }
   if (!k.role) return leader;
-  const at = CR.routeFor(k.role, { kind: ['triage', 'findings', 'spare', 'issues'].includes(k.role) ? k.role : 'review', cfg, clients });
+  const at = CR.routeFor(k.role, { kind: roleKind(k), cfg, clients });
   if (!at && k.kind === 'issues') return { ...leader, clients: issueReaders(clients).slice(0, 1), model: require('./issueCheck.js').MODEL };
   if (!at) return k.kind === 'spare' ? { ...leader, clients: [] } : leader;
   const map = cfg.clientRoutes;
@@ -468,18 +510,27 @@ function rowNotes(row, host) {
 }
 
 /**
- * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient, ofTasks, models }.
+ * The rows as both show them: { kind, title, what, clients, model, mixed, set, standard, problem, goesTo, takesModel, takesClient, ofTasks, models },
+ * and of the effort { effort, efforts, effortNote, effortWarn }: the chosen one, the levels to choose from (none: it cannot be
+ * chosen), what is said about the choice, and why the one in the setting is not used.
  * @param {{ cfg: object, host?: string, clients?: object }} o
  */
 function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
   return KINDS.map((k) => {
     const now = nowOf(k, { cfg, host, clients });
+    const { effort, effortProblem } = now.problem ? {} : effortSet(k, { cfg, clients });
+    const fixed = NO_EFFORT_CHOICE[k.kind];
+    const who = both(now.clients.map(nameOf));
     return {
+      effort: fixed ? null : (effort ?? null),
+      efforts: fixed ? [] : [...MR.EFFORT_LEVELS],
+      effortNote: fixed ?? now.clients.map((id) => clients.clientFor(id).effortNote).find(Boolean) ?? null,
+      effortWarn: fixed && (effort || effortProblem) ? 'The effort in the setting is not used here.' : effortProblem ? wrongEffort(who, effortProblem) : null,
       kind: k.kind,
       title: k.title,
       what: k.what,
       clients: now.clients,
-      who: both(now.clients.map(nameOf)) || (k.agents ? OTHER_PROVIDER : 'none'),
+      who: who || (k.agents ? OTHER_PROVIDER : 'none'),
       model: now.model,
       mixed: now.mixed ?? null,
       set: now.set,
@@ -495,7 +546,7 @@ function rowsOf({ cfg, clients = registry(), host = clients.currentHost() }) {
   });
 }
 
-/** The roles in clientRoutes that have no row, as { role, client, model }: a hand-written choice is never hidden. */
+/** The roles in clientRoutes that have no row, as { role, who, model }, and effort when it has one: a hand-written choice is never hidden. */
 function othersOf({ cfg, clients = registry() }) {
   const own = new Set(KINDS.map(routeName).filter(Boolean));
   const map = cfg?.clientRoutes;
@@ -504,7 +555,7 @@ function othersOf({ cfg, clients = registry() }) {
     .filter((role) => !own.has(role))
     .map((role) => {
       const at = CR.routeFor(role, { cfg, clients });
-      return { role: role.replace(/[^\w-]/g, '?').slice(0, 80), who: at?.client ? nameOf(at.client) : null, model: at?.model ?? null };
+      return { role: role.replace(/[^\w-]/g, '?').slice(0, 80), who: at?.client ? nameOf(at.client) : null, model: at?.model ?? null, ...(at?.effort ? { effort: at.effort } : {}) };
     });
 }
 
@@ -533,19 +584,23 @@ function waitingWhy(row, refusals, host, out = []) {
 const withoutAdvRoute = (text) => require('./settingsView.js').removeJsonText(text, ['clientRoutes', 'adversarial']);
 
 /**
- * What `route <kind> <client> [model]` makes of the text of queue.config.json: { text } or { error }. Nothing is written here.
+ * What `route <kind> <client> [model] [--effort <level>]` makes of the text of queue.config.json: { text } or { error }. Nothing is
+ * written here. The new choice replaces the whole old one, so a model or an effort that is left out goes.
  * @param {string|null} text the file as it is
- * @param {{ kind: string, client: string, model?: string|null }} want client: a name, two with a comma (adversarial), or standard
+ * @param {{ kind: string, client: string, model?: string|null, effort?: string|null }} want client: a name, two with a comma (adversarial), or
+ *   standard. model: `standard` is none; for tasks of the client that leads it also takes the models of the task classes away
  * @param {{ cfg: object, host: string, refusals: object, clients?: object }} o
  */
 function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   const SV = require('./settingsView.js');
   const k = KINDS.find((x) => x.kind === want.kind);
   if (!k) return { error: `unknown kind of work "${String(want.kind).slice(0, 40)}"; choose from ${KINDS.map((x) => x.kind).join(', ')}` };
-  const model = want.model == null || want.model === '' ? null : String(want.model).trim();
+  const usual = String(want.model ?? '').trim().toLowerCase() === STANDARD;
+  const model = want.model == null || want.model === '' || (usual && want.client !== STANDARD) ? null : String(want.model).trim();
+  const effort = want.effort == null || want.effort === '' ? null : String(want.effort).trim().toLowerCase();
   const names = String(want.client ?? '').toLowerCase().split(',').map((x) => x.trim());
   if (!k.role && !k.agents && !k.classes) return { error: `${k.title} cannot be moved: ${nameOf(host)} runs the queue and checks the findings itself, and no setting changes that` };
-  const [bad] = MR.modelErrors({ model });
+  const [bad] = [...MR.modelErrors({ model }), ...MR.effortErrors({ effort })];
   if (bad) return { error: bad };
   // setJsonText with null keeps an effort that stands beside a class's model.
   const classModel = (from, value) => (k.classes ?? []).reduce((t, c) => SV.setJsonText(t, ['models', 'byClass', c], value), from);
@@ -555,7 +610,8 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
     // With a client chosen for tasks only that goes: the models of the task classes were set for the client that leads.
     return { text: Object.hasOwn(cfg.clientRoutes ?? {}, k.kind) ? own : classModel(own, null) };
   };
-  if (names.length === 1 && names[0] === STANDARD) return model ? { error: `${STANDARD} takes no model` } : back();
+  if (effort && NO_EFFORT_CHOICE[k.kind]) return { error: `the effort of ${k.title} cannot be chosen` };
+  if (names.length === 1 && names[0] === STANDARD) return model || effort ? { error: `${STANDARD} takes no ${model ? 'model' : 'effort'}` } : back();
   const known = clients.clientIds();
   const unknown = names.find((n) => !known.includes(n));
   if (unknown !== undefined) return { error: `unknown client "${unknown.slice(0, 40)}"; choose from ${[STANDARD, ...known].join(', ')}` };
@@ -569,10 +625,13 @@ function changeText(text, want, { cfg, host, refusals, clients = registry() }) {
   // A name that is another client's alone is never sent on (modelFor), so it is not saved either.
   if (model && !takesModel(names[0], model, true, clients)) return { error: `${nameOf(names[0])} does not take the model "${model}": it belongs to another client` };
   const named = model && modelsOf(names[0]).length ? model.toLowerCase() : model;
-  // The client that leads needs no choice for tasks: only the model of the task classes is stored, as before.
+  const store = (from, value) => SV.setJsonText(from, ['clientRoutes', routeName(k)], value);
+  // The client that leads needs no choice for tasks: only the model of the task classes is stored, as before. An effort has no such
+  // place, so it stands in the choice; without a model the ones of the classes stay, since one row can hold several.
+  if (k.classes && names[0] === host && effort) return { text: store(named || usual ? classModel(text, named) : text, { client: host, effort }) };
   if (k.classes && names[0] === host && !named) return back();
   if (k.classes && names[0] === host) return { text: classModel(SV.removeJsonText(text, ['clientRoutes', k.kind]), named) };
-  return { text: SV.setJsonText(text, ['clientRoutes', routeName(k)], named ? { client: names[0], model: named } : names[0]) };
+  return { text: store(text, named || effort ? { client: names[0], ...(named ? { model: named } : {}), ...(effort ? { effort } : {}) } : names[0]) };
 }
 
 /** Everything back: the whole clientRoutes map (also a role without a row), the model of each task class and the agents. */
@@ -597,10 +656,12 @@ function rowLines(row, refusals, host, out = [], looks = {}) {
   const moved = able.length < row.clients.length;
   const goesTo = !moved ? row.goesTo : now.length ? `${both([...new Set(now.map(companyOf))])}: ${both(now.map(nameOf))} does it now` : 'no company: nobody does it now';
   const wrong = row.problem ? `The setting is wrong, so ${nameOf(host)} does it: ${row.problem}.` : waitingWhy(row, refusals, host, out);
-  return [`${row.title} (${row.kind}): ${row.who}${model}${row.set ? '' : ' [standard]'}. Code goes to ${goesTo}.`, ...(wrong ? [`  ${wrong}`] : []), ...row.clients.filter((c) => looks[c]?.restart).map((c) => `  ${restartLine(c)}`)];
+  const effort = row.effort ? `, effort ${row.effort}` : '';
+  const ofEffort = [row.effortWarn, row.effort && row.effortNote].filter(Boolean).map((x) => `  ${x}`);
+  return [`${row.title} (${row.kind}): ${row.who}${model}${effort}${row.set ? '' : ' [standard]'}. Code goes to ${goesTo}.`, ...(wrong ? [`  ${wrong}`] : []), ...ofEffort, ...row.clients.filter((c) => looks[c]?.restart).map((c) => `  ${restartLine(c)}`)];
 }
 
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, ONE_CLIENT, OTHER_PROVIDER, companies, modelFor, typeUse, typeLine, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf };
+module.exports = { KINDS, STANDARD, ONE_CLIENT, OTHER_PROVIDER, companies, modelFor, routedOf, typeUse, typeLine, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf };

@@ -135,6 +135,8 @@ function buildLaunchPayload(
     delivery: descriptor.delivery ?? null,
     model: descriptor.model ?? null,
     effort: descriptor.effort ?? null,
+    // Only a chosen effort, for a client that gets none by default (Antigravity): `effort` always holds one, from the task's class.
+    ...(descriptor.explicit_effort ? { explicit_effort: descriptor.explicit_effort } : {}),
     branch: descriptor.branch ?? null,
     base_branch: baseBranch,
     base_sha: descriptor.base_sha ?? null,

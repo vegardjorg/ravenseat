@@ -198,7 +198,7 @@ function runsWith(task, models, start = null, chosen = null) {
   const model = says ? started.model : route.model;
   return (
     `${model ? `Model ${model}` : "Model: the agent's own"} (${unused ? 'default' : modelFrom}), ` +
-    `effort ${route.effort} (${type?.effort ? `your type ${type.type}` : from(own.explicitEffort, route.explicitEffort)}).${unused}` +
+    `effort ${route.effort} (${chosen?.effortFrom ?? from(own.explicitEffort, route.explicitEffort)}).${unused}` +
     (started && !says ? ' The start command of this client sets neither.' : '') +
     (type?.notes.length ? ` From your type ${type.type}: ${type.notes.join('; ')}.` : '')
   );

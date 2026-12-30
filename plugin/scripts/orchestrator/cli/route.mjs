@@ -2,7 +2,8 @@
 // cli/route.mjs: who does what, from the terminal and the chat (ROUTE-BOARD-1).
 //
 //   ravenseat route                              one row per kind of work: the client and the model that does it now
-//   ravenseat route <kind> <client> [model]      changes one row; the client `standard` takes the choice away
+//   ravenseat route <kind> <client> [model] [--effort <level>]
+//                                                changes one row; the client `standard` takes the choice away
 //   ravenseat route reset                        sets every row back
 //
 // The rows and the change are lib/routeTable.js, which the Routing tab of the board uses too; the tab saves by running this
@@ -18,7 +19,16 @@ import { configSavedLine, trackBranchHere } from './settings.mjs';
 const RT = require('./lib/routeTable.js');
 const CL = require('./lib/clients/index.js');
 
-const USAGE = `${CLI} route | ${CLI} route <kind> <client|${RT.STANDARD}> [model] | ${CLI} route reset`;
+const USAGE = `${CLI} route | ${CLI} route <kind> <client|${RT.STANDARD}> [model] [--effort <low|medium|high|max>] | ${CLI} route reset`;
+
+/** The words of the command without `--effort <level>`, and that level. wrong: the level is missing, or it is there twice. */
+export function routeWords(args) {
+  const at = args.indexOf('--effort');
+  if (at < 0) return { words: args, effort: null, wrong: false };
+  const effort = args[at + 1];
+  const words = args.filter((_x, i) => i !== at && i !== at + 1);
+  return { words, effort, wrong: !effort || effort.startsWith('--') || words.includes('--effort') };
+}
 
 function show(host, refusals, out, looks) {
   const cfg = KK.config({ fresh: true });
@@ -27,16 +37,17 @@ function show(host, refusals, out, looks) {
   for (const row of rows) {
     for (const line of RT.rowLines(row, refusals, host, out, looks)) console.log(`  ${line}`);
   }
-  for (const o of RT.othersOf({ cfg })) console.log(`  Also set by hand: ${o.role} ${o.who ? `is set to ${o.who}` : `runs on ${RT.nameOf(host)} (the setting is wrong)`}${o.model ? `, model ${o.model}` : ''}.`);
+  for (const o of RT.othersOf({ cfg })) console.log(`  Also set by hand: ${o.role} ${o.who ? `is set to ${o.who}` : `runs on ${RT.nameOf(host)} (the setting is wrong)`}${o.model ? `, model ${o.model}` : ''}${o.effort ? `, effort ${o.effort}` : ''}.`);
   const no = Object.entries(refusals.review).map(([id, why]) => `${RT.nameOf(id)} (${why})`);
   if (no.length) console.log(`Cannot be chosen for a review now: ${no.join('; ')}.`);
   for (const note of [RT.ONE_CLIENT, ...RT.notesOf()]) console.log(note);
-  console.log(`Change one: ${CLI} route <kind> <client> [model]. Set all back: ${CLI} route reset.`);
+  console.log(`Change one: ${CLI} route <kind> <client> [model] [--effort <level>]. Set all back: ${CLI} route reset.`);
 }
 
 export async function cmdRoute() {
-  const [, kind, client, model, extra] = a;
-  if (extra !== undefined || [kind, client, model].some((x) => x?.startsWith('--')) || (kind && kind !== 'reset' && !client) || (kind === 'reset' && client)) die(`Use: ${USAGE}`);
+  const { words, effort, wrong } = routeWords(a.slice(1));
+  const [kind, client, model, extra] = words;
+  if (wrong || (effort && (!kind || kind === 'reset')) || extra !== undefined || [kind, client, model].some((x) => x?.startsWith('--')) || (kind && kind !== 'reset' && !client) || (kind === 'reset' && client)) die(`Use: ${USAGE}`);
   const host = CL.currentHost();
   const looks = kind === 'reset' ? {} : await RT.clientLooks({ host });
   const refusals = kind === 'reset' ? {} : RT.refusalsOf(looks, { host });
@@ -54,7 +65,7 @@ export async function cmdRoute() {
   }
   let next;
   try {
-    next = kind === 'reset' ? { text: RT.resetText(text) } : RT.changeText(text, { kind, client, model }, { cfg: KK.config({ fresh: true }), host, refusals });
+    next = kind === 'reset' ? { text: RT.resetText(text) } : RT.changeText(text, { kind, client, model, effort }, { cfg: KK.config({ fresh: true }), host, refusals });
   } catch (e) {
     die(`route: ${file} is not a JSON object (${e.message}). Nothing was changed.`);
   }
