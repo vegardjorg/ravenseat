@@ -143,6 +143,7 @@ const ROWS = Object.freeze([
       choices: ['15m', '30m', '1h', '3h', '6h', '12h', '24h'],
       choiceLabels: { '15m': 'Every 15 minutes', '30m': 'Every 30 minutes', '1h': 'Every hour', '3h': 'Every 3 hours', '6h': 'Every 6 hours', '12h': 'Every 12 hours', '24h': 'Once a day' },
     }),
+  row('issues.check.enabled', 'board', 'onoff', 'Check each issue against the code', 'On: after a fetch, a model reads each new issue against the code and says on the Issues page what it is and where. It can only read, in a copy of the tracked files, at most 20 issues a day. It uses your own Claude quota. Off (the default): no model reads an issue.'),
   row('features.statistics', 'board', 'onoff', 'Statistics tab',
     'The Statistics tab on the board. On by default; off only hides the tab, and the time log is written as before.'),
   row('features.plugins', 'board', 'onoff', 'Plugins tab',

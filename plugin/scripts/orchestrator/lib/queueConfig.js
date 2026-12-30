@@ -866,7 +866,7 @@ const STANDARD = Object.freeze({
   issues: {
     labelMap: {},
     onPush: 'off',
-    poll: { enabled: false, interval: '24h' },
+    poll: { enabled: false, interval: '24h' }, check: { enabled: false },
   },
   repos: {}, // XREPO-DEP-1 (lib/crossRepo.js): short name -> other repo folder, relative to the main tree; depends_on "<repo>:<id>" waits until that task is done there (read-only)
   // Load guard (queueLogic.loadGuard): `next`, `start` and `fill` refuse new starts (exit 7) while free memory
