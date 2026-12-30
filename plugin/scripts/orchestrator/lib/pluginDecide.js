@@ -11,7 +11,7 @@
 // The answer is stored in queue.json (`plugin_decisions`), so everything that calls selectNext on the queue gives the same
 // order: fill, next, start, the board and the forecast. It is only an order and a limit: selectNext still checks every
 // task's blockers, files and limits, and the memory guard still opens fewer slots (lib/logic/select.js, guards.js). While
-// a stored answer counts, the soft file lock is a hard one: two tasks that change the same file never run together. It counts
+// a stored answer on the order counts, the soft file lock is a hard one: two tasks that change the same file never run together. An answer counts
 // while the user picks that plugin for the point and it is on and not paused (standing).
 //
 // The points on a task (PLUGIN-DECIDE-2) store nothing in plugin_decisions, so they never harden the file lock:
@@ -85,19 +85,19 @@ const storedOf = (queue, point) => {
   return isObject(all) && isObject(all[point]) && standing(all)[point] ? all[point] : null;
 };
 
-/** Whether an answer of a plugin counts now, on the order or the number of tracks. */
-const decides = (queue) => QUEUE_POINTS.some((p) => storedOf(queue, p) !== null);
+/** Whether an answer of a plugin on the ORDER counts now. The number of tracks does not harden the file lock. */
+const decidesOrder = (queue) => storedOf(queue, 'order') !== null;
 
 /**
- * Why selectNext holds a task while a plugin decides: one text per file an active task changes too ([] when nothing does).
+ * Why selectNext holds a task while a plugin decides the order: one text per file an active task changes too ([] when nothing does).
  * The same rule for explain, start and fill --ids, so each names the file and not a limit that is not full.
  */
 function sharedFileHolds(queue, task) {
   const GU = require('./logic/guards.js');
-  if (!decides(queue) || GU.unblocks(task) || GU.isFixTask(task)) return [];
+  if (!decidesOrder(queue) || GU.unblocks(task) || GU.isFixTask(task)) return [];
   return require('./logic/conflicts.js')
     .softLockOverlaps(task, queue.tasks ?? [])
-    .map((s) => `waits for ${s.with}, which changes ${s.name} too: while a plugin decides, they never run at the same time`);
+    .map((s) => `waits for ${s.with}, which changes ${s.name} too: while a plugin decides the order, they never run at the same time`);
 }
 
 /** compareRanking, with the tasks a plugin named first, in its order. Without a stored order: compareRanking itself. */
@@ -564,7 +564,7 @@ module.exports = {
   PAUSE_AFTER,
   MAX_SLOTS,
   pickOf,
-  decides,
+  decidesOrder,
   sharedFileHolds,
   userLimit,
   inOrder,

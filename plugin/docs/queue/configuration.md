@@ -307,6 +307,10 @@ leads the queue:
 - **What is sent:** the mission and the code the task works on, to the company behind that client.
 - `client_routes` on a task does not take these names, nor `spare`: use `client`.
 
+**A client of your own:** `clients.<id>.acp` adds a coding agent that speaks ACP: its program, arguments and a few more
+([the keys and examples](../clients.md#add-an-agent-of-your-own)). It is then a client here too, with `clients.<id>.autoLaunch` and
+`.launch`. Change it on the board or in this file by hand; `ravenseat settings set` refuses it. Not tried with a real agent.
+
 **A spare for when the quota is almost used:** `ravenseat route spare codex` (or the Spare row on the Routing tab) sets
 `"clientRoutes": { "spare": "codex" }`. Not set, which is the default, nothing changes.
 

@@ -400,7 +400,7 @@ function outsideCliText(keys, cli = 'ravenseat') {
  * a command key and protectedPaths are edited in queue.config.json by hand; the next receive logs that change once.
  */
 function outsideCliFix(keys, cli = 'ravenseat') {
-  const fileOnly = (keys ?? []).filter((k) => COMMAND_CONFIG_KEYS.includes(k) || RAW_COMPARE_KEYS.includes(k));
+  const fileOnly = (keys ?? []).filter((k) => isCommandKey(k) || RAW_COMPARE_KEYS.includes(k));
   const settable = (keys ?? []).filter((k) => !fileOnly.includes(k));
   const parts = [];
   if (settable.length) parts.push(`${cli} settings set <key> <value> --i-understand --by owner is the way that logs it`);
@@ -419,16 +419,32 @@ const COMMAND_CONFIG_KEYS = Object.freeze([
   'events.onEventCommand',
   // The shell command `ravenseat prepush` runs (B7-SETTINGS-PRUNE-PERMS made it a known key).
   'push.prepush',
+  // The program of an agent the user added, and the launcher command of any client, for every id (isCommandKey).
+  'clients.*.acp',
+  'clients.*.launch',
 ]);
+
+/** Is this a key of COMMAND_CONFIG_KEYS? A "*" there stands for any one name, also one with a dot in it. */
+function isCommandKey(key) {
+  const k = String(key);
+  return COMMAND_CONFIG_KEYS.some((c) => {
+    const [start, end] = c.split('*');
+    return end === undefined ? c === k : k.length > start.length + end.length && k.startsWith(start) && k.endsWith(end);
+  });
+}
 
 /** Configured (non-null) command-bearing entries from a resolved config object: [{ key, value }]. */
 function commandConfigEntries(cfg) {
-  const get = (k) => k.split('.').reduce((acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined), cfg);
   const out = [];
-  for (const key of COMMAND_CONFIG_KEYS) {
-    const value = get(key);
-    if (value != null && (!Array.isArray(value) || value.length > 0)) out.push({ key, value });
-  }
+  const walk = (at, parts, key) => {
+    if (!parts.length) {
+      if (at != null && (!Array.isArray(at) || at.length > 0)) out.push({ key: key.join('.'), value: at });
+      return;
+    }
+    if (!at || typeof at !== 'object') return;
+    for (const name of parts[0] === '*' ? Object.keys(at) : [parts[0]]) walk(at[name], parts.slice(1), [...key, name]);
+  };
+  for (const key of COMMAND_CONFIG_KEYS) walk(cfg, key.split('.'), []);
   return out;
 }
 
@@ -449,7 +465,7 @@ function valueHash(value) {
  * `to` (a mode, a flag, a path list: no secret, and views show it).
  */
 function outsideCliRow(key, value, { now = new Date(), where = null } = {}) {
-  const kept = COMMAND_CONFIG_KEYS.includes(key) ? { to_sha256: valueHash(value) } : { to: value };
+  const kept = isCommandKey(key) ? { to_sha256: valueHash(value) } : { to: value };
   return { schema_v: 1, time: now.toISOString(), event: 'config-changed-outside-cli', key, ...kept, ...(where ? { where } : {}) };
 }
 
@@ -585,6 +601,7 @@ module.exports = {
   slowText,
   doctorText,
   COMMAND_CONFIG_KEYS,
+  valueHash,
   commandConfigEntries,
   outsideCli,
   outsideCliCommands,

@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "name": "fair-share",
+  "version": "1.0.0",
+  "title": "One limit on running tasks for all your projects",
+  "description": "shares one number of tracks between the projects on this PC, in equal parts, and lends out what a project does not use; it also needs \"pluginDecides\": { \"slots\": \"fair-share\" } in each project",
+  "category": "other",
+  "run": ["node", "index.mjs"],
+  "events": ["agent.*", "gate.finished", "task.status-changed"],
+  "needs": ["events.all", "commands", "poll", "decide"],
+  "poll": 120,
+  "timeoutSec": 30,
+  "commands": [
+    { "name": "status", "run": ["node", "index.mjs", "status"], "help": "[--json]: each project's running and waiting tasks, its part and when it was last seen" },
+    { "name": "limit", "run": ["node", "index.mjs", "limit"], "help": "<n>: the number of tracks for the whole PC, 1 to 20" }
+  ]
+}

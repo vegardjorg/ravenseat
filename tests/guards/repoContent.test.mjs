@@ -14,6 +14,9 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const O = 'plugin/scripts/orchestrator';
 const B = require(path.join(REPO, O, 'lib', 'briefs.js'));
 
+// The briefs are local to our own checkout (git-ignored), so a clone, a worktree and CI have none to check.
+const noBriefs = !fs.existsSync(path.join(REPO, 'docs', 'queue', 'briefs')) && 'no briefs in this checkout';
+
 const task = (x = {}) => ({ id: 'T-1', title: 'A task', class: 'K', ...x });
 
 /** The task gets exactly these briefs, none cut, within the cap. An unreadable brief is missing from the ids. */
@@ -25,12 +28,12 @@ function assertBriefs(fields, ids, fsLike = fs) {
   assert.ok(s.tokens <= B.MAX_TOKENS, `${why}: ${s.tokens} tokens, at most ${B.MAX_TOKENS}`);
 }
 
-test('S in this repo reaches a task with domain orchestrator that owns shellWrites.js, with P and R, none cut', () => {
+test('S in this repo reaches a task with domain orchestrator that owns shellWrites.js, with P and R, none cut', { skip: noBriefs }, () => { // skip-ok: the briefs are local to our own checkout (git-ignored)
   assertBriefs({ domain: 'orchestrator', owned_files: [`${O}/lib/approval/shellWrites.js`] }, ['S', 'P', 'R']);
 });
 
 // BR-2: G (label gate), V (label visual) and S (domain guards, hooks, push) in this repo; each fits with R and P.
-test('G, V and S in this repo are chosen by their field and fit the cap with R and P', () => {
+test('G, V and S in this repo are chosen by their field and fit the cap with R and P', { skip: noBriefs }, () => { // skip-ok: the briefs are local to our own checkout (git-ignored)
   assertBriefs({ labels: ['gate'] }, ['G', 'P', 'R']);
   assertBriefs({ labels: ['visual'] }, ['V', 'P', 'R']);
   for (const domain of ['guards', 'hooks', 'push']) assertBriefs({ domain }, ['S', 'P', 'R']);
@@ -38,7 +41,7 @@ test('G, V and S in this repo are chosen by their field and fit the cap with R a
   assertBriefs({ domain: 'board', title: 'gate visual guards' }, ['P', 'R']);
 });
 
-test('red fixture: a brief that cannot be read fails the check', () => {
+test('red fixture: a brief that cannot be read fails the check', { skip: noBriefs }, () => { // skip-ok: the briefs are local to our own checkout (git-ignored)
   const locked = {
     ...fs,
     readFileSync: (p, ...rest) => {

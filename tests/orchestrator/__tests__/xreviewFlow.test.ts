@@ -107,7 +107,8 @@ function setup() {
   const runIn = (cwd: string, ...args: string[]) => start(cwd, {}, args);
   const run = (...args: string[]) => runIn(folder, ...args);
   const runWith = (more: Record<string, string>, ...args: string[]) => start(folder, more, args);
-  const pushCheck = (more: Record<string, string> = {}, ...args: string[]) => start(folder, more, args, 'push-check.mjs');
+  // The built-in scan each time: gitleaks falls back to it when the PC is slow, and the tests compare two outputs.
+  const pushCheck = (more: Record<string, string> = {}, ...args: string[]) => start(folder, { QUEUE_SECRET_SCANNER: 'builtin', ...more }, args, 'push-check.mjs');
   /** A script of the test's own, with the same environment. */
   const script = (file: string) => {
     const r = spawnSync(process.execPath, [file], { encoding: 'utf8', env, cwd: folder });

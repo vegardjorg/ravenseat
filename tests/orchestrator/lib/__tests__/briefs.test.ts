@@ -20,6 +20,9 @@ afterEach(() => {
   for (const t of temps.splice(0)) fs.rmSync(t, { recursive: true, force: true });
 });
 
+/** This repo's own briefs are local (git-ignored): a clone, a worktree and CI have none to check. */
+const OWN = fs.existsSync(path.join(REPO, 'docs', 'queue', 'briefs'));
+
 /** A temp tree with docs/queue/briefs/ holding the given files (name: text). */
 function tree(files: Record<string, string>): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'briefs-'));
@@ -107,7 +110,7 @@ describe('selection by file path', () => {
     expect(at({ ...o, labels: ['gate'] }, 'Z')).toEqual({ rank: 0, why: 'label gate' });
   });
 
-  it('every path in the briefs of this repo names a file that exists', () => {
+  it.skipIf(!OWN)('every path in the briefs of this repo names a file that exists', () => { // skip-ok: the briefs are local to our own checkout (git-ignored)
     const { globMatch } = require(path.join(LIB, 'mergeGuard.js'));
     // Looks in the folder the path names before its first wildcard, wherever in the repo that is.
     const exists = (p: string) => {
@@ -146,7 +149,7 @@ describe('selection by file path', () => {
     }
   });
 
-  it('the stamp on the task shows S@hash, the same version as when the domain chose it', () => {
+  it.skipIf(!OWN)('the stamp on the task shows S@hash, the same version as when the domain chose it', () => { // skip-ok: the briefs are local to our own checkout (git-ignored)
     const byPath = B.stamp(task({ domain: 'orchestrator', owned_files: [GUARD] }), { root: REPO });
     expect(byPath[0]).toMatch(/^S@[0-9a-f]{6}$/);
     expect(byPath).toEqual(B.stamp(task({ domain: 'guards' }), { root: REPO }));
@@ -290,7 +293,7 @@ describe('the review package and the shipped briefs', () => {
     expect(B.packageText(t, { root: r, queue, register: null })).toBe('');
   });
 
-  it('R and P in this repo parse, are always on, and fit the cap together', () => {
+  it.skipIf(!OWN)('R and P in this repo parse, are always on, and fit the cap together', () => { // skip-ok: the briefs are local to our own checkout (git-ignored)
     const s = B.forTask(task(), { root: REPO });
     expect(s.ids.sort()).toEqual(['P', 'R']);
     expect(s.cut).toEqual([]);
@@ -298,7 +301,7 @@ describe('the review package and the shipped briefs', () => {
   });
 
   // That G, V and S of this repo fit the cap with R and P is checked in tests/guards/repoContent.test.mjs (the merge gate).
-  it('the briefs files in this repo have no cut lines', () => {
+  it.skipIf(!OWN)('the briefs files in this repo have no cut lines', () => { // skip-ok: the briefs are local to our own checkout (git-ignored)
     for (const b of B.readBriefs(B.dirIn(REPO))) expect(b.cutLines, b.id).toBe(0);
   });
 });

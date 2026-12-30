@@ -95,6 +95,8 @@ const SETTINGS_FILE = /(^|\/)(settings([.-][^/]*)?\.json|hooks\.json|permissionR
 const CI_PATH = /(^|\/)(\.github|\.circleci|\.gitlab)\/|(^|\/)(\.gitlab-ci\.yml|azure-pipelines\.yml|\.travis\.yml|jenkinsfile)$/i;
 /** Hook, agent, skill and editor setup folders (inside a protected path). */
 const SETUP_FOLDER = /(^|\/)(hooks|agents|skills|\.claude|\.claude-plugin|\.husky|\.githooks|\.agents|\.cursor|\.codex|\.vscode|eslint-rules)\//i;
+/** A settings file or folder of a client (clients/table.js `settingsPaths`), the agents the user added included: setup too. */
+const clientSetup = (s) => G.inList(s, Object.values(require('./clients/table.js').CLIENTS).flatMap((c) => c.settingsPaths ?? []));
 /** A guard, hook, permission, settings, secret or sandbox file by its name (inside a protected path). */
 const GUARD_NAME = /(guard|hook|permission|settings|secret|sandbox|approvalask)/i;
 /** The modules that carry the grant, guard, merge and config rules themselves (AUTO-MERGE-1 review M1, OF-1 H2). */
@@ -403,7 +405,7 @@ function hardCode(p, protectedPaths) {
   if (RULE_MODULE.test(low)) return hit('rule-module', 'a module that carries the grant, guard, merge or config rules');
   if (GATE_MODULE.test(low)) return hit('gate-module', 'code that runs or reads the gates and reviews');
   if (GUARD_NAME.test(name)) return hit('guard-name', 'the guard, hook, permission or settings core');
-  if (SETUP_FOLDER.test(low)) return hit('setup', 'hook, agent, skill or editor setup');
+  if (SETUP_FOLDER.test(low) || clientSetup(s)) return hit('setup', 'hook, agent, skill or editor setup');
   if (CATALOG.test(low)) return hit('catalog', 'the project catalog (the rules a track works under)');
   const bare = protectedName(s, protectedPaths);
   if (bare) return hit('protected-name', `a protected config, manifest or instruction file (${bare})`);
@@ -421,7 +423,7 @@ function stillAsked(s, protectedPaths) {
   if (SECRET_FILE.test(s) || G.isMigrationPath(s) || SETTINGS_JSON.test(s)) return true;
   if (!OFA.isProtected(s, protectedPaths)) return false;
   return (
-    [QUEUE_CONFIG, CI_PATH, CI_TEMPLATE, ASKED_SETUP, CATALOG].some((re) => re.test(s)) || (!CHECK_CONFIG.test(s) && protectedName(s, protectedPaths) != null)
+    clientSetup(s) || [QUEUE_CONFIG, CI_PATH, CI_TEMPLATE, ASKED_SETUP, CATALOG].some((re) => re.test(s)) || (!CHECK_CONFIG.test(s) && protectedName(s, protectedPaths) != null)
   );
 }
 

@@ -54,14 +54,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const XR = require('./xreview.js');
-const { CLIENTS } = require('./clients/table.js');
+const { CLIENTS, SHIPPED = CLIENTS } = require('./clients/table.js');
 
 const AV = () => require('./advVerify.js');
 
 const FAMILY = require('./store/families.js').family('adv-review');
 
-/** The agents that can be chosen, and the reviewer a Claude Code session starts. */
-const AGENTS = Object.freeze(Object.keys(CLIENTS));
+/** The agents Ravenseat has a client for. The user's own can be chosen too, and come and go with the config: agentIds. */
+const AGENTS = Object.freeze(Object.keys(SHIPPED));
+const agentIds = () => Object.keys(CLIENTS);
+/** The reviewer a Claude Code session starts. */
 const REVIEWER = 'reviewer-challenger';
 const MAX_AGENTS = 2;
 /** The starts besides the count of commits (adversarialReview.starts), and how each names what it reviews. */
@@ -186,8 +188,8 @@ function agentCheck(name, CL) {
 function chooseAgents(names, clients = clientsOf()) {
   const list = [...new Set(listOf(names))];
   const unknown = list.filter((n) => !Object.hasOwn(CLIENTS, n));
-  if (unknown.length) return { error: `unknown review agent ${unknown.join(', ')}; choose from ${AGENTS.join(', ')}` };
-  if (!list.length || list.length > MAX_AGENTS) return { error: `choose one or two review agents: ${AGENTS.join(', ')}` };
+  if (unknown.length) return { error: `unknown review agent ${unknown.join(', ')}; choose from ${agentIds().join(', ')}` };
+  if (!list.length || list.length > MAX_AGENTS) return { error: `choose one or two review agents: ${agentIds().join(', ')}` };
   const checked = list.map((name) => ({ name, ...agentCheck(name, clients) }));
   return { agents: checked.filter((c) => c.ok).map((c) => c.name), session: checked.filter((c) => c.session).map((c) => c.name), refused: checked.filter((c) => !c.ok).map(({ name, reason }) => ({ name, reason })) };
 }
@@ -279,7 +281,7 @@ function isLow(d, name) {
   return true;
 }
 
-const NAME_IT = (d) => `To use one anyway, name it: ${d.cli} settings set adversarialReview.agents <${AGENTS.join('|')}>`;
+const NAME_IT = (d) => `To use one anyway, name it: ${d.cli} settings set adversarialReview.agents <${agentIds().join('|')}>`;
 const noOther = (d, built) => `the review needs a second provider, and no client of another one than the builder (${buildersText(built)}) can run here, so nothing is sent. The normal reviews go on. ${NAME_IT(d)}`;
 
 /**
@@ -1012,7 +1014,7 @@ function dropOld(folder, id) {
   const first = Number(id.slice(3)) - KEEP;
   try {
     for (const name of fs.readdirSync(dirOf(folder))) {
-      const m = /^AR-(\d+)(?:-[a-z]+\.(?:md|out))?$/.exec(name);
+      const m = /^AR-(\d+)(?:-[a-z0-9]+\.(?:md|out))?$/.exec(name);
       if (m && Number(m[1]) <= first) fs.rmSync(path.join(dirOf(folder), name), { recursive: true, force: true });
     }
   } catch {
@@ -2053,7 +2055,7 @@ function blocksOf({ mission, text }) {
 
 /** The review an agent was started for: messageFor as a whole line of a block of its first message, or null. A quote of it is none. */
 function reviewOf(said) {
-  const START = /^[ \t]*Read .*[\\/]assignment-[a-z]+\.md and follow it\. Adversarial review (AR-\d+) of \S+, read-only\.[ \t\r]*$/m;
+  const START = /^[ \t]*Read .*[\\/]assignment-[a-z0-9]+\.md and follow it\. Adversarial review (AR-\d+) of \S+, read-only\.[ \t\r]*$/m;
   return blocksOf(said).map((b) => START.exec(String(b ?? ''))?.[1]).find(Boolean) ?? null;
 }
 
@@ -2125,6 +2127,6 @@ function holdHandBack({ folder, mission, text, typeOf, now = Date.now() }) {
 }
 
 module.exports = {
-  AGENTS, STARTS, REVIEWER, goesWhere, reviewAgentsOf, settingsOf, buildersOf, withReader, whoReads, turnedOn, forgetReader, splitVerdict, verdictsOf, verdictBlock, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
+  AGENTS, agentIds, STARTS, REVIEWER, goesWhere, clientOf, modelIn,reviewAgentsOf, settingsOf, buildersOf, withReader, whoReads, turnedOn, forgetReader, splitVerdict, verdictsOf, verdictBlock, chooseAgents, readState, update, rangeParts, start, begin, claimStart, told, findProgram, runAgent, joinRows, tick, statusLines, tipOf, isAncestor,
   sessionAnswer, holdHandBack, gaveUp, unrun, turnedOff, notRun, noteOf, filesWithKey, startOn, planAsks, deliveryAsk, startAll, pushReview,
 };

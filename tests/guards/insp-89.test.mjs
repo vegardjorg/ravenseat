@@ -45,8 +45,10 @@ test('the date hint names the shapes the rule reads as checked', () => {
   assert.match(NS.HINTS['date-parse-nan'], /same line or the next statement.*\.filter\(Number\.isFinite\)/);
 });
 
-test('brief P, which every mission carries, names the three rules a track meets', () => {
-  const brief = fs.readFileSync(new URL('../../docs/queue/briefs/P-project.md', import.meta.url), 'utf8');
+// The briefs are local to our own checkout (git-ignored): nothing to check where they are missing.
+const BRIEF_P = new URL('../../docs/queue/briefs/P-project.md', import.meta.url);
+test('brief P, which every mission carries, names the three rules a track meets', { skip: !fs.existsSync(BRIEF_P) }, () => { // skip-ok: the briefs are local to our own checkout (git-ignored)
+  const brief = fs.readFileSync(BRIEF_P, 'utf8');
   assert.match(brief, /^always: true$/m);
   const line = brief.split(/\r?\n/).find((l) => l.includes('Date.parse')) ?? '';
   for (const word of ['Number.isFinite', 'parseJson', 'windowsHide: true']) assert.ok(line.includes(word), `brief P has no line that names ${word}`);

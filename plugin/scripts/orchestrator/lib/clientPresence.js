@@ -25,12 +25,16 @@ const { execFile, execFileSync } = require('node:child_process');
 const { onPath } = require('./userHooks.js');
 const { CLIENTS } = require('./clients/table.js');
 
-/** The clients whose program is looked for (clients/table.js `program`), each with its bin and folder beside its other facts. */
-const PROGRAMS = Object.fromEntries(
-  Object.entries(CLIENTS)
-    .filter(([, c]) => c.program)
-    .map(([id, c]) => [id, { ...c, ...c.program }]),
-);
+/**
+ * The clients whose program is looked for (clients/table.js `program`), each with its bin and folder beside its other facts.
+ * Made on every call: the user's own agents (clients.<id>.acp) can change while the board's server runs.
+ */
+const programs = () =>
+  Object.fromEntries(
+    Object.entries(CLIENTS)
+      .filter(([, c]) => c.program)
+      .map(([id, c]) => [id, { ...c, ...c.program }]),
+  );
 
 const adapterOf = (client) => require('./clients/index.js').clientFor(client);
 /** What the client's adapter says is wrong with an installed one, or nothing. It can start the program. */
@@ -77,9 +81,9 @@ function readSavedPath(env = process.env, platform = process.platform, runFile =
   });
 }
 
-/** The folder a client's installer puts its program in (Windows), or null. */
+/** The folder a client's installer puts its program in (Windows), or null. None is known for an agent the user added. */
 function knownFolder({ folder }, env, platform) {
-  const root = platform === 'win32' ? envOf(env, folder[0]) : null;
+  const root = folder && platform === 'win32' ? envOf(env, folder[0]) : null;
   return root ? path.join(root, ...folder.slice(1)) : null;
 }
 const foldersOf = (saved) => String(saved ?? '').split(path.delimiter).filter(Boolean);
@@ -90,24 +94,25 @@ const foldersOf = (saved) => String(saved ?? '').split(path.delimiter).filter(Bo
  * @param {string} bin the program's name @param {Parameters<typeof presence>[1]} [o]
  */
 function foldersOutsidePath(bin, { env = process.env, platform = process.platform, savedPath = () => savedUserPath(env, platform) } = {}) {
-  const program = Object.values(PROGRAMS).find((p) => p.bin === bin);
+  const program = Object.values(programs()).find((p) => p.bin === bin);
   return program ? [...foldersOf(savedPath()), knownFolder(program, env, platform)].filter(Boolean) : [];
 }
 
 /**
  * Where a client's program is: `path` (this session's PATH), `saved` (only the saved user PATH), `folder` (only the known
  * install folder) or `missing`.
- * @param {string} client one of PROGRAMS
+ * @param {string} client one of programs()
  * @param {{ env?: NodeJS.ProcessEnv, platform?: string, savedPath?: () => string | null }} [o]
  * @returns {{ bin: string, where: 'path'|'saved'|'folder'|'missing', dir: string | null }}
  */
 function presence(client, { env = process.env, platform = process.platform, savedPath = () => savedUserPath(env, platform) } = {}) {
-  const { bin } = PROGRAMS[client];
+  const program = programs()[client];
+  const { bin } = program;
   if (onPath(bin, env, platform)) return { bin, where: 'path', dir: null };
   const inDir = (dir) => onPath(bin, { ...env, PATH: dir }, platform);
   const saved = foldersOf(savedPath()).find(inDir);
   if (saved) return { bin, where: 'saved', dir: saved };
-  const known = knownFolder(PROGRAMS[client], env, platform);
+  const known = knownFolder(program, env, platform);
   if (known && inDir(known)) return { bin, where: 'folder', dir: known };
   return { bin, where: 'missing', dir: null };
 }
@@ -143,7 +148,7 @@ function openTasks(client, tasks) {
 
 /** The hand-run clients in use: an unfinished task names it, or its autoLaunch is on. */
 function clientsInUse(tasks, config) {
-  return Object.keys(PROGRAMS).filter((c) => openTasks(c, tasks) > 0 || config?.clients?.[c]?.autoLaunch === true);
+  return Object.keys(programs()).filter((c) => openTasks(c, tasks) > 0 || config?.clients?.[c]?.autoLaunch === true);
 }
 
 /** The clients a route names: the setting clientRoutes, or an open task's client_routes. */
@@ -190,16 +195,17 @@ async function signInRows(tasks, config, {
 
 /**
  * doctor's rows: one per client in use, and for a client that only a route names, or that leads the queue (`host`), one when
- * it has a fault: its reviewers meet that fault too.
+ * it has a fault: its reviewers meet that fault too. Last, one for each clients.<id>.acp that cannot be used (clients/acp/own.js).
  */
 function doctorRows(tasks, config, { host = require('./clients/index.js').currentHost(), ...o } = {}) {
   const used = clientsInUse(tasks, config);
   const routed = new Set([host, ...routedClients(tasks, config)]);
-  const only = Object.keys(PROGRAMS)
+  const only = Object.keys(programs())
     .filter((c) => routed.has(c) && !used.includes(c))
     .map((c) => [c, faultOf(c, o)])
     .filter(([, fault]) => fault);
-  return [...used.map((c) => doctorRow(c, o)), ...only.map(([c, fault]) => doctorRow(c, { ...o, fault }))];
+  const left = faultsOf(config).map(({ line }) => ({ status: 'WARN', name: 'clients', message: line, fix: 'change or remove it on the board (Settings > Other clients) or in queue.config.json. The queue runs on without it' }));
+  return [...used.map((c) => doctorRow(c, o)), ...only.map(([c, fault]) => doctorRow(c, { ...o, fault })), ...left];
 }
 
 /**
@@ -218,7 +224,7 @@ async function presenceStates({ env = process.env, platform = process.platform, 
   }
   const stateOf = { path: 'installed', saved: 'restart', folder: 'restart', missing: failed ? 'unknown' : 'missing' };
   return Object.fromEntries(
-    Object.keys(PROGRAMS).map((client) => {
+    Object.keys(programs()).map((client) => {
       const p = presence(client, { env, platform, savedPath: () => saved });
       return [client, { state: stateOf[p.where], dir: p.dir }];
     }),
@@ -226,7 +232,10 @@ async function presenceStates({ env = process.env, platform = process.platform, 
 }
 
 /** Does presenceStates look for this client's program? */
-const looksFor = (client) => Object.hasOwn(PROGRAMS, client);
+const looksFor = (client) => Object.hasOwn(programs(), client);
+
+/** The entries clients.<id>.acp that cannot be used: [{ id, line }]. */
+const faultsOf = (config) => require('./clients/acp/own.js').ownOf(config).faults;
 
 /**
  * What a client can do now, in words, from its adapter alone. `status` is the line that must stay in sight: null once
@@ -252,7 +261,7 @@ function factsOf(adapter) {
 function refusalsOf(client) {
   const { canDeliver } = require('./clients/index.js');
   const { deliveryOf, DELIVERIES } = require('./taskFields.js');
-  const { name } = PROGRAMS[client];
+  const { name } = CLIENTS[client];
   const pick = (field, keys, what) =>
     Object.fromEntries(
       keys
@@ -278,7 +287,7 @@ function hooksSetUp(client, { env = process.env, home = os.homedir(), projectRoo
 }
 
 /** "start Codex with ..., or start agy ..., and ask it to take over the queue", for the clients given. */
-const startWith = (clients) => `${clients.map((c) => PROGRAMS[c].start ?? `start ${PROGRAMS[c].name}`).join(', or ')}${clients.length > 1 ? ',' : ''} and ask it to take over the queue.`;
+const startWith = (clients) => `${clients.map((c) => CLIENTS[c].start ?? `start ${CLIENTS[c].name}`).join(', or ')}${clients.length > 1 ? ',' : ''} and ask it to take over the queue.`;
 
 /**
  * The last line of a `setup --client <client> --apply` that worked. `files`: it wrote the project's queue files; `data`: the
@@ -313,7 +322,7 @@ function claudeSetUp(projectRoot) {
  * when no other client is set up, as before.
  */
 function initNext({ cli, lite, projectRoot, env, home, platform }) {
-  const others = Object.keys(PROGRAMS).filter((c) => hooksSetUp(c, { env, home, projectRoot, platform }) === true);
+  const others = Object.keys(programs()).filter((c) => hooksSetUp(c, { env, home, projectRoot, platform }) === true);
   const add = lite ? `${cli} add "<what you want done>", then ` : '';
   if (others.length && !claudeSetUp(projectRoot)) return `Next: ${add}${startWith(others)}`;
   if (!lite) return null;
@@ -328,7 +337,7 @@ function initNext({ cli, lite, projectRoot, env, home, platform }) {
  */
 function clientRows({ tasks, config, projectRoot, cli, configFile, states = null, env, home, platform }) {
   const inUse = clientsInUse(tasks, config);
-  return Object.entries(PROGRAMS).map(([id, p]) => {
+  return Object.entries(programs()).map(([id, p]) => {
     const on = { ...config, clients: { ...config?.clients, [id]: { ...config?.clients?.[id], autoLaunch: true } } };
     const setup = `${cli} setup --client ${id}`;
     return {
@@ -347,9 +356,12 @@ function clientRows({ tasks, config, projectRoot, cli, configFile, states = null
       launchBlock: require('./clientLaunch.js').launchable({ client: id, class: 'U' }, on).why,
       configFile,
       // One that cannot lead the queue has nothing to set up: it is installed and signed in to, and that is all.
-      ...(p.install ? { commands: null, install: p.install, signInWith: p.signInWith } : { commands: { dry: setup, apply: `${setup} --apply`, undo: `${setup} --undo <id> --apply` } }),
+      // An agent the user added: its entry as the file has it, for the form that changes it.
+      ...(p.own
+        ? { commands: null, own: { ...config?.clients?.[id]?.acp, autoLaunch: config?.clients?.[id]?.autoLaunch === true } }
+        : p.install ? { commands: null, install: p.install, signInWith: p.signInWith } : { commands: { dry: setup, apply: `${setup} --apply`, undo: `${setup} --undo <id> --apply` } }),
     };
   });
 }
 
-module.exports = { presence, foldersOutsidePath, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, signInRows, clientsInUse, presenceStates, looksFor, factsOf, hooksSetUp, setupNext, initNext, clientRows };
+module.exports = { presence, foldersOutsidePath, savedUserPath, readSavedPath, parseSavedPath, doctorRow, doctorRows, signInRows, clientsInUse, presenceStates, looksFor, factsOf, hooksSetUp, setupNext, initNext, clientRows, faultsOf };

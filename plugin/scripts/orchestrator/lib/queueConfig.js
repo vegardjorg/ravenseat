@@ -14,7 +14,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { roots } = require('./projectRoot.js');
-const { CLIENTS } = require('./clients/table.js');
+// The defaults know the shipped clients only: the user's own come from the config itself (resolveOwn).
+const { CLIENTS, SHIPPED = CLIENTS, useConfig } = require('./clients/table.js');
 
 /**
  * The modules that can be switched off (`features` in queue.config.json). One line per module: the key and its
@@ -673,7 +674,7 @@ const STANDARD = Object.freeze({
     '**/.cursor/',
     // Each client's own (clients/table.js settingsPaths): .codex/ of Codex, and GEMINI.md and .gemini/ of Antigravity, which are
     // also on the floor (lib/mergeGuard.js CORE_PROTECTED).
-    ...Object.values(CLIENTS).flatMap((c) => c.settingsPaths ?? []),
+    ...Object.values(SHIPPED).flatMap((c) => c.settingsPaths ?? []),
     '.github/copilot-instructions.md',
     '.npmrc', // npm config (any folder): script-shell, registries and tokens
     '.yarnrc', // yarn 1 config (yarn-path runs a file)
@@ -935,7 +936,7 @@ const STANDARD = Object.freeze({
     launchPrepareWorktree: true,
     autoMerge: false,
   },
-  clients: Object.fromEntries(Object.keys(CLIENTS).filter((id) => CLIENTS[id].program).map((id) => [id, { autoLaunch: false, launch: null }])), // CLIENT-LAUNCH-1 (lib/clientLaunch.js), for each client with a program in clients/table.js: autoLaunch launches this client's ready tasks in the background; launch is an argv list for this client only (else tracks.launch)
+  clients: Object.fromEntries(Object.keys(SHIPPED).filter((id) => SHIPPED[id].program).map((id) => [id, { autoLaunch: false, launch: null }])), // CLIENT-LAUNCH-1 (lib/clientLaunch.js), for each client with a program in clients/table.js: autoLaunch launches this client's ready tasks in the background; launch is an argv list for this client only (else tracks.launch)
   // The pause at the subscription's usage limit (lib/usageLimit.js): the StopFailure hook saves the reset time, and no new
   // tracks or fix rounds start until then (exit 12). pause false turns it off. scope "account" (UL-2): a limit of a
   // launched track's named account pauses only that account (the launcher gets paused_accounts), not the queue.
@@ -1265,6 +1266,8 @@ function resolveOwn(k, own = {}) {
   if (own.timeLog === undefined && typeof k.dataFolder === 'string' && k.dataFolder) k.timeLog = timeLogIn(k.dataFolder);
   if (own.protectedPaths !== undefined && !Array.isArray(own.protectedPaths))
     k.protectedPaths = require('./mergeGuard.js').resolveProtectedPaths(own.protectedPaths, STANDARD.protectedPaths).list;
+  // Agents the user added (clients.<id>.acp). Their file is loaded only when there is one: the hooks read the config on every call.
+  if (Object.values(own.clients ?? {}).some((c) => c?.acp != null)) require('./clients/acp/own.js').complete(k);
   return k;
 }
 
@@ -1557,6 +1560,8 @@ function featureOffText(name) {
   const label = name.charAt(0).toUpperCase() + name.slice(1);
   return `${label} is off (features.${name} in queue.config.json).`;
 }
+
+useConfig?.(config); // from here on the table also shows the agents the user added (clients.<id>.acp)
 
 module.exports = {
   STANDARD,
