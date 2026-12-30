@@ -1562,7 +1562,7 @@
           }
         },
         "labelMap": {
-          "description": "Issue label map. Routes `ravenseat issues import` by label, for example { \"ready-for-agent\": \"task\", \"bug\": \"K\" }. Empty = off: every import is a plan in the Inbox. An imported task is always proposed, never accepted for you.",
+          "description": "Issue label map. Routes `ravenseat issues import` by label, for example { \"ready-for-agent\": \"task\", \"bug\": \"K\" }, or to one of your own task types. Empty = off: every import is a plan in the Inbox. An imported task is always proposed, never accepted for you.",
           "default": {},
           "type": "object"
         },
@@ -2465,6 +2465,10 @@
           "default": true,
           "type": "boolean"
         },
+        "ciFixType": {
+          "description": "Task type of a CI fix task. The fix task the CI watch makes gets this one of your own task types (`taskTypes`), and the class the type builds on, never below K. Empty = no type, class K.",
+          "default": null
+        },
         "ciProof": {
           "description": "Green CI on the tip counts as the full gate. On: push-check and the push guard accept a tip with no local full gate when every workflow in push.ciProofWorkflows already finished green on exactly that commit (one gh call, never a wait; for a commit CI ran on a pushed branch, such as a PR branch), or on the remote base commit when only plain docs changed since. Off (default): only a local full gate or delta proof counts.",
           "default": false,
@@ -3224,7 +3228,7 @@
       }
     },
     "taskTypes": {
-      "description": "Task types. Your own task types, each on top of a class: { \"payments\": { \"base\": \"D+\", \"label\": \"Payments\" } }. A task names one in its field type. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+.",
+      "description": "Task types. Your own task types, each on top of a class: { \"payments\": { \"base\": \"D+\", \"label\": \"Payments\" } }. A task names one in its field type, or gets the first whose `match` fits when it is added. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+.",
       "default": {},
       "type": "object",
       "patternProperties": {

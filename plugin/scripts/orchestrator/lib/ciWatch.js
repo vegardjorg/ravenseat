@@ -308,18 +308,20 @@ function earlierLine(shas) {
 }
 
 /**
- * The fix task for a failed CI check (not yet validated or added): K, value 10 (as the base fix task: the queue waits on
+ * The fix task for a failed CI check (not yet validated or added): K without a type (`type` and `klass` are
+ * lib/taskTypes.js ciFixType's), value 10 (as the base fix task: the queue waits on
  * it), `added_by` "ci watch" (so waiting, not proposed), a mission that names the commit, the red runs and the report
  * file, and never the log. `earlier`: earlierSame's commits. `gatesGreen`: a green full run on this commit is recorded.
  * `blocksMerge`: this red also marks the base red (push.ciRedBlocksMerge), so merge refuses too and not only the push.
  */
-function fixTask({ sha, branch, runs, reportFile, project = null, earlier = [], gatesGreen = false, blocksMerge = false }) {
+function fixTask({ sha, branch, runs, reportFile, project = null, type = null, klass = 'K', earlier = [], gatesGreen = false, blocksMerge = false }) {
   const names = (runs ?? []).map(runName).join(', ') || 'the CI run';
   return {
     id: taskId(sha),
     title: `Make CI green again on ${branch} at ${short(sha)}`,
     domain: 'general',
-    class: 'K',
+    class: klass,
+    ...(type ? { type } : {}),
     ...(project ? { project } : {}),
     mission:
       `CI is red on ${branch} at ${sha} after a batch push: ${names} failed on a check (not the infrastructure).` +

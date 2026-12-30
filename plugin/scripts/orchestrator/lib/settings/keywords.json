@@ -199,6 +199,7 @@
   "push.ciWatch": ["github actions","failed build","red ci","gh run"],
   "push.ciWatchIntervalSec": ["github actions","polling","how often","api calls"],
   "push.ciWatchTimeoutMin": ["github actions","too slow","waiting forever"],
+  "push.ciFixType": ["github actions","red ci","fix task","task type"],
   "migrations.folder": ["database","sql","schema","supabase","prisma","db migrations"],
   "migrations.filePattern": ["database","regex","file naming","sql","numbering"],
   "migrations.blockSize": ["database","numbering","conflict","reserve","sql"],

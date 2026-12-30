@@ -210,7 +210,8 @@ const STANDARD = Object.freeze({
   // SETTINGS-CUT-B, as are the held-push line and the one "Next:" line; the batch age no longer makes a batch ready).
   // ciWatch: "off" (default) or "github": the optional CI watch after a batch push
   // (`ravenseat push-check --watch-ci <sha>`, lib/ciWatch.js, needs gh): polls the runs every ciWatchIntervalSec, gives up
-  // after ciWatchTimeoutMin (exit 10). Local gates stay the rule; this is a safety net.
+  // after ciWatchTimeoutMin (exit 10). Local gates stay the rule; this is a safety net. ciFixType: the task type of its fix
+  // task (lib/taskTypes.js ciFixType), null = none.
   // allowBranches: branches the main session may push besides baseBranch, for pull request flows ("feat/*"; * is any text).
   // Queue agents never push, and a delete stays denied. A forced push of such a branch asks first; of the base, never. The
   // secret scan runs on these too.
@@ -231,7 +232,7 @@ const STANDARD = Object.freeze({
   // doctor knows them (B7-SETTINGS-PRUNE-PERMS, audit 2.7: they were named as unknown keys).
   // proofNoteCommits (lib/pushCheck.js): push-check and the pulse print one PROOF NOTE above this many unpushed commits with
   // no green full run or CI proof; it blocks nothing. 0 = off.
-  push: { mode: 'owner', minTasks: 10, proofNoteCommits: 100, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciRedBlocksMerge: false, controlsWarning: true, chatWord: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [], prepushRequired: true, prepush: null, prepushTimeoutSec: 600 },
+  push: { mode: 'owner', minTasks: 10, proofNoteCommits: 100, ciWatch: 'off', ciWatchIntervalSec: 60, ciWatchTimeoutMin: 90, ciFixType: null, ciRedBlocksMerge: false, controlsWarning: true, chatWord: true, allowBranches: [], pr: 'off', irreversible: 'deny', unreadAsk: 'ask', tagAsk: true, otherBranches: 'ask', ciProof: false, ciProofWorkflows: [], prepushRequired: true, prepush: null, prepushTimeoutSec: 600 },
   // The branch that goes live (production). null = unknown. `ravenseat doctor` warns when it is the same as baseBranch: every
   // batch push would then go straight to production. Nothing else reads it yet.
   productionBranch: null,

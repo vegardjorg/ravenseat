@@ -438,17 +438,17 @@ function noteFor(item, { flags, cli, anyway }) {
  * used; the class is the owner's, the files are those of taskFilesOf, and added_by, issue and source stay as for any import, so
  * nothing accepts it by itself (lib/queueProposals.js).
  * @param {object} item one item of the store
- * @param {{ id?: string, project?: string|null, klass?: string, packages?: Set<string>|null, cli?: string, anyway?: string|null }} [o]
+ * @param {{ id?: string, project?: string|null, klass?: string, type?: string|null, packages?: Set<string>|null, cli?: string, anyway?: string|null }} [o]
  *   anyway: what the owner chose to go past (stopBefore), for the note
  */
-function proposalFor(item, { id = null, project = null, klass = 'K', packages = null, cli = 'ravenseat', anyway = null } = {}) {
+function proposalFor(item, { id = null, project = null, klass = 'K', type = null, packages = null, cli = 'ravenseat', anyway = null } = {}) {
   if (!canPropose(item)) return null;
   const IS = require('./issueSources.js');
   const number = Number(item.key);
   const repo = item.source === ST.GITHUB ? (/^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+$/.exec(item.url ?? '')?.[1] ?? null) : null;
   if (item.source === ST.GITHUB && !repo) return null;
   const base = repo
-    ? GI.taskFor({ number, title: item.title }, { repo, id: id ?? GI.taskIdFor(number, new Set()), project, klass })
+    ? GI.taskFor({ number, title: item.title }, { repo, id: id ?? GI.taskIdFor(number, new Set()), project, klass, type })
     : { ...IS.taskFor(item, { id: id ?? IS.taskIdFor(item, new Set()), project }), class: klass };
   const files = taskFilesOf(item);
   return { ...base, mission: missionFor(item), description: noteFor(item, { flags: flagsOf(item, { packages }), cli, anyway }), ...(files.length ? { owned_files: files } : {}) };

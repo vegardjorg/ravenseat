@@ -463,7 +463,7 @@ const taskTypeRows = (own) =>
     .map((line) => warn('config', line, `${CLI} types shows every type and what is wrong`));
 
 /**
- * issues.labelMap (lib/githubIssues.js labelMapSetup): an object of label to task, plan, K, U, D or D+. A wrong shape
+ * issues.labelMap (lib/githubIssues.js labelMapSetup): an object of label to task, plan, K, U, D, D+ or a type of the project's own. A wrong shape
  * or an unknown target is one WARN row with the fix, never a FAIL: the import then leaves that label unmapped (an
  * issue becomes a plan in the Inbox), which stops nothing. No row while the map is fine or not set.
  */
@@ -476,13 +476,13 @@ function checkIssues() {
     return []; // checkConfig names a missing or broken file
   }
   if (kind(own) !== 'object' || kind(own.issues) !== 'object' || !Object.hasOwn(own.issues, 'labelMap')) return [];
-  const { problems } = require('./lib/githubIssues.js').labelMapSetup(own);
+  const { problems } = require('./lib/githubIssues.js').labelMapSetup(own, readJson(FILE)?.value);
   if (!problems.length) return [];
   return [
     warn(
       'issues',
       `${problems.join('; ')} (the import leaves such a label unmapped, so the issue becomes a plan in the Inbox)`,
-      `write it as "issues": { "labelMap": { "<label>": "task" } } with one of task, plan, K, U, D or D+ per label, or remove it`,
+      `write it as "issues": { "labelMap": { "<label>": "task" } } with one of task, plan, K, U, D, D+ or a type of your own per label, or remove it`,
     ),
   ];
 }

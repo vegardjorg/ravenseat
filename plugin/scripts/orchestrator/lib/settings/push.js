@@ -287,6 +287,10 @@ const ROWS = Object.freeze([
   row('push.ciWatchTimeoutMin', 'push', 'integer', 'CI watch limit (minutes)',
     'The CI watch stops with a timeout when CI has not finished after this many minutes, so it never waits forever. A ' +
     'timeout gives no fix task.'),
+  // Friction: none. Empty by default, and a type that cannot be used is one line; the fix task is then as without it.
+  row('push.ciFixType', 'push', 'text', 'Task type of a CI fix task',
+    'The fix task the CI watch makes gets this one of your own task types (`taskTypes`), and the class the type builds on, ' +
+    'never below K. Empty = no type, class K.'),
   // JAM-2 (owner 07.12, FR-28; lib/baseHealth.js CI_FILE). Friction: none added by default; it removes one. A red CI
   // stops the next push until the CI fix task is merged or a newer run of the same workflow is green, but merges go on
   // (a flaky CI test froze every merge for 11.5 h on 07.12). True is the stricter side (today's behaviour before JAM-2:
