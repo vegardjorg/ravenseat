@@ -328,7 +328,7 @@ leads the queue:
 #### Your own task types
 
 `taskTypes` (default `{}`, set in Settings > Task types on the board or in queue.config.json) gives names of your own to kinds of tasks, each on top of one of the
-four classes. A type gives a new task its class, and the agent that builds the task its client, model, effort and extra mission text.
+four classes ([how to make one, with two examples](task-types.md)). A type gives a new task its class, and the agent that builds the task its client, model, effort and extra mission text.
 It also chooses who reviews the work and which gates run, and it can be chosen for you by label or file. **Its triggers do nothing yet.**
 
 ```json

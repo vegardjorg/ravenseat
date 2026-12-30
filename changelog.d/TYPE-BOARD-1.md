@@ -1,0 +1,1 @@
+Added: your own task types can be made, copied, changed, turned off and deleted in Settings on the board, with who builds, who reviews and which checks run, a new reviewer can be made there from a text, and the type can be chosen, seen and filtered on tasks.
