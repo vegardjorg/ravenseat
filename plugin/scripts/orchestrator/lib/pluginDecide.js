@@ -16,7 +16,8 @@
 //
 // The points on a task (PLUGIN-DECIDE-2) store nothing in plugin_decisions, so they never harden the file lock:
 //   model      asked by fill and start for the tasks that just started, outside the lock. The answer goes into task.model and
-//              task.effort, which every round routes from, and plugin_model says who chose. What the user set stays.
+//              task.effort, which every round routes from, and plugin_model says who chose. What the user set stays. A client
+//              it chose goes on the attempt that was just reserved (useClient), where a client from the Routing tab is kept too.
 //   reviewers  asked by receive after the standard list (chooseReviewers). review_choice on the task says what changed, with
 //              `none` when no reviewer the merge gate waits for is left (settleChoice): such a delivery never counts as
 //              reviewed (queueHelpers.js agentReviewed).
@@ -227,7 +228,7 @@ function checkAnswer(point, stdout) {
   if (point === 'slots')
     return Number.isInteger(obj.slots) && obj.slots >= 1 && obj.slots <= MAX_SLOTS ? { value: obj.slots } : { error: `its answer needs "slots", a whole number from 1 to ${MAX_SLOTS}` };
   if (point === 'model')
-    return isObject(obj.tasks) && Object.values(obj.tasks).every(isObject) ? { value: obj.tasks } : { error: 'its answer needs "tasks", an object with a model or an effort per task id' };
+    return isObject(obj.tasks) && Object.values(obj.tasks).every(isObject) ? { value: obj.tasks } : { error: 'its answer needs "tasks", an object with a model, an effort or a client per task id' };
   if (point === 'reviewers') {
     const { add, remove } = obj;
     const names = (l) => l === undefined || (Array.isArray(l) && l.every((t) => typeof t === 'string' && t));
@@ -389,7 +390,7 @@ async function askAll(queue, o) {
 // ---- The points on a task (PLUGIN-DECIDE-2) ------------------------------------------------------------------------------
 
 const cleanName = (v) => require('./pluginManifest.js').clean(v);
-const choiceText = (c) => [c.model, c.effort && `effort ${c.effort}`].filter(Boolean).join(', ');
+const choiceText = (c) => [c.client && `client ${c.client}`, c.model, c.effort && `effort ${c.effort}`].filter(Boolean).join(', ');
 
 /** The task without what a plugin chose at an earlier start. A value that was changed since is the user's own. */
 function ownRouting(task) {
@@ -409,12 +410,27 @@ function choiceError({ model, effort }, names) {
   return effort != null && !MR.EFFORT_LEVELS.includes(effort) ? `effort ${shown(effort)} is not one of ${MR.EFFORT_LEVELS.join(', ')}` : null;
 }
 
+/** The client of a task is the user's own word: on the task, or in its own type. Then a plugin's is not used. */
+const ownClient = (task, cfg) => {
+  const choice = require('./taskFields.js').clientChoice(task, { cfg });
+  return choice.by === 'task' || Boolean(choice.typed?.client);
+};
+
+/** Why the client a plugin named cannot have this task now, or null. away: the clients that cannot run now, with why (routeTable.js). */
+function clientError(client, task, { config, away }) {
+  const ids = require('./clients/index.js').clientIds();
+  if (!ids.includes(client)) return `client "${cleanName(client).slice(0, 60)}" is not one of ${ids.join(', ')}`;
+  if (task.machine) return `client ${client} is not used, since the task runs on ${cleanName(task.machine)}`;
+  return typeof away?.[client] === 'string' ? `client ${client} cannot be used now: ${away[client]}` : require('./taskFields.js').cannotStart(task, client, { cfg: config });
+}
+
 /**
- * Asks for the model and effort of the tasks that just started, all in one question. Call it outside the queue lock and
- * store the result with storeModels. A task that has both from the user is not asked for.
+ * Asks for the model, effort and client of the tasks that just started, all in one question. Call it outside the queue lock
+ * and store the result with storeModels. A task that has both model and effort from the user is not asked for.
  * @param {object} queue @param {string[]} ids
- * @param {object} o as for decideNow, and launched: the tracks start in another tool, which takes any model name
- * @returns {{ by: string|null, ids: string[], choices: Map<string, { model?: string, effort?: string }>, lines: string[] }|null}
+ * @param {object} o as for decideNow, and launched: the tracks start in another tool, which takes any model name; away: the
+ *   clients that cannot run now, as for lib/taskFields.js clientChoice `out`
+ * @returns {{ by: string|null, ids: string[], choices: Map<string, { model?: string, effort?: string, client?: string }>, lines: string[] }|null}
  *   null: nobody is picked and no earlier choice is on these tasks, so there is nothing to store
  */
 function chooseModels(queue, ids, o) {
@@ -428,27 +444,45 @@ function chooseModels(queue, ids, o) {
   const CL = require('./clients/index.js');
   const clientOf = (t) => CL.worker(require('./taskFields.js').clientOf(t, { cfg: o.config })).id;
   // Only the first client has a list of names (as the board's model picker); the others get the name as it is.
-  const namesOf = (t) => (!o.launched && clientOf(t) === CL.clientIds()[0] ? require('./logic/agents.js').AGENT_MODELS : null);
+  const namesOf = (t, client = clientOf(t)) => (!o.launched && client === CL.clientIds()[0] ? require('./logic/agents.js').AGENT_MODELS : null);
   const tasks = open.map((t) => {
     const { model, effort } = require('./routeTable.js').modelFor(t, { cfg: o.config });
     return { ...taskFacts(t, queue), client: clientOf(t), model, effort, models: namesOf(t) };
   });
-  const r = decideNow('model', { tasks, efforts: MR.EFFORT_LEVELS }, o);
+  const r = decideNow('model', { tasks, efforts: MR.EFFORT_LEVELS, clients: CL.clientIds() }, o);
   got.by = r.by;
   if (r.line) got.lines.push(r.line);
   if (r.value === null) return got;
   const chosen = [];
   for (const t of open) {
     const answer = Object.hasOwn(r.value, t.id) ? r.value[t.id] : {};
-    const error = choiceError(answer, namesOf(t));
+    const client = answer.client == null || ownClient(t, o.config) ? null : answer.client;
+    const error = (client === null ? null : clientError(client, t, o)) ?? choiceError(answer, namesOf(t, client ?? undefined));
     if (error) got.lines.push(standardLine('model', r.by, error, t.id));
-    const choice = Object.fromEntries(['model', 'effort'].filter((k) => !error && answer[k] != null && !t[k]).map((k) => [k, answer[k]]));
+    const choice = error ? {} : { ...(client ? { client } : {}), ...Object.fromEntries(['model', 'effort'].filter((k) => answer[k] != null && !t[k]).map((k) => [k, answer[k]])) };
     if (!Object.keys(choice).length) continue;
     got.choices.set(t.id, choice);
     chosen.push(`${t.id} ${choiceText(choice)}`);
   }
   if (chosen.length) got.lines.push(`Model and effort from the plugin ${cleanName(r.by)}: ${chosen.join('; ')}.`);
   return got;
+}
+
+/**
+ * Gives the attempt that was just reserved to the client a plugin chose, with the model and effort it chose. Every later
+ * round reads them there (`routed`, as for a client from the Routing tab), and the next start asks again. False: the attempt
+ * is no longer only reserved, so nothing is changed.
+ */
+function useClient(task, { client, model, effort }) {
+  const attempt = task.attempts?.at?.(-1);
+  if (attempt?.state !== 'reserved' || attempt.prepared) return false;
+  const { capabilities } = require('./clients/index.js').clientFor(client);
+  // As the start would have reserved it for this client: its guard and where its report goes.
+  const { guard, artifacts } = require('./logic/attempt.js').reserve(task.attempts.slice(0, -1), {
+    client, capabilities, round: attempt.round, baseSha: attempt.base_sha, now: attempt.reserved, scratch: task.scratchpad ?? null, taskId: task.id,
+  }).attempt;
+  Object.assign(attempt, { client, guard, artifacts, routed: { model: model ?? null, ...(effort ? { effort } : {}) } });
+  return true;
 }
 
 /** Stores chooseModels' result on the tasks (under the lock): an earlier start's choice goes, the new one is the task's own. */
@@ -458,7 +492,10 @@ function storeModels(queue, got, now = Date.now()) {
     const own = ownRouting(t);
     for (const k of ['model', 'effort', 'plugin_model']) if (!(k in own)) delete t[k];
     const choice = Object.fromEntries(Object.entries(got.choices.get(t.id) ?? {}).filter(([k]) => !t[k]));
-    if (Object.keys(choice).length) Object.assign(t, choice, { plugin_model: { by: got.by, at: new Date(now).toISOString(), ...choice } });
+    const { client, ...rest } = choice;
+    // A model chosen together with a client is that client's, so it does not come without it.
+    if (client && !useClient(t, choice)) continue;
+    if (Object.keys(choice).length) Object.assign(t, rest, { plugin_model: { by: got.by, at: new Date(now).toISOString(), ...choice } });
   }
 }
 
@@ -535,7 +572,9 @@ function choiceLines(task) {
   const [chosen, r] = [task?.plugin_model, task?.review_choice];
   const out = [];
   const m = isObject(chosen) ? { by: chosen.by, ...Object.fromEntries(['model', 'effort'].filter((k) => chosen[k] && chosen[k] === task[k]).map((k) => [k, chosen[k]])) } : {};
-  if (m.model || m.effort) out.push(`model and effort: chosen by the plugin ${cleanName(m.by)} (${choiceText(m)})`);
+  // The client is on the attempt it started; a task the user has given to another client since says nothing of it.
+  if (m.by && chosen.client && !task.client && task.attempts?.at?.(-1)?.client === chosen.client) m.client = chosen.client;
+  if (m.model || m.effort || m.client) out.push(`${m.client ? 'client, model and effort' : 'model and effort'}: chosen by the plugin ${cleanName(m.by)} (${choiceText(m)})`);
   if (isObject(r)) out.push(r.none ? `NOT REVIEWED: ${noneText(r)}` : `reviewers: changed by the plugin ${cleanName(r.by)} (${changedText(r)})`);
   return out;
 }
