@@ -755,6 +755,10 @@ describe('AUTOPUSH-SAFE-1: the worker checks the git surface and the commits bef
         expect(gate(QUICK, { clean, verdict: 'green' })).toEqual(no);
         expect(gate({ ...QUICK, baseGate: { enabled: false } }, { clean })).toEqual(no);
         expect(gate({ ...QUICK, baseGate: { commands: ['npm run check'] } }, { clean, verdict: 'green' })).toEqual(no);
+        // Stopped at its time budget: no verdict. Red: the red stands, and a green recheck never clears it.
+        expect(gate(QUICK, { clean: { status: 1, out: `${COPY}${line}\nTIMEOUT: 1 of 1 gate(s) --quick stopped at 60 s\n` }, verdict: 'green', clear: () => true })).toEqual(no);
+        const red = gate(QUICK, { clean: { status: 1, out: `${COPY}${line}\nRED: 1 of 1 gate(s) --quick failed\n` }, verdict: 'green', clear: () => true });
+        expect(red).toEqual({ answer: { ok: false, reason: 'sync-gate', error: expect.stringContaining('src/a.js') }, ran: [CLEAN_RUN] });
       });
 
       it('the main checkout on another branch or commit: no gate runs there at all', () => {

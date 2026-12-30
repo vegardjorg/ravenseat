@@ -406,6 +406,27 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
     expect(p.stepsRun()).not.toContain('done');
   }, 180_000);
 
+  it.each([
+    ['on the merged tree', { status: 'green' }, ['staged-merge', 'staged-gates']],
+    // A base left unverified by a time-out keeps the older flow: the run is on the track tip, before the merge.
+    ['on the track tip', { status: 'unverified', timed_out: true }, []],
+  ])('a gate %s that rewrites a tracked file and then stops at the time budget is not merged unverified: exit 3, the file named', (_name, health, steps) => {
+    const SLOW_FIXER = `node -e "const fs=require('fs');if(fs.existsSync('lib/OK.ts')){fs.appendFileSync('README.md','x');setTimeout(()=>{},20000)}"`;
+    const p = stagedProject({ gates: { quick: [SLOW_FIXER] }, baseGate: { enabled: true, timeoutSec: 4 } });
+    p.commitOk();
+    p.baseCommit('README.md', 'start\nbase moved\n');
+    p.toReview();
+    const before = p.head();
+    fs.writeFileSync(path.join(p.folder, 'base-health.json'), JSON.stringify({ current: { tip: before, at: new Date().toISOString(), ...health }, history: [] }));
+    const m = p.run('merge', 'A', '--without-fill');
+    expect(p.head()).toBe(before);
+    expect(m.code, m.out + m.error).toBe(3);
+    expect(m.error).toContain('GATE NOT CLEAN: A is not merged');
+    expect(m.error).toContain('tracked files changed while the gates ran: README.md');
+    expect(p.stepsRun()).toEqual(steps);
+    expect(p.find().status).toBe('review');
+  }, 180_000);
+
   it('a gate run that reaches its cap is not run: exit 3, no fast-forward, no done', () => {
     const { p, before } = ready('capped');
     const m = p.run('merge', 'A', '--without-fill');

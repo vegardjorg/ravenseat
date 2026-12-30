@@ -218,7 +218,8 @@ function repeatedTimeoutOf({ o, branch, entry, entries, commands }) {
  * track's worktree (receiveGates, step merge), the record stored as the task's gate_check. Returns { stop: null } (green),
  * { stop: 'same-tip' } (red), { stop: null, unverified: { budgetSec } } (JAM-1: red only because the time budget stopped
  * it, with no failed test: lib/baseHealth.js timeoutOnly on this run's own evidence entry), or dies for the owner
- * when the run was tampered. Never twice in a row (M1, repeatedTimeoutOf): a second stop on the same command is red.
+ * when the run was tampered, or stopped at the budget after it changed tracked files (NOT CLEAN: exit 3). Never twice
+ * in a row (M1, repeatedTimeoutOf): a second stop on the same command is red.
  */
 function mergeGateRun(o, { branch, scratch }) {
   // mergeGateKnown has decided that no recorded run can be reused; receiveGates would take a sealed green one again.
@@ -244,8 +245,16 @@ function mergeGateRun(o, { branch, scratch }) {
     const entries = GE.readStore(GE.storeFile(FOLDER)).entries;
     const entry = entries.find((e) => e.id === r.record.evidence_id) ?? null;
     const t = entry ? BH.timeoutOnly({ entry, log: r.log ?? '' }) : null;
+    const unclean = require('./lib/batchMerge.js').notCleanWhy(r.log, entry);
     const again = t?.only ? repeatedTimeoutOf({ o, branch, entry, entries, commands: t.commands }) : null;
     if (again) console.log(`The quick gates stopped at the time budget on \`${again.command}\` again (${again.where}): red, not unverified.`);
+    else if (t?.only && unclean)
+      die(
+        `GATE NOT CLEAN: ${o.id} is not merged. Its quick gates on the track tip stopped at the time budget, and the run is no ` +
+          `proof: ${unclean} Nothing was merged. The changes are in the worktree of ${branch}: let the ` +
+          `gate command only check, or commit what it writes, then ${CLI} receive ${o.id}.`,
+        3,
+      );
     else if (t?.only) unverified = { budgetSec: t.budgetSec ?? BH.baseGateSetup(CONFIG).timeoutSec };
     else if (t?.reason && entry?.timed_out) console.log(`The quick gates timed out, but are red anyway: ${t.reason}.`);
   }
@@ -483,16 +492,6 @@ function logText(file) {
 }
 
 /**
- * Why a quick gate run that ended green is no proof, or null: its commands changed tracked files (gates.mjs's NOT CLEAN
- * line in `out` names them), or its evidence `entry` has `clean` false (also when the checkout had uncommitted changes
- * from the start). An entry without the field says nothing.
- */
-export function notCleanWhy(entry, out) {
-  const line = require('./lib/batchMerge.js').notCleanLine(out);
-  return line ?? (entry?.clean === false ? 'NOT CLEAN: the checkout had uncommitted changes in tracked files, or the gates made them.' : null);
-}
-
-/**
  * FIXUSER-6 (FR-115): `merge <id> --resume` after a staged merge whose gates on the merged tree were green but whose
  * fast-forward failed (the base did not move, the merge state was cleared). The tested merge commit is found in the
  * trusted gate evidence (a green quick run for this track, never the time log), and it lands only when it is exactly
@@ -513,7 +512,7 @@ export function retryStagedFastForward({ id, tip, branch = null, gatesLog = null
   for (const e of rows.reverse()) {
     if (git(['rev-parse', '-q', '--verify', `${e.sha}^1`]) !== before) continue;
     if (!require('./lib/batchMerge.js').mergeOfTip(git, e.sha, tip)) continue;
-    if (e.clean === false) return { landed: false, why: `the gate run on the tested merge commit ${short(e.sha)} is no proof: ${notCleanWhy(e, logText(gatesLog)).replace(/\.$/, '')}` };
+    if (e.clean === false) return { landed: false, why: `the gate run on the tested merge commit ${short(e.sha)} is no proof: ${require('./lib/batchMerge.js').notCleanWhy(logText(gatesLog), e).replace(/\.$/, '')}` };
     // EVIDENCE-SIMPLIFY-2: a sealed green counts only in the merge that ran it, and this is a new process.
     if (!require('./lib/gateEvidence.js').mergeMayUse(e))
       return { landed: false, why: `the green run on the tested merge commit ${short(e.sha)} was recorded while another gate run was open, so the gates run again` };

@@ -794,6 +794,10 @@ describe('RV-BM2: the pure verdict rules', () => {
   it('gateVerdict: exit 0 green; cut off, 3, 4, 7, a stall and a budget stop with nothing red are no verdict; else red', async () => {
     expect(BM.gateVerdict({ code: 0, out: '' })).toEqual({ ok: true });
     expect(BM.gateVerdict({ code: 0, out: 'NOT CLEAN: tracked files changed while the gates ran: a.js.\nALL GREEN: 1 gate(s)' })).toEqual({ ok: false, notRun: expect.stringContaining('a.js') });
+    // A red run that changed files is red, not "no verdict".
+    expect(BM.gateVerdict({ code: 1, out: 'NOT CLEAN: tracked files changed while the gates ran: a.js.\nRED: 1 of 1 gate(s) --quick failed' }).notRun).toBeUndefined();
+    expect([BM.notCleanWhy('ALL GREEN'), BM.notCleanWhy('', { ok: true }), BM.notCleanWhy('', { clean: true })]).toEqual([null, null, null]);
+    expect(BM.notCleanWhy('', { clean: false })).toContain('NOT CLEAN');
     for (const code of [null, 3, 4, 7]) expect(BM.gateVerdict({ code, out: 'Red test files (1): a.test.ts.' }).notRun).toEqual(expect.any(String));
     expect(BM.gateVerdict({ code: 7, out: '' }).notRun).toMatch(/free-disk floor/);
     expect(BM.gateVerdict({ code: 1, out: 'STALLED: npm test stalled (no output for gates.noProgressMin); not completed' }).notRun).toMatch(/stalled/);

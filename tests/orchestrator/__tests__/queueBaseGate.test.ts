@@ -1251,6 +1251,46 @@ describe('BASE-SLOT: the base check runs in a gate queue slot', { concurrent: tr
     expect(p.queue().tasks.map((t) => [t.id, t.status])).toEqual([['A', 'done']]);
   });
 
+  it.each([
+    ['red stays red, with its fix task', "require('./a.js').gone();\n", 9, { status: 'red', fix_task: 'A-BASE1', failed: CHECK }, 'base gate: RED, the base fix task is added'],
+    ['green is only unverified', 'exports.b = 1;\n', 0, { status: 'unverified', not_completed: true }, 'base gate: UNVERIFIED'],
+  ])('own base gate commands after quick gates that changed a tracked file: %s', async (_name, b, code, current, line) => {
+    const REWRITES = `node -e "const fs=require('fs');if(fs.existsSync('lib/b.js'))fs.appendFileSync('lib/a.js','//x')"`;
+    const p = project({ gates: { quick: [REWRITES] }, baseGate: { commands: [CHECK] } });
+    p.track('A', { 'lib/b.js': b });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(p.health().current, m.out + m.error).toMatchObject({ tip: p.tip(), ...current });
+    expect(m.code).toBe(code);
+    expect(m.out).toContain(line);
+    expect(m.out).not.toContain('BASE GREEN');
+    expect(m.out).toContain('tracked files changed while the gates ran: lib/a.js');
+    expect(p.find('A')?.status).toBe('done');
+    expect(p.find('A-BASE1')?.status).toBe(code ? 'waiting' : undefined);
+  });
+
+  it.each([
+    ['a fixer that writes and exits 1 is red, with no rerun on the files it wrote', true, 'red'],
+    ['a red gate whose green rerun writes is unverified', false, 'unverified'],
+  ])('red quick gates after the merge and a changed tracked file: %s', async (_name, writesFirst, status) => {
+    const p = project({ gates: { quick: [CHECK] } });
+    const script = path.join(p.folder, 'fixer.cjs');
+    const marker = JSON.stringify(path.join(p.folder, 'fixer.marker'));
+    fs.writeFileSync(
+      script,
+      `const fs = require('fs'); if (!fs.existsSync('lib/b.js')) process.exit(0);\nconst again = fs.existsSync(${marker}); fs.writeFileSync(${marker}, '1');\n` +
+        `if (again !== ${writesFirst}) fs.appendFileSync('lib/a.js', '//x');\nprocess.exit(again ? 0 : 1);\n`,
+    );
+    const config = { baseBranch: 'develop', gateEvidence: { mode: 'off' }, gates: { quick: [`node "${script.split(path.sep).join('/')}"`] } };
+    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify(config));
+    p.track('A', { 'lib/b.js': 'exports.b = 1;\n' });
+    const m = await p.run('merge', 'A', '--without-fill');
+    expect(p.health().current, m.out + m.error).toMatchObject({ tip: p.tip(), status });
+    expect(m.out).not.toContain('BASE GREEN');
+    expect(m.out.includes('once more on the same sha')).toBe(!writesFirst);
+    expect(m.code).toBe(writesFirst ? 1 : 0);
+    expect(p.find('A-BASE1')?.status).toBe(writesFirst ? 'waiting' : undefined);
+  });
+
   // V2 (review P0-4): the recheck of a red base whose fix task is done that never completed (a slot wait ran out) wrote
   // status unverified, and BH.mergeAllowed then let merges onto the still-red base.
   it('a not-completed recheck of a red base whose fix task is done keeps it red, never unverified', async () => {
