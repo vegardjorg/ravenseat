@@ -1201,6 +1201,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
   if (again && mark) return { skip: true, word, repush: true };
   if (mark?.spent === true && mark.spentBy === 'tag') return { skip: false, why: TAG_TOOK_WORD };
   if (mark?.spent === true && mark.spentBy === 'branch') return { skip: false, why: BRANCH_TOOK_WORD, branches: Array.isArray(mark.branches) ? mark.branches : [] };
+  if (mark?.spent === true && mark.spentBy === 'override') return { skip: false, why: OVERRIDE_TOOK_WORD };
   if (spent.has(word.key) || mark?.spent === true) return { skip: false, why: 'your "push" is spent (CI went green on a tip it pushed)' };
   // A word used for allowed branches alone has not been used for the base yet.
   if (mark && mark.allowed !== true) {
@@ -1222,6 +1223,7 @@ function chatWordDecision({ scan, state = null, mark = null, now = Date.now(), c
 
 const TAG_TOOK_WORD = 'your "push" was the answer that let a tag through, and no earlier "push" counts after it: this push needs a new "push"';
 const BRANCH_TOOK_WORD = 'your "push" let another branch through, and it counts for that push alone: this push needs a new "push"';
+const OVERRIDE_TOOK_WORD = 'your "push" was for the push that your override word let through: this push needs a new "push"';
 /** The marker that cannot be read: chatWordDecision asks. */
 const CHAT_WORD_BAD_MARK = Symbol('bad-mark');
 
@@ -1477,7 +1479,9 @@ function chatWordCheck({ cfg, transcript = null, folder = null, tip = null, time
     // A spend only makes the guard stricter: written at once. A use is written by `commit` (fix round 1 M2), which the
     // hook calls only when the push goes on with no other question or deny, so an asked or refused push uses nothing.
     if (decision.spend) write();
-    if (!decision.skip) return { skip: false, why: decision.why, ...(decision.reading ? { reading: decision.reading } : {}), ...(decision.waiting ? { waiting: true } : {}), ...(decision.branches ? { branches: decision.branches } : {}) };
+    // spend: for a push the owner's override word opens: this "push" was for that push, so it opens no later one.
+    const spend = () => spendChatWord(folder, scan.word.key, now, 'override');
+    if (!decision.skip) return { skip: false, why: decision.why, ...(decision.reading ? { reading: decision.reading, spend } : {}), ...(decision.waiting ? { waiting: true } : {}), ...(decision.branches ? { branches: decision.branches } : {}) };
     // PUSH-CHAT-2 (review L1): true when the use is recorded. A failed write (EBUSY or EPERM on Windows) is tried once
     // more. KS-S41 (HOOK-CHATWORD-1 review security L1): then the marker alone is written, since it is what spends the
     // word once CI is green; with it the push goes on and commit returns the one line to print (CHAT_WORD_UNRECORDED: the
@@ -2133,6 +2137,7 @@ function tagStoodAt(git, name, at) {
  * REVIEW-2612-REST-2: a line that let a tag through and says "push" is the chat word of a base or batch/ push too
  * (chatWordCheck, under a key of its own). This marks that word as spent, so the one answer sends one thing out. False
  * when it could not be recorded. answerKey: ownerAnswerOf's key; a row without a uuid has a shorter hash as chat word.
+ * The same for the "push" behind a push the owner's override word opened (`by` 'override').
  * PUSH-DOCS-1: the same for a line that let another branch through (`by` 'branch'). EXT-GUARDS-1: with each branch it was
  * used for (`name`), which git's own pre-push compares with what is pushed (chatLetsPush).
  */

@@ -527,7 +527,7 @@ export function ownerPushQuestion(cwd, k, chat = {}, readGit = git) {
       return null;
     }
     const why = `(Your chat "push" did not count: ${other ?? word.why}.)${yes.why ? ` (Nor did your answer: ${yes.why}.)` : ''}`;
-    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true, ask: yes.ask === true, why });
+    chat.held?.({ reading: word.reading ?? null, waiting: word.waiting === true, ask: yes.ask === true, why, spend: word.spend ?? null });
     return `${question} ${why}`;
   }
   if (word.read) chat.named?.(word.read);
@@ -1216,6 +1216,7 @@ export function decideShell(p, ctx = {}) {
     if (wordCounted) return null;
     return wordHeld?.why ? `${asked} ${wordHeld.why}` : asked;
   };
+  let verdictWhy = null; // why push-check holds this push, also when another question on the line gives the answer its rule
   let answer = assess(pushLine, {
     get branch() {
       const branch = branchOf();
@@ -1278,7 +1279,7 @@ export function decideShell(p, ctx = {}) {
       const counts = asked && mainSession && !require('./lib/pushBatch.js').ownerAskOn(k) && unlessWord(asked, sent) === null;
       return counts ? null : asked;
     },
-    pushVerdict: (info) => Q.pushVerdict(cwd, k, mainSession ? { ...info, red: redAnswered, tell: (line) => facts.add(line) } : info, mainSession),
+    pushVerdict: (info) => (verdictWhy = Q.pushVerdict(cwd, k, mainSession ? { ...info, red: redAnswered, tell: (line) => facts.add(line) } : info, mainSession)),
     // PUSH-DOCS-1: in push mode owner the owner's "push" that names this branch, or their yes to the question that names it, is
     // the answer to the question about a branch that is not the base. On the configured remote, named on the line.
     branchWord: mainSession && require('./lib/pushBatch.js').ownerAskOn(k)
@@ -1381,8 +1382,9 @@ export function decideShell(p, ctx = {}) {
   // word is not used for it.
   const refused = Array.isArray(ctx.denies) && ctx.denies.length > 0;
   // A dry run pushes nothing: the word lets it through but is not used, or a later "wait" would no longer hold the real push.
-  // useWord: for pushWordUsed below, when the owner's override opens this held push, which then uses up both words.
-  const useWord = chatLine && !dryPushLine(pushLine, tool === 'PowerShell') ? () => (typeof chatCommit === 'function' ? chatCommit() : false) : null;
+  // useWord: for pushWordUsed below, when the owner's override opens this held push, which then uses up both words, also a
+  // "push" that only the newer lines (the override itself) kept from counting.
+  const useWord = dryPushLine(pushLine, tool === 'PowerShell') ? null : chatLine ? () => (typeof chatCommit === 'function' ? chatCommit() : false) : (wordHeld?.spend ?? null);
   if (chatLine && !refused && (!answer || answer.decision === 'allow') && !dryPushLine(pushLine, tool === 'PowerShell')) {
     const used = typeof chatCommit === 'function' ? chatCommit() : undefined;
     if (used === true || used === require('./lib/pushBatch.js').CHAT_WORD_UNRECORDED) {
@@ -1402,6 +1404,7 @@ export function decideShell(p, ctx = {}) {
   const waiting = wordHeld?.waiting === true || secretsHeld.some((s) => s.waiting);
   const held = wordHeld !== null || secretsHeld.length > 0;
   const push = {
+    blocked: Boolean(verdictWhy),
     accepted: chatLine != null,
     // Outside push mode owner no word of the owner opens a push that push-check blocks, so the line does not wait for one.
     verdict: answer.rule === 'push-verdict' && redHeld === null && !require('./lib/pushBatch.js').ownerAskOn(k),
@@ -1550,7 +1553,8 @@ if (!AS_LIBRARY) {
         if (decision === 'ask' && !budgetOut && !r.guarded) {
           const OO = require('./lib/ownerOverride.js');
           // A push is held for the commits it names now; git() sets budgetOut when it is cut off, so that is looked at again.
-          const o = OO.judge(p, { cfg: k, rule, folder: dataFolder, state: () => pushedNow(p.cwd, command, rule) });
+          // A push that push-check blocks is judged as that, whatever rule names the answer (a tag on the same line).
+          const o = OO.judge(p, { cfg: k, rule: r.push?.blocked ? 'push-verdict' : rule, folder: dataFolder, state: () => pushedNow(p.cwd, command, rule) });
           if (o.opened && !budgetOut && pushWordUsed(r)) {
             require('./lib/approvalAsk.js').settleOwnerSpends('allow');
             logged = true;
