@@ -2152,6 +2152,7 @@ module.exports = {
   bindingLine,
   stepBinding,
   stepRoles,
+  reporterOf,
   reviewerName,
   reviewerMessage,
   bindingOf,

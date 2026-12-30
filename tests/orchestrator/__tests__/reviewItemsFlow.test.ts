@@ -552,6 +552,7 @@ describe('the merge gate and the review items', () => {
     expect(p.find().status).toBe('done');
   });
 
+  // e2e-ok: the message the real receive writes for a named step and the merge that reads the step from it must fit together
   it('TYPE-REVIEW-NAME-1: one role twice: receive starts both, and the merge waits for the second one too', () => {
     const p = project({ review: { missingStop: true }, taskTypes: { site: { base: 'D', reviews: [{ role: 'reviewer' }, { role: 'reviewer', name: 'second-look', model: 'sonnet' }] } } });
     const file = path.join(p.folder, 'queue.json');

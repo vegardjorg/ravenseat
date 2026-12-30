@@ -307,7 +307,7 @@ function startHelpers(agents, { root, cfg = {}, review = true, kind }, deps = {}
   start(plan.filter((p) => p.again && p.adapter));
 
   // A wrong effort is no reason for another client. One that runs elsewhere after all has its own line.
-  const notes = plan.filter((p) => p.wrongEffort && !p.instead).map((p) => `ROUTE ${p.x.id ?? nameOf(p.x)}:${p.wrongEffort}, so it runs on ${p.adapter?.id ?? host.id} with its usual effort.`);
+  const notes = plan.filter((p) => p.wrongEffort && !p.instead).map((p) => `ROUTE ${p.x.id ?? nameOf(p.x)}: ${p.wrongEffort}, so it runs on ${p.adapter?.id ?? host.id} with its usual effort.`);
   const own = [];
   for (const p of plan.filter((q) => !q.adapter)) {
     const name = p.x.id ?? nameOf(p.x);
