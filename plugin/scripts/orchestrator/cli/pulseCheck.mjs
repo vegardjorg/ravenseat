@@ -70,6 +70,8 @@
 //   XREVIEW RUN <id> <agent>, PUSH <base>  AGY-WAIT-REST-1: only on a host that ends a run with its command: a review agent
 //                  nothing runs yet, and a per-merge push that is due, each with the one command that runs it, on every pulse;
 //                  each wakes `wait --pulse` once
+//   SCHEDULED CI RED  CI-SCHEDULED-1 (scheduledCi; push.ciWatch): the newest scheduled CI run of a workflow on the base branch is
+//                  red, with its failing tests. Once per run, here or in the event pulse; it stops no merge and no push
 //   DRAINED        the queue is drained (pause --drain, IN-18) and nothing runs any more; said once (drain.idle_said).
 //                  While drained, the line "Queue drained since ..." follows the first line (display only).
 // And what only `orchestrator pulse` acts on, so a loop that runs only this command loses none of it:
@@ -204,7 +206,7 @@ import { noteEnded } from './wait.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
   grantStartItems, hungItems, jammedFor, notDeliveredReports, autoAcceptItems, ownerOnlyLines, pulseLog, quotaLine, scratchText,
-  stagedFiles, startItems, taskTip, wiringItems,
+  scheduledCi, stagedFiles, startItems, taskTip, wiringItems,
 } from './pulse/collect.mjs';
 import {
   autoBatchStep, autoDeferStep, autoFixStep, autoHoldStep, autonomyLogLines, autoPackStep, autoReceiveEndStep, autoReceiveStep, autoReentryStep,
@@ -548,7 +550,9 @@ function wakeRound(args) {
   // This caller's own keys; a STUCK display line of the sweep is not printed here, so its memory is only kept.
   const display = new Set(s.sweep.lines.map((l) => PS.describe(l)?.key));
   const keep = (key) => display.has(key) || key.startsWith(HELPER_KEY) || !(key.startsWith('wake ') || key.startsWith('stuck '));
+  const scheduled = scheduledCi();
   const all = [
+    ...scheduled.items,
     ...withoutHeld([...s.recvItems, ...s.sweep.items, ...repeated, ...s.autoFix.items, ...s.hold.items, ...s.reentryAuto.items], s.heldIds).items,
     ...(s.unblock.items ?? []),
     ...s.advReview.items,
@@ -564,6 +568,7 @@ function wakeRound(args) {
   if (lines.length) console.log(lines.join('\n'));
   for (const mark of s.recvEnd.show) mark(); // printed: only now is the receive's output marked read
   for (const mark of s.advReview.marks) mark();
+  scheduled.mark();
   process.exitCode = items.length ? EXIT_ACTION : 0;
 }
 
@@ -680,7 +685,8 @@ function pulseRound(args, ciRecheckLine) {
   // may start nothing, a push that is due is an item with its command.
   const push = pulseRetry({ cfg: CONFIG, folder: FOLDER, root: process.env.QUEUE_GIT ?? MAIN_TREE });
   const limit = usageLimitSaid(live, { skip: process.env.QUEUE_TICK === 'run-once' });
-  const allItems = [...limit.look, ...keptItems, ...(unblock.items ?? []), ...advReview.items, ...(advReview.runs ?? []), ...(push.item ? [push.item] : [])];
+  const scheduled = scheduledCi();
+  const allItems = [...limit.look, ...scheduled.items,...keptItems, ...(unblock.items ?? []), ...advReview.items, ...(advReview.runs ?? []), ...(push.item ? [push.item] : [])];
   // TOKEN-5 (lib/pulseSaid.js): a CONFLICTS or STUCK line shown in full before and unchanged since is left
   // out (items and the sweep's display lines alike) and named on one Unchanged line; --full shows every line. A run
   // --once tick (QUEUE_TICK) neither filters nor marks: it is not the orchestrator reading the lines.
@@ -756,6 +762,7 @@ function pulseRound(args, ciRecheckLine) {
   // TOKEN-5 hid was printed in full before, so it counts as shown too.
   for (const mark of recvEnd.show) mark();
   helpers.mark();
+  scheduled.mark();
   // ADV-REVIEW-1: said now. A run --once tick is not the orchestrator reading, so its lines come again.
   if (process.env.QUEUE_TICK !== 'run-once') for (const mark of advReview.marks) mark();
   // AW-5: SILENT with no running track closes an open queue session (one queue-idle row; nothing when none is open).

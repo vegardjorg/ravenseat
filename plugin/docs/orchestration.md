@@ -1398,6 +1398,10 @@ name that file and never hold the log. The task also names the earlier commits w
 and says the local gates were green only when a green full run on that commit is recorded. A second watch of the same sha (a rerun) finds the task or the question and
 adds nothing. `ravenseat doctor` checks the keys.
 
+With the watch on, the pulse also reads the scheduled runs of the base branch, at most every four hours. When the newest
+one of a workflow is red, `SCHEDULED CI RED` names the workflow, the date, the link and the failing tests, once per run. It
+starts no workflow and stops no merge and no push.
+
 **Recommendation.** New users: keep `"owner"`. Projects with expensive CI: `"threshold"` with `minTasks` 10, then tune;
 the number is yours to choose. Projects that already push every merge, with cheap CI and no deploy on push: `"per-merge"`.
 
