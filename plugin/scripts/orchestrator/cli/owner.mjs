@@ -300,7 +300,12 @@ export function cmdResolve() {
     if (!keys) console.log(`${c.id}: no open review finding waits on ${c.question}.`);
     else if (c.action === 'keep') console.log(`${c.id} ${keys} closed with the owner's answer. The merge of ${c.id} waits for ${c.question} no more.`);
     else if (c.action === 'fix') console.log(`${c.id} ${keys} stays open, and the merge waits for a fix round: ${CLI} resume ${c.id} --reason fix`);
-    else console.log(`${c.id} ${keys} stays open: read the answer. A fix: ${CLI} resume ${c.id} --reason fix. To leave it out: close it with ${CLI} review-item again; the owner is not asked twice.`);
+    // Only a plain keep ends the hold of the merge (logic/conflicts.js answerHold), so review-item would close it and still hold.
+    else
+      console.log(
+        `${c.id} ${keys} stays open and the merge waits: read the answer. A fix: ${CLI} resume ${c.id} --reason fix. ` +
+          `If the owner means keep it as delivered: ${CLI} resolve ${c.question} --choice 1 --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}`,
+      );
     if (c.action === 'keep') logClosed(c.task, c.items);
   }
   keepAnswers(sp, { keep, answered: r.stored != null });

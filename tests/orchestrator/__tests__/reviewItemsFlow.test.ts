@@ -2425,7 +2425,10 @@ describe('a left-out part of approved work goes to the owner', () => {
     expect(queue().resolutions?.['A.scope2'].by).toBe('system');
   });
 
-  it('"Keep it as delivered" closes both with the answer as the note, and the merge goes on', () => {
+  it('"Keep it as delivered" closes both with the answer as the note, and the merge goes on; a keep in free text names that command', () => {
+    expect(ok('resolve', 'A.scope1.2', '--answer', 'leave it out', '--by', 'owner')).toMatch(
+      /A reviewer#1:M1, reviewer#1:M2 stays open and the merge waits: .*resolve A\.scope1\.2 --choice 1 --by owner/,
+    );
     expect(ok('resolve', 'A.scope1.2', '--choice', '1', '--by', 'owner')).toMatch(/A reviewer#1:M1, reviewer#1:M2 closed with the owner's answer/);
     for (const code of ['M1', 'M2'])
       expect(item(code)).toMatchObject({ status: 'closed', by: 'owner', disposition: { kind: 'rejected', ref: 'wont-fix', note: 'owner answered A.scope1.2: Keep it as delivered' } });

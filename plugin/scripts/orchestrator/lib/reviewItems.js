@@ -1820,13 +1820,17 @@ function scopeWired(o, x) {
 }
 
 /**
- * Does the note of a `duplicate` name another finding of the task that decides this one? It is no LOW, is open or fixed,
- * and is not closed in the same call (`picked`): else two findings could close each other with nobody asked.
+ * Does the note of a `duplicate` name another finding of the task that decides this one? That is a fixed HIGH or MEDIUM, or
+ * an open one that cannot be closed without a fix unasked either; else this one slips out through it. One the owner is asked
+ * about needs another the owner is asked about, so its question never ends unanswered with the merge free. Nor one closed
+ * in the same call (`picked`): two findings could close each other.
  */
-function scopeDuplicate(o, x, note, picked) {
+function scopeDuplicate(queue, o, x, note, picked) {
   return [...wordsOf(note)].some((w) => {
     const y = findItem(o, w).item;
-    return !!y && y !== x && ['H', 'M'].includes(y.severity) && !picked.includes(y.key) && (y.status === 'open' || y.disposition?.kind === 'fixed');
+    if (!y || y === x || !['H', 'M'].includes(y.severity) || picked.includes(y.key)) return false;
+    if (y.status !== 'open') return y.disposition?.kind === 'fixed';
+    return seriousDrift(y) && !scopeWired(o, y) && !scopeAnswered(queue, o, y) && (!!y.asked || !x.asked);
   });
 }
 
@@ -1841,7 +1845,7 @@ function scopeToAsk(queue, o, items, { kind, ref = null, note = null, picked = i
   if (kind === 'fixed') return [];
   return items
     .filter((x) => seriousDrift(x) && !scopeWired(o, x) && !scopeAnswered(queue, o, x))
-    .filter((x) => !(kind === 'rejected' && ref === 'duplicate' && scopeDuplicate(o, x, note, picked)))
+    .filter((x) => !(kind === 'rejected' && ref === 'duplicate' && scopeDuplicate(queue, o, x, note, picked)))
     .map((x) => x.key);
 }
 

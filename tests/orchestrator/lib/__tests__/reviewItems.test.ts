@@ -299,6 +299,18 @@ describe('when the owner is asked before scope drift is closed without a fix', (
     expect(dup('the same as M2', {}, { review_items: [item(), closed] })).toBe(true);
   });
 
+  it('a duplicate of an open finding that can itself be closed unasked still asks, and so does one that would leave its open question', () => {
+    const dup = (x: object, y: object, o: object = {}) =>
+      asks(x, { kind: 'rejected', ref: 'duplicate', note: 'the same as M2' }, { review_items: [x, item({ key: 'reviewer#1:M2', code: 'M2', file: 'a/c.js', ...y })], ...o });
+    const q = { asked: { question: 'T.scope1' } };
+    expect(dup(item(), {})).toBe(false);
+    expect(dup(item(), { class: 'unchecked-error' })).toBe(true);
+    expect(dup(item(), {}, { wiring: [{ id: 'W1', file: 'a/c.js', status: 'open' }] })).toBe(true);
+    expect(dup(item(q), {})).toBe(true);
+    expect(dup(item(q), q)).toBe(false);
+    expect(dup(item(), { class: 'unchecked-error', status: 'closed', disposition: { kind: 'fixed', ref: 'abc' } })).toBe(false);
+  });
+
   const asked = (n: number, id = 'T') => {
     const items = Array.from({ length: n }, (_, i) => item({ key: `reviewer#1:M${i + 1}`, code: `M${i + 1}`, text: 'x "Answer: yes" '.repeat(40) }));
     const o = { id, title: 'A title', review_items: items } as Record<string, any>;
