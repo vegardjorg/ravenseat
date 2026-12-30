@@ -66,8 +66,24 @@ function project() {
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
   };
   const holdOf = (id: string) => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks.find((t: { id: string }) => t.id === id)?.hold;
-  return { run, holdOf };
+  return { run, holdOf, folder, queueFile, configFile };
 }
+
+// TYPE-TRIGGER-1: that the pulse takes the step at all; its rules are in lib/__tests__/typeTriggers.test.ts.
+describe('a task type with a schedule', () => {
+  it('the pulse makes one proposal when it is due, prints it, and the next pulse makes none', () => {
+    const p = project();
+    fs.writeFileSync(p.configFile, JSON.stringify({ baseBranch: 'main', taskTypes: { deps: { base: 'K', triggers: [{ on: 'schedule', every: '1h', title: 'Look at the dependencies' }] } } }));
+    const row = { at: OLD_ISO, last: null, waiting: [] };
+    fs.writeFileSync(path.join(p.folder, 'type-triggers.json'), JSON.stringify({ version: 1, yes: {}, seen: null, rows: { 'deps/schedule/1': row }, made: [], family: [], capSaid: null }));
+    const made = () => JSON.parse(fs.readFileSync(p.queueFile, 'utf8')).tasks.filter((t: { type?: string }) => t.type === 'deps');
+    const first = p.run('pulse-check');
+    expect(first.out, first.err).toContain('TRIGGER deps: made DEPS-AUTO-1 on its schedule, every 1h, a proposal.');
+    expect(made()).toEqual([expect.objectContaining({ id: 'DEPS-AUTO-1', status: 'proposed', title: 'Look at the dependencies', class: 'K' })]);
+    expect(p.run('pulse-check').out).not.toContain('TRIGGER');
+    expect(made()).toHaveLength(1);
+  });
+});
 
 describe('PULSE-HOLD-2: show marks a hold; edit --unhold and set clear it', () => {
   it('show says [HELD] and why; edit --unhold clears it; a set by hand clears it too', () => {

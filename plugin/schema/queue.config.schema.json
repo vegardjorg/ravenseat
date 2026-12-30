@@ -3414,9 +3414,7 @@
                 "on": {
                   "enum": [
                     "merge",
-                    "schedule",
-                    "red-ci",
-                    "issue"
+                    "schedule"
                   ]
                 },
                 "paths": {
@@ -3428,11 +3426,19 @@
                 },
                 "every": {
                   "type": "string",
-                  "description": "How often, for a schedule: 12h or 7d."
+                  "description": "How often, for a schedule: 12h or 7d. Only while Ravenseat runs."
+                },
+                "title": {
+                  "type": "string",
+                  "description": "The title of the task."
+                },
+                "mission": {
+                  "type": "string",
+                  "description": "What the task is to do."
                 },
                 "start": {
                   "type": "boolean",
-                  "description": "true: the task starts at once. Otherwise it is a proposal."
+                  "description": "true: approved at once, but only when the type was saved on the board. Otherwise it is a proposal."
                 }
               },
               "patternProperties": {

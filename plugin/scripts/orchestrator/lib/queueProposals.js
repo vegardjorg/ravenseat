@@ -151,6 +151,8 @@ function ownerOnly(task, ctx) {
   // added_by "inspection agent" (an agent label, so `add` makes it proposed); the label "inspection" alone counts too.
   if (/^inspection\b/i.test(String(task.added_by ?? '')))
     return 'a proposal from the inspection queue: the owner decides whether a guard is worth building';
+  // A rule would make every trigger one that starts its tasks; the owner turns that on for each type (lib/typeTriggers.js).
+  if (String(task.added_by ?? '').startsWith(require('./typeTriggers.js').BY)) return 'a proposal a task type made by itself: the owner accepts it, or sets on the type that its tasks start';
   return fromOutside(task, ctx);
 }
 

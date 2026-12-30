@@ -18,7 +18,8 @@ const BASES = Object.freeze(['K', 'U', 'D', 'D+']);
 const RANK = Object.freeze({ K: 1, D: 2, 'D+': 3 });
 /** What a person writes for "no type, and choose none for me". */
 const NONE = 'none';
-const TRIGGERS = Object.freeze(['merge', 'schedule', 'red-ci', 'issue']);
+/** A red CI run and a new issue are not here: their own settings name a type (push.ciFixType, issues.labelMap). */
+const TRIGGERS = Object.freeze(['merge', 'schedule']);
 /** What the override in queue.json can change; `off` comes on top. */
 const OVERRIDES = Object.freeze(['client', 'model', 'effort']);
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -93,7 +94,7 @@ const listOf = (item) => (v, at, bad) => {
 const run = { client, model: routed('model'), effort: routed('effort') };
 const role = pattern(ROLE, 'a name of lower case letters, digits and dashes');
 const stepName = pattern(STEP_NAME, '1 to 40 lower case letters and digits, a letter first, with single dashes between them');
-const trigger = fields({ on: oneOf(TRIGGERS), paths: textList, every: pattern(EVERY, 'a time such as 12h or 7d'), start: onOff }, ['on']);
+const trigger = fields({ on: oneOf(TRIGGERS), paths: textList, every: pattern(EVERY, 'a time such as 12h or 7d'), title: text(200), mission: text(4000), start: onOff }, ['on']);
 
 const readType = fields({
   label: text(60),
@@ -132,8 +133,10 @@ function schema() {
   const start = {
     on: { enum: [...TRIGGERS] },
     paths: texts('Only when a changed file matches.'),
-    every: said('string', 'How often, for a schedule: 12h or 7d.'),
-    start: said('boolean', 'true: the task starts at once. Otherwise it is a proposal.'),
+    every: said('string', 'How often, for a schedule: 12h or 7d. Only while Ravenseat runs.'),
+    title: said('string', 'The title of the task.'),
+    mission: said('string', 'What the task is to do.'),
+    start: said('boolean', 'true: approved at once, but only when the type was saved on the board. Otherwise it is a proposal.'),
   };
   return shape({
     label: said('string', 'The name people see.'),
@@ -502,7 +505,7 @@ function matchNew(tasks, { cfg, queue = null, byHand = [], cli = 'ravenseat' }) 
   }
   // A type that a task got says all its faults through taskLines.
   const used = new Set(tasks.map(typeName));
-  if (looked) lines.push(...problems.filter((p) => p.text.startsWith('match') && !used.has(p.name)).map(problemLine));
+  if (looked) lines.push(...problems.filter((p) => /^(?:the field )?match\b/.test(p.text) && !used.has(p.name)).map(problemLine));
   return lines;
 }
 
@@ -623,6 +626,7 @@ function changeLines(raw) {
     const says = [...runs(x), x.blocks === false && 'does not stop the merge', fits(x) && `only for ${fits(x)}`].filter(Boolean).join(', ');
     return says ? `${x.role} (${says})` : x.role;
   };
+  const madeWhen = (x) => `${x.on === 'schedule' ? `every ${x.every}` : `after a merge${x.paths ? ` that changed ${x.paths.join(', ')}` : ''}`}${x.mission ? `, with the mission ${startOf(oneLine(x.mission), 200)}` : ''}`;
   const built = runs(type.build ?? {}).filter(Boolean).join(', ');
   return [
     built && `builds with ${built}`,
@@ -630,7 +634,7 @@ function changeLines(raw) {
     type.gates && `its own checks instead of the quick gates, run on this machine: ${type.gates.join('; ')}`,
     type.match && fits(type.match) && `chosen by itself for a new task with ${fits(type.match)}`,
     type.mission && `adds to the mission: ${startOf(oneLine(type.mission), 200)}`,
-    type.triggers?.length && `starts named in it, which do nothing yet: ${type.triggers.map((t) => t.on).join(', ')}`,
+    type.triggers?.length && `makes a task by itself, as a proposal you accept: ${type.triggers.map(madeWhen).join('; ')}`,
   ].filter(Boolean).map(oneLine);
 }
 

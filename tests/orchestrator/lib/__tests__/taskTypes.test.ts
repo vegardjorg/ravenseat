@@ -19,7 +19,7 @@ const FULL = {
   ],
   gates: ['npm run test:pay'],
   match: { labels: ['payments'], paths: ['src/pay/**'] },
-  triggers: [{ on: 'schedule', every: '7d' }, { on: 'merge', paths: ['src/pay/**'], start: true }],
+  triggers: [{ on: 'schedule', every: '7d', title: 'Look at the rates', mission: 'Compare them with the bank.' }, { on: 'merge', paths: ['src/pay/**'], start: true }],
 };
 const cfgOf = (taskTypes: unknown) => QC.merge(QC.STANDARD, { taskTypes });
 const task = (more: object = {}) => ({ id: 'T-1', class: 'D', type: 'payments', status: 'waiting', ...more });
@@ -59,7 +59,7 @@ describe('a fault is one line, and the rest holds', () => {
     ['only wrong reviews: not set, never none', { base: 'D', reviews: [{ role: 'No Role' }] }, 'Task type payments: reviews[0].role must be a name', { base: 'D' }],
     ['a wrong condition', { base: 'D', reviews: [{ role: 'reviewer', paths: 'src' }] }, 'Task type payments: reviews[0].paths must be a list of texts, so it is left out.', { base: 'D', reviews: [{ role: 'reviewer' }] }],
     ['wrong gates', { base: 'D', gates: 'npm test' }, 'Task type payments: gates must be a list of texts, so it is left out.', { base: 'D' }],
-    ['an unknown trigger', { base: 'D', triggers: [{ on: 'noon' }] }, 'Task type payments: triggers[0].on is "noon", not one of merge, schedule, red-ci, issue, so it is left out.', { base: 'D' }],
+    ['an unknown trigger', { base: 'D', triggers: [{ on: 'noon' }] }, 'Task type payments: triggers[0].on is "noon", not one of merge, schedule, so it is left out.', { base: 'D' }],
     ['a schedule without a time', { base: 'D', triggers: [{ on: 'schedule' }] }, 'Task type payments: triggers[0] needs every, so it is left out.', { base: 'D' }],
   ];
   it.each(CASES)('%s', (_what, raw, line, left) => {
@@ -184,7 +184,7 @@ describe('the shape in the config schema', () => {
     expect(Object.keys(properties).sort()).toEqual(Object.keys(FULL).sort());
     expect(Object.keys(properties.build.properties)).toEqual(TT.OVERRIDES);
     expect(Object.keys(properties.reviews.items.properties).sort()).toEqual(['blocks', 'client', 'effort', 'labels', 'model', 'mostlyPaths', 'name', 'paths', 'role']);
-    expect(Object.keys(properties.triggers.items.properties).sort()).toEqual(['every', 'on', 'paths', 'start']);
+    expect(Object.keys(properties.triggers.items.properties).sort()).toEqual(['every', 'mission', 'on', 'paths', 'start', 'title']);
   });
 });
 

@@ -96,6 +96,7 @@ describe('writeGuard (pure)', () => {
       ['catalog-accepted.json.prev', /accepted design choices/],
       ['direction-approved.json', /approved project direction/],
       ['direction-approved.json.prev', /approved project direction/],
+      ['type-triggers.json', /memory of the task types/],
     ];
     for (const [name, what] of cases) {
       for (const agentType of ['track', 'ravenseat:track', 'track-d', 'ravenseat:reviewer']) {
@@ -131,7 +132,7 @@ describe('writeGuard (pure)', () => {
   // now ends with one line that names the next step, so the agent's next call is the right one.
   it('every state-file reason ends with one line: the exact next step', () => {
     const P = (WG as unknown as { PROTECTED: { re: RegExp }[] }).PROTECTED;
-    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'direction-approved.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'adv-review.json', 'antigravity/backups/x/install.json', 'codex/backups/x/apply.json', 'board.key', 'plugin-inbox.json', 'backup.json', 'plans-copied/U-1.json'];
+    const names = ['gate-evidence.json', 'queue.json', 'base-health.json', 'ci-health.json', 'git-surface.json', 'owner-log.json', 'catalog-accepted.json', 'direction-approved.json', 'catalog-index.json', 'claim-cache.json', 'permissions-managed.json', 'permissions-deny-managed.json', 'prepush-evidence.json', 'owner-mark.key', 'gate-budget-runs.jsonl', 'quarantine.json', 'secret-scan-ignore.json', 'push-chat-word.json', 'outbound-preview.json', 'statusline-run.mjs', 'git-surface-watched.json', 'issues/poll.json', 'adv-review.json', 'antigravity/backups/x/install.json', 'codex/backups/x/apply.json', 'board.key', 'plugin-inbox.json', 'type-triggers.json', 'backup.json', 'plans-copied/U-1.json'];
     expect(names.length).toBe(P.length);
     for (const name of names) {
       const reason = WG.assessWrite({ agentType: 'track', filePath: path.join(FOLDER, name), folder: FOLDER, guardedTypes: types })?.reason ?? '';
