@@ -365,7 +365,8 @@ describe('a type that makes its own tasks (lib/typeTriggers.js)', () => {
   });
 
   it('a start that was written in the file is shown as a proposal, and Change and Save is the yes to it', async () => {
-    const b = await board({ taskTypes: { deps: { base: 'K', triggers: [{ on: 'schedule', every: '7d', start: true }] } } });
+    const b = await board({ taskTypes: { deps: { base: 'K', triggers: [{ on: 'schedule', every: '7d', start: true }] }, constructor: { base: 'K' } } });
+    expect(lines(b, 'constructor')).toEqual([]);
     expect(lines(b, 'deps')).toEqual(['Makes a task every 7d. It is a proposal: that it starts by itself was not saved here. Choose Change and Save to say yes to that. It has made none yet.']);
     b.press('Change deps');
     await b.submit();

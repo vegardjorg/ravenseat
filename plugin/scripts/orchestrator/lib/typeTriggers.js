@@ -331,7 +331,7 @@ function view({ folder, cfg, queue }) {
   }
   const tasks = (Array.isArray(queue?.tasks) ? queue.tasks : []).filter(isObject);
   const byId = new Map(tasks.map((o) => [o.id, o]));
-  const rows = {};
+  const rows = Object.create(null); // a type can have the name constructor
   const all = triggersOf({ cfg, queue, state });
   for (const x of all) {
     const row = Object.hasOwn(state.rows, x.key) ? state.rows[x.key] : null;
