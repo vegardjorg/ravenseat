@@ -122,7 +122,7 @@ describe('criterion 2: on a Codex host the board shows and packs a task with no 
     const ctx = { FILE, CONFIG: {}, MAIN_TREE: home, setup: () => ({ rules: [] }), clientStates: async () => ({ codex: { state: 'installed', dir: null }, antigravity: { state: 'missing', dir: null } }), json: (_r: unknown, status: number, body: any) => ({ status, body }) };
     const a = await settingRoutes(ctx).getSettings({}, {}, new URL('http://localhost/api/settings?part=clients'));
     expect(a.body.clients.host).toBe('codex');
-    expect(a.body.clients.list.map((r: any) => [r.id, r.openTasks])).toEqual([['codex', 1], ['antigravity', 0]]);
+    expect(a.body.clients.list.map((r: any) => [r.id, r.openTasks])).toEqual([['codex', 1], ['antigravity', 0], ['opencode', 0]]);
   });
 
   it('the plugin that picks a model is told the client is Codex', () => {
