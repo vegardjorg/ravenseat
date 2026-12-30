@@ -68,7 +68,7 @@ describe('a fault is one line, and the rest holds', () => {
     expect(said[0].startsWith(line), said[0]).toBe(true);
     expect(typeOf({ payments: raw })).toEqual(left && { name: 'payments', ...left });
     // add and edit say the same about a task that names it, and start with the task.
-    expect(TT.taskLines(task(), { cfg: cfgOf({ payments: raw }) })).toEqual([left ? `WARNING: T-1: ${said[0]}` : expect.stringMatching(/^WARNING: T-1: type payments cannot be used \(.+\), so it runs as class D\.$/)]);
+    expect(TT.taskLines(task(), { cfg: cfgOf({ payments: raw }) })).toEqual([left ? `WARNING: T-1: ${said[0].replace('Task type payments:', 'in type payments,')}` :expect.stringMatching(/^WARNING: T-1: type payments cannot be used \(.+\), so it runs as class D\.$/)]);
   });
 
   it('an unknown or deleted type, a name that cannot be used, and a setting that is no object', () => {
@@ -96,6 +96,7 @@ describe('a fault is one line, and the rest holds', () => {
       expect(lines(own, override), line).toEqual([line]);
       expect(typeOf(own, override), line).toEqual(whole);
     }
+    expect(TT.taskLines(task(), { cfg: cfgOf(own), queue: { taskTypes: 'off' } })).toEqual(['WARNING: T-1: taskTypes in queue.json must be an object, so no override is read.']);
   });
 
   it('show has room for three lines and names the command for the rest', () => {

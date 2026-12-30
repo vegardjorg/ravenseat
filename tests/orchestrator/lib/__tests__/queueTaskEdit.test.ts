@@ -138,6 +138,103 @@ describe('queue.mjs: a JSON file the user saved', () => {
   }, 60_000);
 });
 
+// TYPE-DATA-1: the project's own task types through the commands. The rules are taskTypes.test.ts.
+describe('queue.mjs: a task with a type', () => {
+  const ORCH = path.join(__dirname, '..', '..', '..', '..', 'plugin');
+  const folders: string[] = [];
+  afterAll(() => folders.forEach((d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })));
+
+  /** A queue of its own whose config has these types, and a run of one command that must end with exit 0 (or `fails`). */
+  function project(taskTypes: unknown, extra: Record<string, unknown> = {}, tasks: Task[] = []) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-task-type-'));
+    folders.push(dir);
+    const repo = path.join(dir, 'repo');
+    copyRepo(repo);
+    seedQueue(dir, { tasks, extra });
+    const conf = path.join(dir, 'queue.config.json');
+    fs.writeFileSync(conf, JSON.stringify({ taskTypes, loadGuard: { minFreeMemoryPct: null } }));
+    fs.mkdirSync(path.join(dir, 'docs'));
+    fs.copyFileSync(path.join(ORCH, 'docs', 'mission-template.md'), path.join(dir, 'docs', 'mission-template.md'));
+    const env = cleanEnvNoGit({
+      QUEUE_ROOT: dir, QUEUE_FOLDER: dir, QUEUE_CONFIG: conf, QUEUE_GIT: repo, QUEUE_TIME_LOG: path.join(dir, 'times.jsonl'),
+      QUEUE_TRANSCRIPTS: path.join(dir, 'transcripts'), QUEUE_LOAD: 'free=100', QUEUE_DOCTOR_CHECKS: 'config', DISABLE_UPDATES: '1',
+    });
+    const run = async (args: string[], fails = false) => {
+      const r = await new Promise<{ code: number | null; out: string }>((done, reject) => {
+        const p = spawn(process.execPath, [path.join(ORCH, 'scripts', 'orchestrator', 'queue.mjs'), ...args], { cwd: dir, env, windowsHide: true });
+        let out = '';
+        p.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
+        p.stderr.setEncoding('utf8').on('data', (d: string) => (out += d));
+        p.on('error', reject);
+        p.on('close', (code) => done({ code, out }));
+      });
+      expect(r.code === 0, `${args.join(' ')}: ${r.out}`).toBe(!fails);
+      expect(r.out).not.toMatch(/\n {4}at /);
+      return r.out;
+    };
+    const queue = () => JSON.parse(fs.readFileSync(path.join(dir, 'queue.json'), 'utf8')) as { tasks: Task[]; taskTypes?: unknown };
+    return { dir, run, queue, stored: (id: string) => queue().tasks.find((o) => o.id === id)! };
+  }
+  /** A task for add --json; without a class unless `more` has one. */
+  const fresh = (id: string, more: object = {}) => JSON.stringify({ ...task(id, 'waiting', { mission: 'Do it.' }), class: undefined, status: undefined, ...more });
+  const TYPES = { payments: { base: 'D+', build: { model: 'opus' } }, notes: { base: 'K' } };
+
+  it('add and edit set and change it, info and types show it, and types changes its override', async () => {
+    const p = project(TYPES);
+    await p.run(['add', '--json', fresh('EX-1'), '--type', 'Payments', '--no-criteria-reason', 'a test', '--approved']);
+    expect(p.stored('EX-1')).toMatchObject({ type: 'payments', class: 'D+' });
+    expect(await p.run(['info', 'EX-1'])).toContain('type: payments (base D+)');
+    await p.run(['edit', 'EX-1', '--type', 'notes']);
+    expect(p.stored('EX-1')).toMatchObject({ type: 'notes', class: 'K' });
+    await p.run(['edit', 'EX-1', '--type', '']);
+    expect(p.stored('EX-1')).not.toHaveProperty('type');
+    expect(p.stored('EX-1').class).toBe('K');
+    expect(await p.run(['info', 'EX-1'])).not.toContain('type:');
+
+    await p.run(['types', 'set', 'payments', 'model', 'sonnet']);
+    await p.run(['types', 'off', 'payments']);
+    expect(p.queue().taskTypes).toEqual({ payments: { model: 'sonnet', off: true } });
+    const listed = await p.run(['types']);
+    expect(listed).toMatch(/ {2}K: built in[\s\S]* {2}payments: on top of D\+, turned off \(queue\.json\)\n {4}model: sonnet \(queue\.json\)/);
+    expect(await p.run(['types', 'set', 'payments', 'effort', 'huge'], true)).toContain('Nothing was changed.');
+    await p.run(['types', 'reset', 'payments']);
+    expect(p.queue()).not.toHaveProperty('taskTypes');
+  }, 120_000);
+
+  it('a fault in a type is one line in add, show and doctor, and no command stops on it', async () => {
+    const p = project(
+      { broken: { base: 'X' }, partly: { base: 'K', colour: 'red' } },
+      { taskTypes: 'damaged' },
+      [task('EX-9', 'waiting', { type: 'deleted', mission: 'Do it.' })],
+    );
+    const lines = [
+      'Task type broken: base is "X", not one of K, U, D, D+, so its tasks run as their class.',
+      'Task type partly: the field colour is unknown, so it is left out.',
+      'Task types: taskTypes in queue.json must be an object, so no override is read.',
+    ];
+    const gone = 'EX-9: type deleted is not in taskTypes, so the class decides.';
+    // add folds several warnings of one task into one line: the type and the field must still be in it.
+    const said = (out: string, id: string) => out.split(/\r?\n/).find((l) => l.startsWith(`WARNING: ${id}: `)) ?? out;
+    const add = (id: string, type: string) => p.run(['add', '--json', fresh(id, { class: 'K' }), '--type', type, '--approved']);
+    expect(said(await add('EX-1', 'broken'), 'EX-1')).toMatch(/type broken cannot be used \(base is "X"/);
+    expect(said(await add('EX-2', 'partly'), 'EX-2')).toMatch(/type partly.*the field colour is unknown/);
+    expect(said(await add('EX-3', 'nowhere'), 'EX-3')).toContain('type nowhere is not in taskTypes');
+    expect(p.stored('EX-1')).toMatchObject({ type: 'broken', class: 'K' });
+
+    const doctor = JSON.parse(await p.run(['doctor', '--json'])).checks as { name: string; status: string; message: string }[];
+    const rows = doctor.filter((c) => /type/i.test(c.message)).map((c) => `${c.status} ${c.message}`);
+    expect(rows).toEqual([...lines, gone, 'EX-3: type nowhere is not in taskTypes, so the class decides.'].map((l) => `WARN ${l}`));
+    const shown = await p.run(['show']);
+    for (const l of lines) expect(shown.split(l), l).toHaveLength(2);
+    expect(shown).toContain('2 more about task types: ');
+    expect(await p.run(['info', 'EX-1'])).toMatch(/type: broken \(cannot be used .*so class K decides\)/);
+    await p.run(['edit', 'EX-9', '--type', 'broken']);
+    expect(p.stored('EX-9')).toMatchObject({ type: 'broken', class: 'K' });
+    await p.run(['fill', '--scratchpad', path.join(p.dir, 'scratch')]);
+    expect(p.queue().tasks.filter((o) => o.status === 'running').length).toBeGreaterThan(0);
+  }, 120_000);
+});
+
 describe('the rules (pure)', () => {
   it('cancel is allowed for waiting (also on hold) and proposed, refused for running, picked, review and done', () => {
     expect(TE.cancelError(task('A', 'waiting'))).toBeNull();

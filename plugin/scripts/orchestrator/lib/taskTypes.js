@@ -235,14 +235,19 @@ function settleType(task, { cfg, queue = null, fallback = true }) {
   return null;
 }
 
-/** The lines add and edit say about one task's type: why it does not count, else what is wrong inside it. */
+/**
+ * The lines add and edit say about one task's type: why it does not count, else what is wrong inside it. No colon after
+ * the type's name: `add` cuts a warning there when it folds several into one (lib/startChecks.js shortWarning).
+ */
 function taskLines(task, { cfg, queue = null }) {
   const name = typeName(task);
   if (!name) return [];
   const { types, problems } = typesOf({ cfg, queue });
   const why = whyNot(types.get(name));
   if (why) return [`WARNING: ${task.id}: type ${nameText(name)} ${why}, so it runs as class ${task.class}.`];
-  return problems.filter((p) => p.name === name).map((p) => `WARNING: ${task.id}: ${problemLine(p)}`);
+  return problems
+    .filter((p) => p.name === name || p.name === null)
+    .map((p) => `WARNING: ${task.id}: ${p.name === null ? p.text : `in type ${name}, ${p.text}`}.`);
 }
 
 /** The lines show and doctor say: every fault in the setting and the override, and the open tasks with an unknown type. */

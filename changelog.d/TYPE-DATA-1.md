@@ -1,0 +1,1 @@
+Added: you can give tasks types of your own, each on top of K, U, D or D+ (`taskTypes`, `ravenseat types`, `--type` on `add` and `edit`). For now a type is stored, checked and shown and gives a new task its class; a mistake in one is a single line and never stops the queue.
