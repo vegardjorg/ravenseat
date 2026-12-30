@@ -17,9 +17,9 @@ const load = (f: string) => require(path.join(ORCH, 'lib', f)) as any;
 const { CLIENTS } = load('clients/table.js');
 const { acpLines } = load('clients/acp/transport.js');
 const { fakeChild } = require(path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients', 'acp', 'fakeAgent.cjs')) as any;
-const [CL, CR, RS, RT, CLN, AR, TF, CP, KK, MG, GL, CF, S] = [
+const [CL, CR, RS, RT, CLN, AR, TF, CP, KK, MG, GL, CF, S, GD] = [
   'clients/index.js', 'clientRunner.js', 'reviewerStart.js', 'routeTable.js', 'clientLaunch.js', 'advReview.js', 'taskFields.js',
-  'clientPresence.js', 'queueConfig.js', 'mergeGuard.js', 'guardLog.js', 'controlFiles.js', 'logic/select.js',
+  'clientPresence.js', 'queueConfig.js', 'mergeGuard.js', 'guardLog.js', 'controlFiles.js', 'logic/select.js', 'grantDecision.js',
 ].map(load);
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -332,6 +332,16 @@ describe('acceptance 4: an agent in a track cannot add one', () => {
     expect(CF.controlShellReason(`cp queue.config.json ${file.replace(/\\/g, '/')}`, { ...where, cwd: worktree })).toBeTruthy();
     const verdict = MG.assessGuard({ changes: [{ status: 'M', paths: ['queue.config.json'] }], ownedFiles: ['src/'], protectedPaths: [] });
     expect(JSON.stringify(verdict.violations)).toContain('queue.config.json');
+  });
+
+  // reviewer-security#1:M1: as a doc or a reviewed file, a track could add these to its own files, and then the merge did not stop.
+  it.each(['.goose/rules.md', 'conf/goose/start.js', '.gemini/x.md', '.opencode/x.md', '.grok/x.md'])('a track cannot give itself a settings file of a client: %s', (file) => {
+    project({ clients: { goose: { acp: { command: 'goose', settingsFolders: ['.goose', 'conf/goose'] } } } });
+    const ctx = { protectedPaths: KK.config().protectedPaths, config: {}, realPath: (p: string) => p, readText: () => null };
+    for (const mission of ['Fix the reported findings.', `Change ${file}.`]) {
+      const task = { id: 'T1', status: 'running', mission, owned_files: ['src/a.js'] };
+      expect(GD.grantDecision(task, file, ctx), mission).toMatchObject({ decision: 'ask', rule: 'hard', reason: expect.stringContaining('setup') });
+    }
   });
 
   it('an entry that came in another way than the board is reported once, without its value', () => {
