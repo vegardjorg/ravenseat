@@ -94,7 +94,7 @@ function approve() {
   const d = D.readDirection(place);
   const now = written(() => D.change(place, { approve: true, by: val('--by') ?? '', expect: val('--expect') ?? d.file.version }));
   if (now.state !== 'approved') return console.log(`${now.file.path} is empty, so no direction is approved now.`);
-  console.log(`Approved. Wishes are assessed against this text:\n\n${D.forModel(now)}\n\nCommit ${now.file.path} yourself. A later change to it needs a new approval; until then this text stays in use.`);
+  console.log(`Approved. Wishes are now assessed against this text.\n\n${D.forModel(now)}\n\nCommit ${now.file.path} yourself. A later change to it needs a new approval; until then this text stays in use.`);
 }
 
 function save() {

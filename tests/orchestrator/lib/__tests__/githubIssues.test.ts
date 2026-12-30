@@ -305,6 +305,39 @@ describe('issues.poll: a forged poll file is not trusted (H3)', () => {
     }
   });
 
+  it('GET /api/state follows a changed hook, and has no text of a hook command in it', async () => {
+    const { stateData } = await import('../../../../plugin/scripts/orchestrator/queue-board/data/state.mjs');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'issues-hooks-'));
+    const config = path.join(dir, 'queue.config.json');
+    const setHook = (secret: string) => fs.writeFileSync(config, JSON.stringify({ hooks: { 'after.merge': [{ cmd: ['curl', `https://chat.example/${secret}`] }] } }));
+    // Put back in the finally below: nothing after this line is awaited.
+    const env = ['QUEUE_CONFIG', 'QUEUE_ROOT'].map((k) => [k, process.env[k]] as const);
+    try {
+      process.env.QUEUE_CONFIG = config;
+      process.env.QUEUE_ROOT = dir;
+      setHook('fake-one');
+      const known: Record<string, unknown> = {
+        CONFIG: {}, FEATURES: {}, MAIN_TREE: dir, ROOT: dir, FOLDER: dir, FILE: path.join(dir, 'queue.json'), BASE: 'main', TITLE: 'test', MASCOT_MODE: 'off',
+        MASCOT_FILE: path.join(dir, 'none.json'), machineDir: dir, demoOn: false, BRANCH_PREFIX: 'queue/', isFile: () => false, usage: () => [],
+        uncommitted: () => ({ time: 1, uncommitted: [], sincePush: [], pushedHead: null, error: false }), timeLogRows: () => ({ events: [], gates: [] }), branchFor: () => 'queue/x',
+        ...Object.fromEntries(['silentNow', 'spinningNow', 'reviewsNow', 'withoutAgentNow', 'approvalNow', 'toolTroubleNow'].map((k) => [k, () => []])),
+        queueMjs: () => Promise.resolve({ ok: false, out: '' }),
+      };
+      const s = stateData(new Proxy(known, { get: (o, k: string) => (k in o ? o[k] : () => null) }));
+      const first = s.state();
+      expect(first.data.issuesKey).not.toBe('');
+      expect(JSON.stringify(first.data)).not.toMatch(/chat\.example|fake-one|curl/);
+      setHook('fake-two');
+      expect(s.state().data.issuesKey).not.toBe(first.data.issuesKey);
+    } finally {
+      for (const [k, v] of env) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('drops a UTF-8 byte order mark (L8)', () => {
     const s = GI.parseStore(String.fromCharCode(0xfeff) + JSON.stringify(forged));
     expect(s.repo).toBe('acme/tool');

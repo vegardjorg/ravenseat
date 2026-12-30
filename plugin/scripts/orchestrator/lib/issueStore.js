@@ -263,10 +263,11 @@ function capped(list) {
 /**
  * The store after a good fetch of one source. An item in the answer is open and keeps the owner's mark, its check and its
  * assessment; one that is not there any more is closed, not removed. linked(key): the task or plan it was imported as.
- * Another GitHub repo starts GitHub's list over.
+ * Another GitHub repo starts GitHub's list over; the same one spelled with other capitals does not.
  */
 function mergeFetched(store, id, list, { now, repo = null, linked = () => null }) {
-  const sameRepo = id !== GITHUB || store.sources[id]?.repo === repo;
+  const lower = (v) => String(v ?? '').toLowerCase();
+  const sameRepo = id !== GITHUB || lower(store.sources[id]?.repo) === lower(repo);
   const mine = Object.values(store.items).filter((x) => x.source === id);
   const before = new Map(sameRepo ? mine.map((x) => [x.key, x]) : []);
   const fresh = new Map();

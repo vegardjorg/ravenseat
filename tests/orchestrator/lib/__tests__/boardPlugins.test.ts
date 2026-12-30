@@ -1484,6 +1484,15 @@ describe('installed plugins', () => {
     expect(text(dialog()).includes('whole rows of the time log')).toBe(warned);
   });
 
+  it.each([[{ run: 'node issues.mjs', every: '3h' }, 'node issues.mjs by itself every 3h while it is on'], [null, undefined]])('an update that starts to fetch issues says so before the yes (%j)', async (issues, said) => {
+    onPlugin = () => ({ body: { ok: true, name: 'ping', upToDate: false, version: '1.3.0', from: { version: '1.2.0' }, commit: COMMIT, digest: 'fake-digest', changes: [], given: [], fresh: [], later: [], leftOut: [], edited: false, events: [], laterEvents: [], issues } });
+    await board();
+    button('Update', main()).click();
+    await settle();
+    const fact = [...dialog().querySelectorAll('dt')].find((d) => text(d) === 'New: also fetches issues');
+    expect(fact && text(fact.nextElementSibling)).toBe(said);
+  });
+
   it('a power kept for a plugin that is off is shown as coming back, and can be taken away', async () => {
     installed = [plugin({ on: [], may: [], stored: ['approve'] })];
     await board();

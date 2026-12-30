@@ -34,8 +34,12 @@
   const allItems = (page) => (page?.groups ?? []).flatMap((g) => g.items);
   const typeOf = (x) => x.check?.type ?? 'unchecked';
 
+  /** The chosen source, or 'all' when it is not on any more: the menu has no option for it then. */
+  const sourceIn = (page, source) => ((page?.sources ?? []).some((s) => s.id === source) ? source : 'all');
+
   /** The groups with only the items the filters let through; state 'open' is new and later. No empty group. */
-  function filtered(page, { type = 'all', source = 'all', state = 'open' } = {}) {
+  function filtered(page, { type = 'all', source: chosen = 'all', state = 'open' } = {}) {
+    const source = sourceIn(page, chosen);
     const fits = (x) =>
       (type === 'all' || typeOf(x) === type) &&
       (source === 'all' || x.source === source) &&
@@ -285,7 +289,7 @@
   }
 
   function filtersEl(h, page, shown) {
-    const st = h.issues();
+    const st = { ...h.issues(), source: sourceIn(page, h.issues().source) };
     const pick = (id, label, options) =>
       select(h, { id: `issues-filter:${id}`, label, value: st[id], options, onchange: (v) => h.setIssues({ [id]: v, limit: ROWS }, { focus: `issues-filter:${id}` }) });
     return h.el(

@@ -1,0 +1,1 @@
+Fixed: the Issues page opens in demo mode and keeps your dismissed issues when the repo name changes capitals, a plugin update says when it starts to fetch issues, and the board's state no longer holds hook commands.

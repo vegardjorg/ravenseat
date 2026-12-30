@@ -156,6 +156,16 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
     expect(rows(p.draw())).toEqual(['github:2']);
   });
 
+  it('a source filter whose source is gone shows every source, as its menu does', async () => {
+    const p = open(GITHUB_ON, fetchGh(ST.emptyStore(), [gh(1)]));
+    await p.load();
+    p.state.source = 'linear';
+    const tree = p.draw();
+    const menu = all(tree, (n) => n.attrs['data-focus'] === 'issues-filter:source')[0];
+    expect(menu.kids.map((o: Any) => [o.attrs.value, o.attrs.selected])).toEqual([['all', true], ['github', false]]);
+    expect(rows(tree)).toEqual(['github:1']);
+  });
+
   it('Make task sends the item and says what it became; a fetch that failed says why and the items stay', async () => {
     const p = open(GITHUB_ON, fetchGh(ST.emptyStore(), [gh(1)]));
     await p.load();
@@ -238,6 +248,10 @@ describe('the interval of a source (acceptance 2)', () => {
     expect(listed()).toEqual({ run: 'node issues.mjs', every: '15m' });
     put('issue-store.json', chosen);
     expect(listed()).toEqual({ run: 'node issues.mjs', every: '12h' });
+    // A store that cannot be read (here a folder) does not take the tab down: the plugin's own interval is shown.
+    fs.rmSync(file('issue-store.json'));
+    fs.mkdirSync(file('issue-store.json'));
+    expect(listed()).toEqual({ run: 'node issues.mjs', every: '15m' });
   });
 
   it('takes issues.poll.interval for GitHub, 24h by default', () => {
@@ -312,6 +326,13 @@ describe('a fetch', () => {
     expect(ST.markItems(store, ['github:99'], 'later').unknown).toEqual(['github:99']);
     const other = ST.mergeFetched(store, 'github', [gh(5)], { repo: 'acme/other', now: T2 });
     expect(Object.values(other.items).map((x: Any) => x.url)).toEqual(['https://github.com/acme/other/issues/5']);
+  });
+
+  it('of the same repo spelled with other capitals keeps the marks', () => {
+    const store = ST.markItems(fetchGh(ST.emptyStore(), [gh(1)]), ['github:1'], 'dismissed').store;
+    const next = ST.mergeFetched(store, 'github', [gh(1)], { repo: 'Acme/Tool', now: T2 });
+    expect(next.items['github:1']).toMatchObject({ state: 'dismissed', firstSeenAt: T1 });
+    expect(next.sources.github.repo).toBe('Acme/Tool');
   });
 
   it('that fails keeps the items, is said once per kind, and does not touch another source', () => {
