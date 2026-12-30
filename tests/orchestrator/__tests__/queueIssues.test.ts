@@ -526,7 +526,7 @@ describe('a source the user trusts (issues security-check)', () => {
 
     const denied = p.rs(['issues', 'security-check', 'github', 'off']);
     expect([denied.code, trusted(p)], denied.out).toEqual([1, undefined]);
-    expect(denied.out).toContain('"Turn off the security check for github?"');
+    expect(denied.out).toMatch(/"Turn off the security check for github\?" On a yes or ja: \S.* issues security-check github off /);
     expect(p.rs(['issues', 'security-check', 'github', 'off', '--by', 'owner']).code).toBe(1);
     expect(p.rs(['issues', 'security-check', 'linear', 'off', '--by', 'owner', '--owner-said', 'I trust it']).code).toBe(2);
     expect(p.rs(['issues', 'security-check', 'github', 'off', '--by', 'owner', '--again', '--owner-said', 'I trust it']).code).toBe(2);
