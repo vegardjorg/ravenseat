@@ -300,6 +300,7 @@ Three settings are all you need: on or off, every how many commits, and who revi
   - OpenCode and Grok are only used when you name them, never picked or suggested. OpenCode runs models of many companies, so its company is the
     provider in the model's name: `anthropic/claude-x` is Anthropic. The same goes for code that OpenCode built. For a provider that is not Anthropic,
     OpenAI, Google or xAI, or a model with no provider in its name, the result says that the company cannot be told. It is never guessed.
+    All of this holds for [an agent of your own](../clients.md#add-an-agent-of-your-own) too.
 - **How they run.** When Claude Code leads the queue, the orchestrator starts the Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. When another client leads,
   it is started in the background with `claude -p` and only tools that read (not tried with a real Claude Code yet). Codex is started in the background with
   `codex exec --sandbox read-only`, or with full access where that sandbox does not start (below). Antigravity is started with `agy -p`, with full

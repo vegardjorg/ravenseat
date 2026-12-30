@@ -462,7 +462,7 @@ one small task.
 
 Install the agent and sign in to it in your own terminal first. Then it works as OpenCode does above: name it in a task, choose it in the
 Routing tab, or turn on `clients.<id>.autoLaunch` ("Start its ready tasks by itself" in the form). The limits are the same too: no
-sandbox when it reviews, no leading of the queue and no external review.
+sandbox when it reviews, no leading of the queue, and the external review only when you name it there.
 
 - **You add a program that runs on your machine**, with full access when it builds. So only you can do it: a task cannot, `ravenseat
   settings set` refuses it, and `ravenseat receive` tells you once about an entry that did not come from the board. It also tells you

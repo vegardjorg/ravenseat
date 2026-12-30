@@ -340,7 +340,7 @@ export function xreviewNow({ agents, from }) {
   // This session's own agent stays with its provider; started by another client, Claude Code is one more company.
   const claude = require('./lib/clients/index.js').runsAsAgent('claude') ? '' : '; claude sends it to Anthropic, with tools that can only read';
   if (!named && !set.enabled)
-    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().AGENTS.join('|')}>, one or two with a comma. ${AR().goesWhere()}${claude}.`);
+    die(`The automatic review is off, so name who reads the code: ${CLI} xreview now --agents <${AR().agentIds().join('|')}>, one or two with a comma. ${AR().goesWhere()}${claude}.`);
   const { model, effort, problem } = named ? { model: null, effort: null, problem: null } : set; // --agents comes before the route
   let list = named ?? set.agents;
   if (!named && !set.chosen) {

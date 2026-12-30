@@ -34,7 +34,7 @@ const reasonOf = (e) => String(e?.message ?? e).split('\n')[0].slice(0, ERROR_MA
  * (lib/clients/table.js). builtIn: there is no program to look for. Whether a program is installed comes with Settings (clients).
  */
 export function agentChoices() {
-  return AR.AGENTS.map((name) => {
+  return AR.agentIds().map((name) => {
     const reason = AR.chooseAgents([name]).refused[0]?.reason ?? null;
     const c = CLIENTS[name];
     return { name, ok: reason === null, reason, title: c.name, where: c.reviewWhere ?? `The code is sent to ${c.company}.`, builtIn: !c.program };
@@ -48,7 +48,7 @@ export function agentChoices() {
 function unformedIn(lines, at) {
   const out = [];
   for (let i = at; i < lines.length; ) {
-    const m = /^## The whole answer from ([a-z]+): /.exec(lines[i]);
+    const m = /^## The whole answer from ([a-z0-9]+): /.exec(lines[i]);
     if (!m) break;
     out.push(m[1]);
     const end = lines.indexOf(lines[i + 2], i + 3); // the heading, an empty line, then the fence
@@ -65,7 +65,7 @@ function unformedIn(lines, at) {
 function verdictsIn(lines) {
   const out = [];
   let i = 2;
-  for (let m; (m = /^## The verdict of ([a-z]+) \(/.exec(lines[i] ?? '')); i += 1) {
+  for (let m; (m = /^## The verdict of ([a-z0-9]+) \(/.exec(lines[i] ?? '')); i += 1) {
     const said = [];
     for (i += 2; (lines[i] ?? '').startsWith('>'); i += 1) if (lines[i].slice(2)) said.push(lines[i].slice(2));
     if (said.length) out.push({ agent: m[1], lines: said });

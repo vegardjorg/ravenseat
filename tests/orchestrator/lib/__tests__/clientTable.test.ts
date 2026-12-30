@@ -272,7 +272,8 @@ describe('acceptance 3: the reviewer that is chosen is the one that was', () => 
     expect(AR.AGENTS).toEqual(['claude', 'codex', 'antigravity', 'opencode', 'grok']);
     expect(Object.isFrozen(AR.AGENTS)).toBe(true);
     const said = AR.goesWhere();
-    expect(said).toMatch(/; opencode sends it to the provider of the model you choose\b.*; grok sends it to xAI\b/);
+    const open = 'has no sandbox: it can reach this machine, .env files and privatePaths too, and is told to change nothing';
+    expect(said.slice(said.indexOf('; opencode'))).toBe(`; opencode sends it to the provider of the model you choose, and ${open}; grok sends it to xAI, and ${open}`);
     expect(said.slice(0, said.indexOf('; opencode'))).toBe(
       'codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google, and runs with full access and is told to change nothing',
     );
