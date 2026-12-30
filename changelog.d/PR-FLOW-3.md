@@ -1,0 +1,1 @@
+Added: with `merge.deliver: "pull-request"` the queue follows its open pull requests by itself: a merged one finishes its task, red checks, requested changes or a conflict give one ready fix round, and the card on the board shows "PR #12" with what it waits for. `ravenseat pr follow` asks GitHub at once.
