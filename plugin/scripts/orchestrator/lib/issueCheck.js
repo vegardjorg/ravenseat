@@ -524,7 +524,7 @@ function due({ folder, sources, now }) {
  * @returns {Promise<{ outcome: string, why?: string, ended?: string, results: { id: string, outcome: string, why?: string }[] }>} outcome: done, off,
  *   no-reader, running, no-copy. ended: why the round stopped before its last issue, when that was DOWN_MAX failures in a row
  */
-async function runRound({ folder, config, sources, ids = null, fetchText, makeCopy, transport, now = Date.now, found = readerFor({ config }), pid = process.pid, isAlive = require('./pidIdentity.js').holderAlive }) {
+async function runRound({ folder, config, sources, ids = null, fetchText, makeCopy, transport, runMs, stopWaitMs, now = Date.now, found = readerFor({ config }), pid = process.pid, isAlive = require('./pidIdentity.js').holderAlive }) {
   if (!isOn(config)) return { outcome: 'off', results: [] };
   if (!found.ok) return { outcome: 'no-reader', why: found.why, results: [] };
   const round = { pid, at: new Date(now()).toISOString() };
@@ -546,7 +546,7 @@ async function runRound({ folder, config, sources, ids = null, fetchText, makeCo
     }
     let inRow = [];
     for (const item of items) {
-      const r = await checkItem({ folder, tree, item, fetchText, transport, now, config, found, byHand: Boolean(ids) });
+      const r = await checkItem({ folder, tree, item, fetchText, transport, runMs, stopWaitMs, now, config, found, byHand: Boolean(ids) });
       results.push({ id: ST.idOf(item.source, item.key), outcome: r.outcome, ...(r.why ? { why: r.why } : {}) });
       if (ENDS_ROUND.has(r.outcome)) break;
       // One that a limit held back says nothing of the source or the client.

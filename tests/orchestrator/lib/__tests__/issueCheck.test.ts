@@ -3,7 +3,7 @@
 // says, so the tests hold the limits in code: the tools, the files, the fields, the counts, and that no issue disappears.
 // No process is started: git and the client are given in.
 // =============================================================
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -420,17 +420,10 @@ describe('the limits of a day (acceptance 4)', () => {
 
   describe.each([['error', { code: 1 }], ['no-answer', { silent: true }]])('three in a row that end as %s', (outcome, how) => {
     /** A round over six issues, the first three of one author: the first `n` runs fail this way. */
-    const failing = async (n: number, over: Any = {}) => {
+    const failing = (n: number, over: Any = {}) => {
       fetched([1, 2, 3, 4, 5, 6].map((i) => gh(i, { author: i < 4 ? 'Same' : 'other' })));
       let left = n;
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      try {
-        const r = round({ transport: (o: Any) => (left-- > 0 ? model([init()], how) : honest()).transport(o) }, over);
-        await vi.advanceTimersByTimeAsync(HOUR);
-        return await r;
-      } finally {
-        vi.useRealTimers();
-      }
+      return round({ transport: (o: Any) => (left-- > 0 ? model([init()], how) : honest()).transport(o) }, { runMs: 50, stopWaitMs: 5, ...over });
     };
 
     it('from one author do not end the round for the others', async () => {
