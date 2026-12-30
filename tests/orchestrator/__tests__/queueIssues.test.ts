@@ -704,12 +704,16 @@ describe('ravenseat issues import', () => {
     expect(r.out).toMatch(/approve GH-12/);
   });
   it('routes by a configured label map, and says which label', () => {
-    const p = project({ issues: { labelMap: { 'ready-for-agent': 'task' } } });
-    p.setGh({ issues: [issue(20, { labels: [{ name: 'ready-for-agent' }] })] });
-    const r = p.rs(['issues', 'import', '20']);
+    const p = project({ issues: { labelMap: { 'ready-for-agent': 'task', money: 'payments', old: 'deleted' } }, taskTypes: { payments: { base: 'D+' } } });
+    p.setGh({ issues: [issue(20, { labels: [{ name: 'ready-for-agent' }] }), issue(21, { labels: [{ name: 'money' }] })] });
+    const r = p.rs(['issues', 'import', '20', '21']);
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/ready-for-agent/);
     expect(p.queue().tasks.find((x) => x.id === 'GH-20')?.status).toBe('proposed');
+    // A label that names one of the project's own task types, and one whose type is gone.
+    expect(r.out).toContain('as task GH-21, class D+, type payments (label money)');
+    expect(p.queue().tasks.find((x) => x.id === 'GH-21')).toMatchObject({ status: 'proposed', class: 'D+', type: 'payments' });
+    expect(r.out.match(/issues\.labelMap\.old is "deleted"/g)).toHaveLength(1);
   });
   it('flags an issue that claims owner approval', () => {
     const p = project();

@@ -176,20 +176,21 @@ function editFields(form) {
 
 /**
  * The open card's line: the model and effort the task will run with, and for each where it comes from: "task", "task
- * type" (models.byClass, models.effortByClass) or "default". Resolved with resolveTaskRouting, as a start does; `start`
+ * type" (the class: models.byClass, models.effortByClass), "your type <name>" (taskTypes) or "default". Resolved with resolveTaskRouting, as a start does; `start`
  * then says what the client's own start line gets for that (lib/modelPresets.js runner), so a name the client does not
  * take is said to be unused and models.<agent> shows as the default. Without `start` (a project with its own launch
  * command, tracks.launch) the values are passed on as they are.
  * @param {object} task
  * @param {object|null} models config.models
  * @param {((cls: string, route: object) => { agent: string|null, model: string|null })|null} [start]
- * @param {object|null} [chosen] for a task that follows clientRoutes: what it starts with (lib/routeTable.js modelFor)
+ * @param {object|null} [chosen] for a task that follows clientRoutes or has a type: what it starts with (lib/routeTable.js modelFor)
  * @returns {string}
  */
 function runsWith(task, models, start = null, chosen = null) {
   const own = MR.resolveTaskRouting(task);
   const route = chosen ?? MR.resolveTaskRouting(task, models);
   const from = (mine, any) => (mine ? 'task' : any ? 'task type' : 'default');
+  const type = chosen?.ownType;
   const modelFrom = chosen ? chosen.from : from(own.model, route.model);
   const started = start ? start(task.class, route) : null;
   const says = Boolean(started && (started.agent || started.model));
@@ -197,8 +198,9 @@ function runsWith(task, models, start = null, chosen = null) {
   const model = says ? started.model : route.model;
   return (
     `${model ? `Model ${model}` : "Model: the agent's own"} (${unused ? 'default' : modelFrom}), ` +
-    `effort ${route.effort} (${from(own.explicitEffort, route.explicitEffort)}).${unused}` +
-    (started && !says ? ' The start command of this client sets neither.' : '')
+    `effort ${route.effort} (${type?.effort ? `your type ${type.type}` : from(own.explicitEffort, route.explicitEffort)}).${unused}` +
+    (started && !says ? ' The start command of this client sets neither.' : '') +
+    (type?.notes.length ? ` From your type ${type.type}: ${type.notes.join('; ')}.` : '')
   );
 }
 

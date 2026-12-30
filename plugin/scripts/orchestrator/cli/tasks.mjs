@@ -353,7 +353,8 @@ export function cmdAdd() {
   }
   // The class comes from the type here, before every check that reads it. The notes go by place, as droppedAt does.
   const TT = require('./lib/taskTypes.js');
-  const types = newOnes.some((n) => n?.type !== undefined) ? { cfg: CONFIG, queue: read() } : null;
+  const byHand = newOnes.map((n) => TT.typeName(n) !== null);
+  let types = newOnes.some((n) => n?.type !== undefined) ? { cfg: CONFIG, queue: read() } : null;
   const typeNotes = types ? newOnes.map((n) => TT.settleType(n, { ...types, fallback: !LITE })) : [];
   // --issue 12 | owner/name#12 (GH-2, lib/issueLink.js): the ONE task's link to a GitHub issue, the same rule as
   // --description. A bare number takes the repo from the origin remote.
@@ -399,6 +400,13 @@ export function cmdAdd() {
   if (ownedGlobs.errors.length) refuse(`Nothing added:\n  ${ownedGlobs.errors.join('\n  ')}`, read().projects);
   const newExists = newPathsThatExist(newOnes);
   if (newExists.length) refuse(`Nothing added:\n  ${newExists.join('\n  ')}`, read().projects);
+  // A task nobody chose a type for gets the first that fits: on the files as they are now, and before the checks below
+  // read its class.
+  const typeMatch = [];
+  if (Object.keys(CONFIG.taskTypes ?? {}).length) {
+    types ??= { cfg: CONFIG, queue: read() };
+    typeMatch.push(...TT.matchNew(newOnes, { ...types, byHand, cli: CLI }));
+  }
   // PLAN-1 (lib/startChecks.js addCheckLines): an owned file that is not on the base branch, is not marked new (the
   // new_files field or "(new)") and looks like a typo of a file that is there refuses the add with "did you mean"; a
   // malformed new_files, or one the task does not own, too. The base file list is read once (null: no refusal).
@@ -652,7 +660,7 @@ export function cmdAdd() {
   if (dry) {
     // A dry run is asked for its warnings, so they are said one by one and in full.
     if (!a.includes('--answer-json')) for (const l of [...fragLines, ...sizeLines]) console.log(l);
-    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json'), dropped, sizeLines });
+    dryAddAnswer(added, storedOnes, newOnes, { track, json: a.includes('--answer-json'), dropped, sizeLines, typeMatch });
     return;
   }
   // GRANT-FILTER-1: each automatic grant at add gets its time log row with the reasons (the remark is on the task).
@@ -714,6 +722,7 @@ export function cmdAdd() {
         ...(fragLines.length ? { changelog: fragLines } : {}),
         ...(parkWarnings.length ? { parkedDependency: parkWarnings } : {}),
         ...(ownedGlobs.notes.length ? { ownedGlobs: ownedGlobs.notes } : {}),
+        ...(typeMatch.length ? { typeMatch } : {}),
         ...(filesQuestions.length
           ? {
               filesQuestions: filesQuestions.map((x) => ({
@@ -742,7 +751,7 @@ export function cmdAdd() {
   // (lib/startChecks.js foldWarnings); what the add did (granted, moved, linked) is still said as it is.
   const warned = [...fragLines, ...sizeLines, ...parkWarnings];
   for (const x of liteNotes) console.log(`Note: ${x}`);
-  for (const x of ownedGlobs.notes) console.log(`Note: ${x}`);
+  for (const x of [...ownedGlobs.notes, ...typeMatch]) console.log(`Note: ${x}`);
   for (const x of added.autoAccepted)
     console.log(`Auto-accepted ${x.id} by the owner's rules (${x.reason}); undo: ${CLI} proposals undo ${x.id}`);
   if (proposed.length)
@@ -889,11 +898,12 @@ function linkPlanIssues(queue, newOnes) {
  * "Add to queue" shows it as the preview and sends `changed` (the queue's version it was built on) back as
  * --expect-changed when the owner confirms.
  */
-function dryAddAnswer(added, stored, newOnes, { track, json, dropped = [], sizeLines = [] }) {
+function dryAddAnswer(added, stored, newOnes, { track, json, dropped = [], sizeLines = [], typeMatch = [] }) {
   const links = linkProblems(newOnes);
   const warnings = [
     ...(json ? sizeLines : []), // as text they are said before this
     ...dropped.map((d) => require('./lib/taskFields.js').droppedWarning(d.id, d.fields)),
+    ...typeMatch,
     ...(track ? [] : added.projectWarnings),
     ...added.planWarnings,
     ...newOnes.map((n) => desc().descriptionWarning(n.id, n.description)).filter(Boolean),

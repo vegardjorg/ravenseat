@@ -351,17 +351,19 @@ async function watch() {
       return { id, existed: true };
     }
     const projects = Object.keys(queue.projects ?? {});
-    const task = CW.fixTask({ sha, branch: BASE, runs: checks, reportFile, project: projects.length === 1 ? projects[0] : null, blocksMerge: BLOCKS_MERGE && BASE_SETUP.enabled, ...history });
+    const { type, klass, problem } = require('./lib/taskTypes.js').ciFixType({ cfg: CONFIG, queue });
+    const task = CW.fixTask({ sha, branch: BASE, runs: checks, reportFile, project: projects.length === 1 ? projects[0] : null, type, klass, blocksMerge: BLOCKS_MERGE && BASE_SETUP.enabled, ...history });
     const errors = L.validate(task, tasks);
     if (errors.length) return { id, error: errors };
     task.status = L.statusAtAdd(task, tasks);
     task.added_at = new Date().toISOString();
     tasks.push(task);
-    return { id, existed: false };
+    return { id, existed: false, said: type ? `, type ${type}, class ${klass}` : klass === 'K' ? '' : `, class ${klass}`, problem };
   });
   if (added.existed) console.log(`${added.id} already exists; a remark was added, no second task.`);
   else if (added.error?.length) console.log(`WARNING: the fix task ${added.id} could not be added: ${added.error.join('; ')}. Add one by hand.`);
-  else console.log(`Fix task ${added.id} added (value 10, waiting).`);
+  else console.log(`Fix task ${added.id} added (value 10, waiting${added.said}).`);
+  if (added.problem) console.log(`WARNING: ${added.problem}`);
 
   // The watched commit must be on the base (the tip or an ancestor) for a CI red or a red base.
   const tip = baseTip();

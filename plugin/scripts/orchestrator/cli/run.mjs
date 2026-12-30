@@ -546,7 +546,15 @@ function baseCommitOrDie({ lenient = false } = {}) {
  * @returns {object[]} the tasks as stored, empty when nothing was
  */
 function pluginModels(queue, ids, { launches = true } = {}) {
-  const got = PD.chooseModels(queue, ids, { config: CONFIG, root: CONFIG.root, folder: FOLDER, launched: launches && !a.includes('--no-launch') && TL.isEnabled(CONFIG) });
+  // What a task's own type gives is the user's word, so a plugin is not asked for it, as for a value on the task itself.
+  const seen = queue.tasks.map((t) => {
+    if (!t.type || !ids.includes(t.id)) return t;
+    // Without what a plugin chose at an earlier start (PD.storeModels takes that away too).
+    const own = Object.fromEntries(Object.entries(t).filter(([k, v]) => !(['model', 'effort'].includes(k) && t.plugin_model?.[k] === v)));
+    const { model, effort } = RT.modelFor(own, { cfg: CONFIG }).ownType ?? {};
+    return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...own };
+  });
+  const got = PD.chooseModels({ ...queue, tasks: seen }, ids, { config: CONFIG, root: CONFIG.root, folder: FOLDER, launched: launches && !a.includes('--no-launch') && TL.isEnabled(CONFIG) });
   if (!got) return [];
   const stored = edit((q) => {
     PD.storeModels(q, got);
@@ -924,6 +932,7 @@ function startTask(id, { away, spare }) {
   const scratch = a.includes('--force') || machine || CLN.launchable(r, CONFIG).ok ? scratchpadFor(r.scratchpad) : null; // CLIENT-LAUNCH-1: a plain start of a launchable task writes its mission and launches it too
   const launches = Boolean(scratch && r.head_start);
   const routed = pluginModels({ tasks: [r], projects: pre.projects }, [id], { launches }).at(0) ?? r;
+  for (const l of [RT.typeLine(routed, { cfg: CONFIG })].filter(Boolean)) console.log(l);
   for (const l of require('./lib/logic/conflicts.js').forcedReadLines(r, read().tasks, { force: a.includes('--force') })) console.log(l);
   console.log(
     `Started ${id}: branch ${r.branch}${r.migr_block ? `, migration block ${r.migr_block}` : ''}, estimate ${SC.estimateText(r, shownMinutesFor(read())(id))}.`,
@@ -945,8 +954,9 @@ function startTask(id, { away, spare }) {
   // The checks before a task starts (PS-1..3, lib/startChecks.js), as at add: warnings only, the task has started.
   for (const l of startCheckLines(r)) console.log(l);
   // The agent line from the descriptor: the effort by class (K and U medium, D and D+ high) and the adapter's agent.
-  // A plain start names no model of its own; one a plugin chose is named (PLUGIN-DECIDE-2).
-  const route = routed.plugin_model ? RT.modelFor(routed, { cfg: CONFIG }) : {};
+  // A plain start names no model of its own; one a plugin or the task's own type chose is named (PLUGIN-DECIDE-2).
+  const asked = RT.modelFor(routed, { cfg: CONFIG });
+  const route = routed.plugin_model || asked.ownType?.model || asked.ownType?.effort ? asked : {};
   const d = descriptorOf(r, { client: adapterFor(r).id, baseSha: r.head_start ?? null, attemptId: AT.current(r)?.id, ...route });
   console.log(CL.worker(d.client).startLine(d));
   if (a.includes('--force') || CLN.launchable(r, CONFIG).ok)
@@ -1299,6 +1309,7 @@ export async function cmdFill() {
   // AUD-B1-4: one read after the lock for the lines below; read again only after a step that writes the queue (reentry).
   let after = read();
   if (pluginModels(after, selected.filter((x) => x.new).map((x) => x.id)).length) after = read();
+  for (const l of started.map((x) => RT.typeLine(after.tasks.find((t) => t.id === x.id), { cfg: CONFIG })).filter(Boolean)) console.log(l);
   // A check at every fill: loose waits (the owner does not see them, or an answer blocks anyway).
   const resolveWarning = () => {
     for (const l of L.resolveWaitsLines(L.resolveWaits(after), { max: 10 })) console.log(l);
