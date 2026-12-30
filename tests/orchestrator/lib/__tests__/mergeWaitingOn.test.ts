@@ -67,8 +67,8 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
       return q;
     };
     /** The same task after a round that began at `time` and delivered `sha`. */
-    const round = (q: Queue, sha: string, time = '2026-12-29T11:00:00.000Z') => {
-      Object.assign(q.tasks[0], { resumed: [{ round: 2, reason: 'fix', time }], attempts: [{ id: 'a1', state: 'ended', started: '2026-12-29T08:00:00.000Z', delivered_sha: sha }] });
+    const round = (q: Queue, sha: string, time = '2026-12-29T11:00:00.000Z', reason = 'fix') => {
+      Object.assign(q.tasks[0], { resumed: [{ round: 2, reason, time }], attempts: [{ id: 'a1', state: 'ended', started: '2026-12-29T08:00:00.000Z', delivered_sha: sha }] });
       return q;
     };
     const merges = (q: Queue) => SUP.findReadyToMerge(q).length === 1;
@@ -78,9 +78,42 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
       expect(merges(answered({ choice: '2', answer: 'a blue button (not green)' }))).toBe(false);
       expect(merges(answered({ choice: '1' }))).toBe(true);
       expect(merges(answered({ choice: '1', answer: 'thanks' }))).toBe(true);
-      // The owner's words typed as the answer instead of picked.
-      expect(merges(answered({ answer: 'change it, the button is wrong' }))).toBe(false);
-      expect(merges(answered({ answer: '2' }))).toBe(false);
+    });
+
+    // The owner's words typed as the answer instead of picked: why it holds, or null when it merges.
+    it.each([
+      ['2', 'change'],
+      ['2. Change it', 'change'],
+      ['2, make it blue', 'change'],
+      ['2 blue', 'change'],
+      ['(2) blue', 'change'],
+      ['option 2', 'change'],
+      ['change it, the button is wrong', 'change'],
+      ['"Change it" please', 'change'],
+      ['Change the button', 'change'],
+      ['fix the button first', 'change'],
+      ['3 blue', 'unreadable'],
+      ['-1', 'unreadable'],
+      ['1.5 px wider', 'unreadable'],
+      ['1. Change it', 'unreadable'],
+      ['1, after the button is blue', 'no'],
+      ['Merge it once the button is blue', 'no'],
+      ['1. Merge it', null],
+      ['1, thanks', null],
+      ['merge it, fix the rest later', null],
+      ['looks good, 2 small things for later', null],
+    ])('typed %j: %s', (answer, why) => {
+      const q = answered({ answer });
+      expect(C.mergeWaits(q.tasks[0], q).map((w: { why: string }) => w.why)).toEqual(why ? [why] : []);
+    });
+
+    it('the longest choice that fits is read, and only a condition makes a picked merge wait', () => {
+      const longer = ['Merge', 'Merge after a change', 'Change it'];
+      expect(merges(answered({ answer: 'merge after a change, please' }, longer))).toBe(false);
+      expect(merges(answered({ answer: 'merge, please' }, longer))).toBe(true);
+      expect(merges(answered({ choice: '1' }, ['Merge now, fix later', 'Change it']))).toBe(true);
+      for (const c of ['Merge after the fix', 'Merge once it is blue', 'Merge later', 'Do not merge until Friday'])
+        expect(merges(answered({ choice: '1' }, [c, 'Merge it']))).toBe(false);
     });
 
     it('an answer without such choices merges as today: free text, and a question that offers neither', () => {
@@ -89,16 +122,27 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
       expect(merges(answered({ answer: 'yes' }, null))).toBe(true);
     });
 
-    it('a new tip from a round after the answer ends the hold; the same tip, or a tip with no such round, does not', () => {
+    it('a new tip from a round for a fresh context does not end the hold; the fix round after it does, once it has delivered', () => {
+      const q = round(answered({ choice: '2' }), T2, undefined, 'context');
+      expect(merges(q)).toBe(false);
+      (q.tasks[0].resumed as object[]).push({ round: 3, reason: 'fix', time: '2026-12-29T12:00:00.000Z', tip: T2 });
+      expect(merges(q)).toBe(false);
+      (q.tasks[0].attempts as { delivered_sha: string }[])[0].delivered_sha = 'c'.repeat(40);
+      expect(merges(q)).toBe(true);
+    });
+
+    it('a new tip from a fix round after the answer ends the hold; the same tip, or a tip with no such round, does not', () => {
       expect(merges(round(answered({ choice: '2' }), T2))).toBe(true);
       expect(merges(round(answered({ choice: '2' }), T1))).toBe(false);
       expect(merges(round(answered({ choice: '2' }), T2, '2026-12-29T09:00:00.000Z'))).toBe(false);
-      // A new agent's round has its own attempt, and holds until that one has delivered.
+      // A new agent's round has its own attempt, and holds until that one has delivered. Its agent started after the
+      // answer, though the round was reserved before it.
       const q = answered({ choice: '2' });
       const first = q.tasks[0].attempts as object[];
-      q.tasks[0].attempts = [...first, { id: 'a2', state: 'running', started: '2026-12-29T11:00:00.000Z' }];
+      q.tasks[0].resumed = [{ round: 2, reason: 'fix', mode: 'new', time: '2026-12-29T09:00:00.000Z' }];
+      q.tasks[0].attempts = [...first, { id: 'a2', round: 2, state: 'running', started: '2026-12-29T11:00:00.000Z' }];
       expect(merges(q)).toBe(false);
-      q.tasks[0].attempts = [...first, { id: 'a2', state: 'ended', started: '2026-12-29T11:00:00.000Z', delivered_sha: T2 }];
+      q.tasks[0].attempts = [...first, { id: 'a2', round: 2, state: 'ended', started: '2026-12-29T11:00:00.000Z', delivered_sha: T2 }];
       expect(merges(q)).toBe(true);
       // The branch is back on the answered commit after all.
       expect(C.mergeWaitingOn(q.tasks[0], q, { tip: T1 })).toEqual(['Q']);

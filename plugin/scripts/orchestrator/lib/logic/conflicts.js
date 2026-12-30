@@ -18,6 +18,7 @@ const {
   BATCHED_BLOCKER,
   isBatched,
   cfg,
+  cutText,
   stuckBlockOf,
   openBlockOf,
   baseBranch,
@@ -526,16 +527,65 @@ function blockers(o, tasks, resolved = []) {
 // HOLD-ANSWER-1: whoever asks writes the choices of a merge question, so what a label means is read here and nowhere else.
 /** Has the question a choice about merging at all? */
 const MERGE_WORD = /^merge\b/i;
-/** The choice says merge now. "Merge after a change" and the like do not. */
-const SAYS_MERGE = /^merge\b(?!.*\b(?:after|later|when|once|if|until|but|not|change|fix)\b)/i;
-/** The choice asks for a change: "Change it", "Fix it first". */
-const ASKS_CHANGE = /^(?:change|fix)(?: it\b|$)/i;
+/** It says merge now: "Merge it", "Merge now, fix later". With a condition ("Merge after a change", "Merge later") it does not. */
+const SAYS_MERGE = /^merge\b(?!(?: it)? later\b)(?!.*\b(?:after|once|until|when|if|unless|not (?:yet|now))\b)/is;
+/** Has the question a choice that asks for a change ("Change it", "Fix it first")? */
+const CHANGE_CHOICE = /^(?:change|fix)(?: it\b|$)/i;
+/** The answer to such a question asks for a change. */
+const ASKS_CHANGE = /^(?:change|fix)\b/i;
+/** What may stand before the first word of a typed answer: `"Change it"`, `(2)`, `#2`. */
+const OPENING = /^[\s"'`“”„‘’«»([{#*]+/;
+const LEADING_NUMBER = /^(?:(?:option|choice|number|nr)\.?\s*#?)?(-?\d+)/i;
+
+/** The longest choice that `text` starts with, as whole words, or null. */
+function leadingChoice(choices, text) {
+  const t = text.toLowerCase();
+  const hits = choices.filter((c) => c && t.startsWith(c.toLowerCase()) && !/^[\p{L}\p{N}]/u.test(text.slice(c.length)));
+  return hits.sort((x, y) => y.length - x.length)[0] ?? null;
+}
+
+/**
+ * What an answer says to a question with choices; the first row that fits:
+ *   a choice's number or text alone     that choice
+ *   a choice's text, then more words    that choice (the longest one that fits)
+ *   a number, then more words           that choice ("2. blue", "option 2"); no such choice, or another one named: unreadable
+ *   change, fix or merge as first word  the answer itself
+ *   anything else                       null: free text
+ * @returns {{ choice: string|null, all: string }|null} all: the choice with the words after it; choice null: unreadable
+ */
+function readAnswer(choices, said) {
+  const picked = require('./questions.js').pickChoice({ choices }, said).choice;
+  if (picked) return { choice: picked, all: picked };
+  const text = said.replace(OPENING, '');
+  const label = leadingChoice(choices, text);
+  if (label) return { choice: label, all: text };
+  const m = LEADING_NUMBER.exec(text);
+  if (!m) return ASKS_CHANGE.test(text) || MERGE_WORD.test(text) ? { choice: text, all: text } : null;
+  const choice = choices[Number(m[1]) - 1];
+  const rest = text.slice(m[0].length);
+  const other = leadingChoice(choices, rest.replace(/^[^\p{L}\p{N}]+/u, ''));
+  if (!choice || /^(?:[.,/-]\d|\p{L})/u.test(rest) || (other && other !== choice)) return { choice: null, all: said };
+  return { choice, all: choice + rest };
+}
+
+/**
+ * Has a fix round that started after `at` delivered? Its entry or its agent's start is later than `at`, and the received
+ * commit `now` is not the one the round started from (`tip`). A round for a fresh context changes nothing the owner asked for.
+ */
+function fixedSince(o, at, now) {
+  return (o.resumed ?? []).some(
+    (r) =>
+      r?.reason === 'fix' &&
+      r.tip !== now &&
+      (msOf(r.time) > at || (o.attempts ?? []).some((x) => x && r.round != null && x.round === r.round && msOf(x.started) > at)),
+  );
+}
 
 /**
  * Why an answered question still holds the merge, or null when the answer lets it through. Free text, and a question
- * with neither choice, let it through. "Change it" holds until a round that began after the answer has delivered another
- * commit than the one the answer was given for (`tips`, written by questions.js resolve); any other choice beside a
- * merge choice holds until the owner says merge. What cannot be read holds.
+ * with neither choice, let it through. "Change it" holds until a fix round that started after the answer has delivered
+ * another commit than the one the answer was given for (`tips`, written by questions.js resolve); any other choice beside
+ * a merge choice holds until the owner says merge. What cannot be read holds.
  * @returns {{ why: 'change'|'no'|'unreadable', choice: string|null }|null}
  */
 function answerHold(o, sp, queue, tip) {
@@ -544,23 +594,22 @@ function answerHold(o, sp, queue, tip) {
   const q = queue?.question?.[sp];
   const choices = (Array.isArray(q?.choices) ? q.choices : []).filter((c) => typeof c === 'string');
   const asksMerge = choices.some((c) => MERGE_WORD.test(c));
-  if (q && !asksMerge && !choices.some((c) => ASKS_CHANGE.test(c))) return null;
+  if (q && !asksMerge && !choices.some((c) => CHANGE_CHOICE.test(c))) return null;
   const r = queue?.resolutions?.[sp];
   const said = typeof r?.answer === 'string' ? r.answer.trim().replace(/ \(note: .*\)$/s, '') : '';
   if (!q) return SAYS_MERGE.test(said) ? null : { why: 'unreadable', choice: null };
   if (!said) return { why: 'unreadable', choice: null };
-  // Typed instead of picked: "2", or the choice with more words after it.
-  const typed = (c) => said.toLowerCase().startsWith(c.toLowerCase()) && /^\W/.test(said.slice(c.length));
-  const choice = require('./questions.js').pickChoice({ choices }, said).choice ?? choices.find(typed) ?? null;
-  if (choice == null || SAYS_MERGE.test(choice)) return null;
-  if (!ASKS_CHANGE.test(choice)) return asksMerge ? { why: 'no', choice } : null;
+  const read = readAnswer(choices, said);
+  if (!read || SAYS_MERGE.test(read.all)) return null;
+  if (read.choice == null) return { why: 'unreadable', choice: null };
+  // A merge choice held by the words after it is shown with them; an answer in the owner's own words is cut to one line.
+  const choice = cutText(SAYS_MERGE.test(read.choice) ? read.all : read.choice, 80).replace(/\s+/g, ' ');
+  if (!ASKS_CHANGE.test(read.choice)) return asksMerge ? { why: 'no', choice } : null;
   const asked = r.tips?.[o.id];
   const at = msOf(r.time);
   if (typeof asked !== 'string' || !asked || !Number.isFinite(at)) return { why: 'unreadable', choice };
-  const began = [...(o.resumed ?? []).map((x) => x?.time), ...(o.attempts ?? []).map((x) => x?.started ?? x?.reserved)];
   const now = require('../batchMerge.js').receivedTip(o);
-  const changed = now && now !== asked && tip !== asked && began.some((t) => msOf(t) > at);
-  return changed ? null : { why: 'change', choice };
+  return now && now !== asked && tip !== asked && fixedSince(o, at, now) ? null : { why: 'change', choice };
 }
 
 /**

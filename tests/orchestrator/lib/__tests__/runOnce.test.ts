@@ -65,6 +65,15 @@ describe('lib/supervisor.js (ravenseat run --once, SEAM-5)', () => {
         queue: { tasks: [{ id: 'A', status: 'review', merge_waiting_on: ['Q1'] }], question: { Q1: { text: 'Hold' } }, resolved: [] },
       }),
     ).toBe(14);
+    // HOLD-ANSWER-1: "Change it" leaves a fix round to run, so it is work left, also beside another task's open question.
+    const changed = {
+      tasks: [{ id: 'A', status: 'review', merge_waiting_on: ['Q1'] }],
+      question: { Q1: { text: 'Merge?', choices: ['Merge it', 'Change it'] }, Q2: { text: 'Which?' } },
+      resolved: ['Q1'],
+      resolutions: { Q1: { time: '2026-12-29T10:00:00.000Z', answer: 'Change it', by: 'owner', tips: { A: 'a'.repeat(40) } } },
+    };
+    expect(SUP.decideTickExit({ queue: changed })).toBe(0);
+    expect(SUP.decideTickExit({ queue: { ...changed, resolved: [] } })).toBe(14);
     expect(SUP.decideTickExit({ queue: { tasks: [] }, advanced: 0, errors: 1 })).toBe(1);
   });
 

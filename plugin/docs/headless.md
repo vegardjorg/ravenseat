@@ -342,10 +342,11 @@ ravenseat edit T42 --json '{"merge_waiting_on":["REL-1"]}'
 ```
 
 With the choices "Merge it" and "Change it", only "Merge it" lets the merge through. After "Change it" the task waits
-until a fix round started after the answer has delivered a new commit, or until the owner says merge.
+until a fix round (`resume --reason fix`) started after the answer has delivered a new commit, or until the owner says
+merge. A typed answer counts as a choice when it starts with the choice's number or text, or with "change" or "fix".
 
-The question must be registered first. A task held this way counts as waiting on the owner, so `run --once` exits 14
-when nothing else can move.
+The question must be registered first. A task held by an open question counts as waiting on the owner, so `run --once`
+exits 14 when nothing else can move. After "Change it" the fix round is work left, so it exits 0.
 
 ## Model and effort per task or class
 
