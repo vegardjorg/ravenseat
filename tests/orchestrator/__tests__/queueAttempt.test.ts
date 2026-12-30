@@ -84,7 +84,7 @@ describe('fill with a plugin that decides and capacity.providerCommand', () => {
     for (const args of [['start', 'B'], ['fill', '--ids', 'B']]) {
       const held = p.run(args);
       expect(held.code, args[0]).not.toBe(0);
-      expect(held.error, args[0]).toContain('waits for C, which changes src/same.ts too: while a plugin decides, they never run at the same time');
+      expect(held.error, args[0]).toContain('waits for C, which changes src/same.ts too: while a plugin decides the order, they never run at the same time');
       expect(held.error, args[0]).not.toMatch(/limits for concurrent|rank ahead/);
     }
     // doctor weighs the limit the user set (5), not the plugin's 2.

@@ -85,7 +85,7 @@ function clientOf(id, spec) {
     acp: Object.freeze({
       id,
       args: Object.freeze([...(spec.args ?? [])]),
-      fullAccessArgs: Object.freeze([...(spec.fullAccessArgs ?? [])]),
+      builderArgs: Object.freeze([...(spec.args ?? []), ...(spec.fullAccessArgs ?? [])]),
       envPass: Object.freeze([...(spec.envPass ?? [])]),
       settings: Object.freeze(settings),
       auth: spec.signInMethod ? Object.freeze({ methodId: spec.signInMethod.trim() }) : null,

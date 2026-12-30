@@ -8,4 +8,5 @@ applies: {"label": ["visual"]}
 3. Names: real elements (button, label) with an accessible name; no meaning by colour alone.
 4. Light and dark mode: colours from the project's tokens only; check the contrast of muted and disabled text.
 5. Reuse the existing components and CSS classes before adding one; plain words, never raw codes.
-6. Deliver the EVIDENCE line (the protocol's QA evidence section); no dev server.
+6. The board is used on a PC only: check it 1440 px wide, in light and dark. No phone layout, and take nothing away for one.
+7. Deliver the EVIDENCE line (the protocol's QA evidence section); no dev server.

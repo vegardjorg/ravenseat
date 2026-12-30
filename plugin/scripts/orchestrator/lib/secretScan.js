@@ -65,6 +65,7 @@ const PATTERNS = Object.freeze([
   { id: 'azure-storage-key', re: /AccountKey=[A-Za-z0-9+/]{80,}={0,2}/ },
   { id: 'openai-key', re: /\bsk-[A-Za-z0-9_-]*T3BlbkFJ[A-Za-z0-9_-]{10,}/ },
   { id: 'anthropic-key', re: /\bsk-ant-[a-z]+\d{2}-[A-Za-z0-9_-]{60,}/ },
+  { id: 'xai-key', re: /\bxai-[A-Za-z0-9]{60,}/ },
   // A JSON Web Token (three base64url parts, header and payload starting with {"): e.g. a Supabase service_role key.
   { id: 'jwt', re: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/ },
   { id: 'supabase-secret-key', re: /\bsb_secret_[A-Za-z0-9_-]{20,}/ },

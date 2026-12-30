@@ -48,7 +48,7 @@ const GEMINI = {
   command: 'gemini', args: ['--acp'], name: 'Gemini CLI', company: 'Google', envPass: ['GEMINI_API_KEY'],
   fullAccessArgs: ['--yolo'], signInMethod: 'gemini-api-key', settingsFolders: ['.gem', 'conf/gem.json'],
 };
-const SHIPPED = ['claude', 'codex', 'antigravity', 'opencode'];
+const SHIPPED: string[] = Object.keys(load('clients/table.js').SHIPPED);
 const PROGRAM = { command: 'fake', pre: [] };
 const RESULT = 'RESULT status=DONE branch=queue/T1 commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-';
 const say = (text: string) => ({ update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });

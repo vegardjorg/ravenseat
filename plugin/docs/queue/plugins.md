@@ -989,7 +989,7 @@ on stdin. The script prints one JSON object and ends with exit 0:
   pick that plugin for the point and it is on and not paused. `fill --ids` does not ask, and neither does a `fill` that a
   plugin runs.
 - A plugin cannot get past the other rules: what a task depends on, the other limits, the review column, the budget and
-  the memory guard. While a plugin decides, two tasks that change the same file never run together, also with
+  the memory guard. While a plugin decides the order, two tasks that change the same file never run together, also with
   `locks.mode` at `soft`. Only a fix task, or one with the label `unblock`, may.
 - The script has 10 seconds, and it runs before the queue is locked, so a slow one holds up only that fill. If it is slow,
   crashes or answers in another shape, Ravenseat's own order or your own limit is used. `fill` says why in one line, and

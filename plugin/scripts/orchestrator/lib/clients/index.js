@@ -67,8 +67,9 @@ const ENTRIES = Object.freeze([
   // AG-INT-1: Antigravity adapter, like Codex never an agent of the orchestrator (agentOf empty). A host since its live round
   // (SELF-LIVE-AGY, agy 1.6.4): takeover to merge and a restart, with no other client on the machine's PATH.
   entry(lazyAdapter('antigravity', () => require('./antigravity/index.js')), { host: true, agentOf: [], legacySource: false }),
-  // ACP-CLIENT-1: an agent that speaks ACP, made from a description (./acp/adapter.js). It cannot lead a queue.
+  // Agents that speak ACP, each made from a description (./acp/adapter.js). They cannot lead a queue.
   entry(lazyAdapter('opencode', () => require('./opencode/index.js')), { host: false, agentOf: [], legacySource: false }),
+  entry(lazyAdapter('grok', () => require('./grok/index.js')), { host: false, agentOf: [], legacySource: false }),
 ]);
 
 /** The adapters, in registry order. */

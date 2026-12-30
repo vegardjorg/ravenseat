@@ -61,16 +61,18 @@ function lead(d) {
 const NOTE = 'You run as a command, and you only read: change no file, commit nothing and start no agent. A tool call that edits a file is refused. Use your shell to search and to ask git. Your last message is your whole answer.';
 
 /**
- * @param {{ id: string, args: string[], fullAccessArgs?: string[], script?: string|null, envPass?: string[], envDefaults?: object, settings?: string[],
- *   auth?: { methodId: string, _meta?: object }|null, modelOption?: string|null, effortOption?: string|null, meta?: object|null, about?: object }} spec
+ * @typedef {{ methodId: string, _meta?: object, env?: string }} SignIn
+ * @param {{ id: string, args: string[], builderArgs?: string[], script?: string|null, envPass?: string[], envDefaults?: object, settings?: string[],
+ *   auth?: SignIn|SignIn[]|null, modelOption?: string|null, effortOption?: string|null, meta?: object|null, about?: object }} spec
  *   id: its entry in ../table.js; about: that entry, for an agent the user added (./own.js). args: what makes it speak ACP.
- *   fullAccessArgs: more of them for a builder, never for a reviewer. script: the file an npm install runs behind the .cmd file on
- *   Windows, a script for node or a .exe.
+ *   builderArgs: the same for a builder, when full access is a switch of its own. script: the file an npm install runs behind the
+ *   .cmd file on Windows, a script for node or a .exe.
  *   envPass: the variables that name its own folders; a provider's key is one the user names in tracks.launchEnvPass. settings: the
- *   files and folders it reads project settings from. auth: only a sign-in the user chose. The rest: ./transport.js `session`
+ *   files and folders it reads project settings from. auth: only a sign-in the user chose; of a list the first one whose variable
+ *   `env` is set, or that names none. The rest: ./transport.js `session`
  * @returns {object} the adapter
  */
-function acpClient({ id, args, fullAccessArgs = [], script = null, envPass = [], envDefaults = {}, settings = [], auth = null, modelOption = null, effortOption = null, meta = null, about = SHIPPED[id] }) {
+function acpClient({ id, args, builderArgs = args, script = null, envPass = [], envDefaults = {}, settings = [], auth = null, modelOption = null, effortOption = null, meta = null, about = SHIPPED[id] }) {
   const { name, company, program, signInWith, install } = about;
   const { CLI_NAME: cli } = require('../../productNames.js');
 
@@ -85,14 +87,18 @@ function acpClient({ id, args, fullAccessArgs = [], script = null, envPass = [],
     },
     readEvent,
   };
+  const signInFor = (env) => {
+    const way = [auth].flat().find((a) => a && (!a.env || env[a.env]));
+    return way ? { methodId: way.methodId, _meta: way._meta } : null;
+  };
   /** An effort the agent does not offer is left out: every task has one by its class, and it must not end the run. */
-  const session = (p, access) => ({ model: modelOf(p.model), effort: p.effort ?? null, effortIfOffered: true, access, auth, modelOption, effortOption, meta });
+  const session = (p, access, env) => ({ model: modelOf(p.model), effort: p.effort ?? null, effortIfOffered: true, access, auth: signInFor(env), modelOption, effortOption, meta });
 
   const builder = Object.freeze({
     ...shared,
     settings: Object.freeze([...settings]),
-    /** @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload) */
-    command: (p) => ({ args: [...args, ...fullAccessArgs], input: `${lead(p)}\n\n${require('node:fs').readFileSync(p.prompt_file, 'utf8')}`, ...session(p, 'full') }),
+    /** @param {object} p the start file (lib/trackLauncher.js buildLaunchPayload) @param {object} [env] what the runner has, and gives the agent */
+    command: (p, env = process.env) => ({ args: [...builderArgs], input: `${lead(p)}\n\n${require('node:fs').readFileSync(p.prompt_file, 'utf8')}`, ...session(p, 'full', env) }),
   });
 
   const helper = Object.freeze({
@@ -103,11 +109,11 @@ function acpClient({ id, args, fullAccessArgs = [], script = null, envPass = [],
       const own = S.roleText(x.role, x);
       return { agent: x.role, model: modelOf(x.model), effort: x.effort ?? own.effort, instructions: own.text };
     },
-    /** @param {object} p the run file (lib/reviewerStart.js) */
-    command: (p) => ({
+    /** @param {object} p the run file (lib/reviewerStart.js) @param {object} [env] as the builder's */
+    command: (p, env = process.env) => ({
       args: [...args],
       input: `Your role is ${p.role}. Its instructions come first and your task after them. Where they name the tools Read, Grep, Glob or Bash, use your own.\n\n${p.instructions}\n\n---\n\n${p.input}`,
-      ...session(p, 'read-only'),
+      ...session(p, 'read-only', env),
     }),
   });
 

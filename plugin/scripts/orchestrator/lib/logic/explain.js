@@ -101,7 +101,7 @@ function explainTask(queue, id, { L, now = Date.now(), uncommitted = [], dailyUs
     lines.push(guard ? 'Without that stop it is among the ones fill starts now.' : 'It is among the ones fill starts now.');
     return head(guard ? `ready, held by ${guard.stop}` : 'ready: starts at the next fill');
   }
-  // PLUGIN-DECIDE-1: while a plugin decides, selectNext holds a task that changes a file of an active one (select.js).
+  // PLUGIN-DECIDE-1: while a plugin decides the order, selectNext holds a task that changes a file of an active one (select.js).
   const GU = require('./guards.js');
   const shared = require('../pluginDecide.js').sharedFileHolds(queue, o);
   for (const s of shared) lines.push(`W${s.slice(1)}.`);
