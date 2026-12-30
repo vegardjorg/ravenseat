@@ -1,38 +1,44 @@
 // =============================================================
 // cli/merge/pullRequest.mjs: `ravenseat merge <id>` with merge.deliver "pull-request". After the checks of any merge
-// (merge/mergeChecks.mjs) the task's own branch is sent and one ready pull request is opened, or the open one updated.
+// (merge/mergeChecks.mjs) the task's open wiring goes on its branch, gated, the branch is sent and one ready pull request
+// is opened, or the open one updated. It never merges one, sends the base branch, forces, or sends anything when a check
+// stops or can not finish. A run after a stop finds what is already there, so no second pull request is opened.
 //
-// What it never does: merge a pull request, send the base branch, force, or send anything when a check stops or can not
-// finish. Every step before the push only reads, and a run after a stop starts over and finds what is already there, so
-// a second pull request is never opened. The rules are in lib/pullRequest.js, the text in lib/ghOutbound.js taskPr.
-//
-// Used by: cli/merge.mjs (cmdMerge), merge/mergeChecks.mjs (deliverPreflight).
-// Tested in tests/orchestrator/__tests__/prFlow.test.ts.
+// Used by: cli/merge.mjs (cmdMerge), merge/mergeChecks.mjs (deliverPreflight), merge/pullRequestFinish.mjs. The rules are
+// in lib/pullRequest.js. Tested in tests/orchestrator/__tests__/prFlow.test.ts and prFlowFinish.test.ts.
 // =============================================================
 
+import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, PREFIX, REMOTE, require, TRACK_BASE, val } from '../context.mjs';
+import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, PREFIX, read, REMOTE, require, TRACK_BASE, val } from '../context.mjs';
 import { cleanError, fetchBase, gitIn, PUSH_TIMEOUT_MS, shareDetail, surfaceStop } from '../autoPush.mjs';
-import { logTime } from '../tracks.mjs';
+import { BASE_SETUP } from '../baseHealth.mjs';
+import { logTime, trackReport } from '../tracks.mjs';
+import { gateChildTimeoutMs } from './evidence.mjs';
+import { stagingCopy } from './mergeSteps.mjs';
 import { openPrs, refuseOutside, repoOrStop, visibilityOf } from '../ghWrite.mjs';
 import { ghRunner } from '../ghRun.mjs';
 
 const AP = require('./lib/autoPush.js');
 const GI = require('./lib/githubIssues.js');
 const GO = require('./lib/ghOutbound.js');
+const HELP = require('./lib/queueHelpers.js');
+const MG = require('./lib/mergeGuard.js');
 const PB = require('./lib/pushBatch.js');
 const PRF = require('./lib/pullRequest.js');
 const SS = require('./lib/secretScan.js');
+const WA = require('./lib/wiringApply.js');
+const WI = require('./lib/wiringItems.js');
 
-const LABEL = 'PULL REQUEST';
+export const LABEL = 'PULL REQUEST';
 /** The guards with a project's own before.merge plugins in them, each of which has its own shorter limit. */
 const GUARD_TIMEOUT_MS = 10 * 60_000;
 const remote = REMOTE || 'origin';
 
 /** Why gh gave no answer, with the fix, in one line. */
-function ghTrouble(r, repo) {
+export function ghTrouble(r, repo) {
   const f = GI.failure(r.timedOut ? { err: 'timed out' } : r);
   if (f.kind === 'not-found') return `GitHub does not show ${repo} to this login. Fix: check the ${remote} remote and gh auth status`;
   if (f.kind === 'other') return `${f.message}. Fix: run gh pr list --repo ${repo} to see why`;
@@ -80,12 +86,10 @@ export async function deliverPreflight({ id, o, branch, tip, stop }) {
     if (from && outboundOrStop({ id, tip, from, ask: true })) liftReceiveSecret(id, o);
     return null;
   }
-  if (pr) return `${LABEL} ALREADY OPEN: ${id}: ${pr.url} holds ${branch} at ${tip.slice(0, 12)}. Nothing new to send; your team reviews and merges it on GitHub.`;
-  // Merged or closed over there: the same commit must not come back as a second pull request.
-  die(
-    `${LABEL}: ${id}: ${o.pr.url} is no longer open on GitHub, and ${branch} has nothing new since. If your team merged it, there is nothing left to send. ` +
-      `If it was closed, reopen it on GitHub, or deliver a new commit with ${CLI} resume ${id} --reason fix. Nothing was sent.`,
-  );
+  // The finish step (merge/pullRequestFinish.mjs) told what GitHub says before this; here only --dry comes past it.
+  return pr
+    ? `${LABEL} ALREADY OPEN: ${id}: ${pr.url} holds ${branch} at ${tip.slice(0, 12)}. Nothing new to send; your team reviews and merges it on GitHub.`
+    : `${LABEL}: ${id}: ${o.pr.url} is no longer open on GitHub, and ${branch} has nothing new since. ${CLI} merge ${id} says what became of it. Nothing was sent.`;
 }
 
 /** merge-track.mjs's own guards (ownership, other owners, hotspots, before.merge plugins, baselines) against the pull request's base. */
@@ -189,8 +193,85 @@ function sendOrStop({ id, branch, tip }) {
   die(`${LABEL}: ${id}: the push failed: ${cleanError(r.err)}. ${id} stays ready: ${CLI} merge ${id} tries again.`);
 }
 
+/**
+ * The task's open WIRE items as one commit on top of the reviewed tip, made and gated in a staging copy; null when there
+ * are none. Nothing is sent and the branch stands still here: any stop leaves the items open. A run after a failed send
+ * takes the same commit up again, only by the record in queue.json (a ref in git could be anybody's).
+ * @returns {{ sha: string, items: string[], files: string[], gate: string }|null}
+ */
+function wireOrStop({ id, branch, tip, from, gate }) {
+  const o = read().tasks.find((x) => x.id === id);
+  const items = WI.openItems(o);
+  if (!items.length) return null;
+  const stop = (why, next = `Put it on ${branch} in a fix round (${CLI} resume ${id} --reason fix), then close the item: ${CLI} wiring ${id} <W> --done "<what>"`) =>
+    die(`${LABEL}: ${id}: the wiring could not be put on ${branch}: ${why}. ${next}. Nothing was sent; the items stay open.`);
+  const ids = items.map((x) => x.id);
+  const last = o.pr?.next;
+  if (last?.from === tip && ids.join() === last.items?.join() && git(['rev-parse', '-q', '--verify', `${last.sha}^`]) === tip) return last;
+
+  const report = WA.needsReport(items) ? trackReport(o).report?.path : null;
+  const reportText = report ? fs.readFileSync(report, 'utf8') : '';
+  const protectedPaths = MG.withPaths(Array.isArray(CONFIG.protectedPaths) ? CONFIG.protectedPaths : undefined, HELP.customPaths(HELP.helperSetup(CONFIG, read())));
+  const gated = require('./lib/controls.js').commandsOf(CONFIG.gates?.quick).length > 0;
+  const copy = stagingCopy({ what: 'wiring' });
+  let r;
+  try {
+    const dir = copy.at(tip);
+    r = WA.autoWire({
+      id,
+      items,
+      reportText,
+      protectedPaths,
+      preSha: tip,
+      hits: (text) => require('./lib/askBundle.js').redact(text).count,
+      message: (task, applied) => `chore(${task}): add wiring ${applied.join(', ')}\n\nThe shared-file lines ${task} asked for, tested on its branch before it was sent.\n\nQueue: orchestrator`,
+      io: {
+        ...WA.copyIo({ git: WA.gitRun, dir, preSha: tip, config: CONFIG }),
+        // The whole branch change against the remote base, not the wiring alone: the new tip is what the team gets.
+        gate: (sha) =>
+          gated
+            ? WA.gateRun({
+                id, folder: dir, preSha: from, sha, log: path.join(FOLDER, `pr-wire-${id}.log`),
+                timeoutMs: gateChildTimeoutMs(require('./lib/gateBudget.js').capSec(CONFIG, BASE_SETUP.timeoutSec)),
+              })
+            : { ok: true },
+        headNow: () => git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]),
+        fastForward: () => ({ ok: true }), // the branch follows once the commit is sent (bringWiringHome)
+      },
+    });
+  } catch (e) {
+    r = { kind: 'refused', reason: String(e?.message ?? e).split('\n')[0] };
+  } finally {
+    copy.remove();
+  }
+  if (r.kind === 'notrun') stop(r.reason, `Run ${CLI} merge ${id} again`);
+  if (r.kind === 'moved') stop(`${branch} moved meanwhile`, `Run ${CLI} receive ${id}, then ${CLI} merge ${id}`);
+  if (r.kind !== 'applied') stop(r.reason);
+  const next = { from: tip, sha: r.sha, items: ids, files: r.files, gate: gated ? 'green' : gate };
+  edit((queue) => {
+    const t = queue.tasks.find((x) => x.id === id);
+    if (t) t.pr = { ...t.pr, next };
+  });
+  console.log(`WIRING ${id}: ${r.applied.join(', ')} added in ${r.sha.slice(0, 12)} (${r.files.join(', ')})${gated ? ', quick gates green on it' : ''}.`);
+  return next;
+}
+
+/**
+ * Moves the local branch, and the worktree that holds it, up to the wiring commit that was sent. After the send and not
+ * before it: the review counts for the reviewed tip, so a branch moved by a run that then failed would need a new review.
+ * A move that fails is one line; the next run tries again. Only when the branch still stands on the reviewed commit.
+ */
+export function bringWiringHome({ branch, pr }) {
+  const { delivered: from, head: to } = pr ?? {};
+  if (!from || !to || from === to || !pr.wired?.includes(to)) return;
+  if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) !== from) return;
+  const wt = require('./lib/queueGit.js').readWorktrees(git).find((w) => w.branch === branch);
+  const ok = wt ? gitIn(wt.path, ['merge', '--ff-only', '-q', to]).ok : git(['update-ref', `refs/heads/${branch}`, to, from]) !== null;
+  if (!ok) console.log(`NB: ${branch} here is still at ${from.slice(0, 12)}, without the wiring commit ${to.slice(0, 12)} that was sent. Take it in: git merge --ff-only ${to.slice(0, 12)}${wt ? ` in ${wt.path}` : ''}.`);
+}
+
 /** The title and body, checked before anything is sent, so a stop here leaves nothing half done. */
-function textOrStop({ o, tip, repo, gate, doneRan }) {
+function textOrStop({ o, tip, repo, gate, doneRan, wiring }) {
   const lines = (args) => {
     const out = git(args);
     return out === null ? null : out.split(/\r?\n/).filter(Boolean);
@@ -205,6 +286,7 @@ function textOrStop({ o, tip, repo, gate, doneRan }) {
     base: BASE,
     gate,
     doneRan,
+    wiring,
     acceptance: require('./lib/doneCheck.js').acceptanceList(o),
     // Another repo's issue may be private, and naming it here would show that it exists.
     issue: issue && issue.repo.toLowerCase() === repo.toLowerCase() ? issue.number : null,
@@ -219,15 +301,21 @@ function textOrStop({ o, tip, repo, gate, doneRan }) {
  * Delivers one checked task (what mergeChecks returned). The merge lock is held throughout, so two runs of the same task
  * can not both open a pull request.
  */
-export async function deliverPullRequest({ id, o, branch, trackTip: tip, allowGuard, gate, doneRan }) {
+export async function deliverPullRequest({ id, o, branch, trackTip: reviewed, allowGuard, gate: reviewedGate, doneRan }) {
   const repo = repoOrStop(LABEL);
   const run = await ghRunner();
-  guardsOrStop({ id, branch, tip, allowGuard });
+  // The guards judge the track's own work, so they run before the wiring goes on top of it.
+  guardsOrStop({ id, branch, tip: reviewed, allowGuard });
   const from = git(['rev-parse', '-q', '--verify', `${TRACK_BASE}^{commit}`]);
   if (!from) die(`${LABEL}: ${id}: ${TRACK_BASE} is not here. Run git fetch ${remote}, then ${CLI} merge ${id} again. Nothing was sent.`);
-  outboundOrStop({ id, tip, from });
-  const text = textOrStop({ o, tip, repo, gate, doneRan });
-  if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) !== tip)
+  outboundOrStop({ id, tip: reviewed, from });
+  const wiring = wireOrStop({ id, branch, tip: reviewed, from, gate: reviewedGate });
+  // On its own: the owner's yes to a finding names the reviewed commit and never covers this one.
+  if (wiring) outboundOrStop({ id, tip: wiring.sha, from: reviewed });
+  const tip = wiring?.sha ?? reviewed;
+  const gate = wiring?.gate ?? reviewedGate;
+  const text = textOrStop({ o, tip, repo, gate, doneRan, wiring });
+  if (git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) !== reviewed)
     die(`${LABEL}: ${id}: ${branch} moved after the checks. Nothing was sent; run ${CLI} receive ${id}, then ${CLI} merge ${id}.`);
   sendOrStop({ id, branch, tip });
 
@@ -242,8 +330,12 @@ export async function deliverPullRequest({ id, o, branch, trackTip: tip, allowGu
   }
   edit((queue) => {
     const t = queue.tasks.find((x) => x.id === id);
-    if (t) t.pr = PRF.prRecord(t.pr, { ...pr, repo, head: tip, now: new Date().toISOString() });
+    if (!t) return;
+    const now = new Date().toISOString();
+    t.pr = PRF.prRecord(t.pr, { ...pr, repo, head: tip, now, delivered: reviewed, gate, wired: wiring?.sha });
+    for (const item of wiring?.items ?? []) WI.closeItem(t, item, { commit: wiring.sha, now, by: 'merge' });
   });
+  if (wiring) bringWiringHome({ branch, pr: { delivered: reviewed, head: tip, wired: [tip] } });
   logTime(id, updated ? 'pr-updated' : 'pr-opened', `#${pr.number}, tip ${tip.slice(0, 12)}`);
   const seen = updated ? null : { public: 'the repo is public, so anyone can read it', unknown: 'the repo may be public' }[visibilityOf(run)];
   console.log(

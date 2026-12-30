@@ -143,6 +143,8 @@ export async function cmdUndoMerge() {
   const yes = a.includes('--yes');
   const o0 = read().tasks.find((x) => x.id === id);
   if (!o0) die(`Unknown task ${id}`);
+  const onGitHub = require('./lib/pullRequest.js').undoStop(o0, CLI);
+  if (onGitHub) die(onGitHub);
 
   // 1. Only the main session, in the main checkout.
   const where = UM.whereRefusal({ id, inTrack: queueBranchId(), inWorktree: norm(ROOT) !== norm(MAIN_TREE), ravenseat: CLI });

@@ -245,14 +245,15 @@ function readAutoState() {
 
 /**
  * GITFLOW-3: one round of the automatic sync in the main checkout (lib/gitSync.js autoSync with the real git, lock and
- * records). `throttle` false (`sync --auto` by hand): fetch now. Refused from a track worktree (null).
+ * records). `throttle` false (`sync --auto` by hand): fetch now. `fetched`: the caller holds the merge lock and has just
+ * fetched, so neither is done again. Refused from a track worktree (null).
  * @returns {{ state: string, fetched: boolean, changed: boolean, line: string|null } | null}
  */
-function autoRun({ throttle }) {
+function autoRun({ throttle, fetched = false }) {
   if (queueBranchId()) return null;
   const r = GS.autoSync({
     git: (args) => gitTimed(args, AUTO_GIT_TIMEOUT_MS),
-    gitRemote: (args) => gitTimed(args, AUTO_GIT_TIMEOUT_MS),
+    gitRemote: (args) => (fetched ? { status: 0, stdout: '', stderr: '' } : gitTimed(args, AUTO_GIT_TIMEOUT_MS)),
     remote: REMOTE,
     base: BASE,
     cli: CLI,
@@ -263,6 +264,7 @@ function autoRun({ throttle }) {
     // The merge lock this round holds itself is left out by its pid (selfPid), so one reader serves both looks.
     mergeBusy: () => mergeFamilyBusy(),
     takeLock: () => {
+      if (fetched) return { ok: true };
       const got = ML.acquire(FOLDER, { task: null, command: 'sync --auto', retryMs: 0 });
       return got.ok ? { ok: true, release: () => ML.release(FOLDER, got.lock) } : { ok: false };
     },
@@ -289,6 +291,15 @@ export function pulseAutoSync() {
   } catch (e) {
     return `SYNC: the automatic base sync could not run (${String(e?.message ?? e).split('\n')[0]}); ${CLI} sync brings the base up to date.`;
   }
+}
+
+/**
+ * The same safe fast-forward for a command that holds the merge lock and has just fetched the base
+ * (cli/merge/pullRequestFinish.mjs): one display line, or null when the base was up to date.
+ */
+export function followFetched() {
+  const r = autoRun({ throttle: false, fetched: true });
+  return r?.line ?? (r?.state === 'up-to-date' ? null : `SYNC: ${BASE} was not brought up to ${REMOTE}/${BASE} now; ${CLI} sync does it.`);
 }
 
 /** `ravenseat sync` (the usage is usage/sync.txt). */

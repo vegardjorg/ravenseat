@@ -200,11 +200,12 @@ const COMMITS_SHOWN = 20;
  * The title and body of one task's pull request (merge.deliver pull-request; cli/merge/pullRequest.mjs). Nobody previews
  * it, so a line the outbound check would block, or one with a local path, is left out instead of stopping the delivery.
  * @param {{ id: string, title: string, subjects: string[], fileCount: number|null, tip: string, base: string,
- *   gate: 'green'|'unfinished'|'red'|'off', doneRan?: boolean, acceptance?: string[], issue?: number|null, cfg?: object,
- *   scan?: (text: string) => string[] }} o
+ *   gate: 'green'|'unfinished'|'red'|'off', doneRan?: boolean, acceptance?: string[], issue?: number|null,
+ *   wiring?: { sha: string, files: string[] }|null, cfg?: object, scan?: (text: string) => string[] }} o
+ *   wiring: the commit Ravenseat put on top of the reviewed one, and the shared files it changes
  * @returns {{ title: string, body: string }}
  */
-function taskPr({ id, title, subjects = [], fileCount = null, tip, base, gate, doneRan = false, acceptance = [], issue = null, cfg = {}, scan = defaultScan }) {
+function taskPr({ id, title, subjects = [], fileCount = null, tip, base, gate, doneRan = false, acceptance = [], issue = null, wiring = null, cfg = {}, scan = defaultScan }) {
   const fit = (text) => !DRIVE_PATH.test(String(text)) && check({ body: String(text), cfg, scan }).ok;
   const line = (text) => (fit(text) ? safeTitle(text) : null);
   const list = (texts) => {
@@ -227,6 +228,7 @@ function taskPr({ id, title, subjects = [], fileCount = null, tip, base, gate, d
     `What changed${Number.isInteger(fileCount) ? ` (${fileCount} file(s))` : ''}:`,
     ...list(subjects.slice(0, COMMITS_SHOWN)),
     ...(more > 0 ? [`- and ${more} more commit(s)`] : []),
+    ...(wiring ? ['', `Wiring added by Ravenseat after the review, in ${short(wiring.sha)}: ${wiring.files.map(line).filter(Boolean).join(', ') || 'shared files'}`] : []),
     '',
     'How it was tested:',
     checks[gate] ?? '- Not known',

@@ -1,15 +1,15 @@
 // =============================================================
 // prFlow.test.ts: merge.deliver "pull-request" (cli/merge/pullRequest.mjs, lib/pullRequest.js): `ravenseat merge <id>`
-// sends one queue branch and opens one pull request. A real push to a local bare repo behind a GitHub-looking origin (a
-// stand-in for ssh runs git's own server side on the bare repo) and the QUEUE_GH stand-in for gh. Never the network.
+// sends one queue branch and opens one pull request. A real push to a local bare repo behind a GitHub-looking origin and
+// a stand-in for gh (helpers/prTeam.ts). Never the network. What comes after it is in prFlowFinish.test.ts.
 // =============================================================
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cleanEnv, cleanEnvNoGit, runNode } from './helpers/runNode';
-import { GATE, ORCH, project, registerTempCleanup, RES } from './helpers/gateEvidenceFlowProject';
+import { runNode } from './helpers/runNode';
+import { ORCH, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
+import { loopTurn, nothingSent, team } from './helpers/prTeam';
 import { settingRoutes } from '../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
 
 const require = createRequire(import.meta.url);
@@ -19,112 +19,6 @@ const GO = require('../../../plugin/scripts/orchestrator/lib/ghOutbound.js');
 const L = require('../../../plugin/scripts/orchestrator/lib/queueLogic.js');
 
 registerTempCleanup();
-
-type Pr = { number: number; url: string };
-type Gh = { prs: Pr[]; missing?: boolean; createFails?: boolean };
-
-/** The project of gateEvidenceFlowProject with a GitHub-looking origin whose pushes land in `bare`. */
-function team(config: Record<string, unknown> = {}, { deliver = 'pull-request' }: { deliver?: string } = {}) {
-  const merge = { deliver };
-  const full = { gates: { quick: [GATE] }, merge, ...config };
-  const p = project(full);
-  const bare = path.join(p.folder, 'bare.git');
-  const git = (args: string[]) => execFileSync('git', args, { encoding: 'utf8', env: cleanEnvNoGit(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git(['clone', '-q', '--bare', '--single-branch', '--branch', 'develop', p.repo, bare]);
-  p.g(['remote', 'add', 'origin', 'git@github.com:acme/tool.git']);
-  p.g(['update-ref', 'refs/remotes/origin/develop', 'develop']);
-  const ssh = path.join(p.folder, 'ssh.mjs');
-  fs.writeFileSync(
-    ssh,
-    [
-      "import { spawnSync } from 'node:child_process';",
-      "const service = /git-?\\s?(upload-pack|receive-pack)/.exec(process.argv.at(-1))[1];",
-      `const r = spawnSync('git', ['-C', ${JSON.stringify(bare)}, service, '.'], { stdio: 'inherit', windowsHide: true });`,
-      'process.exit(r.status ?? 1);',
-      '',
-    ].join('\n'),
-  );
-  const state = path.join(p.folder, 'gh-state.json');
-  const calls = path.join(p.folder, 'gh-calls.jsonl');
-  const gh = path.join(p.folder, 'gh.mjs');
-  fs.writeFileSync(calls, '');
-  fs.writeFileSync(
-    gh,
-    [
-      "import fs from 'node:fs';",
-      'export default (args) => {',
-      `  fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');`,
-      `  const file = ${JSON.stringify(state)};`,
-      "  const s = JSON.parse(fs.readFileSync(file, 'utf8'));",
-      "  if (s.missing) return { missing: true, code: 1, out: '', err: '' };",
-      "  if (args[0] === 'repo') return { code: 0, out: JSON.stringify({ visibility: 'PRIVATE' }), err: '' };",
-      "  if (args[1] === 'list') return { code: 0, out: JSON.stringify(s.prs), err: '' };",
-      "  if (args[1] === 'create' && s.createFails) return { code: 1, out: '', err: 'HTTP 502: Bad Gateway' };",
-      "  if (args[1] !== 'create') return { code: 1, out: '', err: 'unknown gh call' };",
-      "  s.prs.push({ number: 7, url: 'https://github.com/acme/tool/pull/7' });",
-      '  fs.writeFileSync(file, JSON.stringify(s));',
-      "  return { code: 0, out: 'https://github.com/acme/tool/pull/7\\n', err: '' };",
-      '};',
-      '',
-    ].join('\n'),
-  );
-  const setGh = (s: Gh) => fs.writeFileSync(state, JSON.stringify(s));
-  setGh({ prs: [] });
-  const env = cleanEnv({
-    QUEUE_FOLDER: p.folder,
-    QUEUE_CONFIG: path.join(p.folder, 'queue.config.json'),
-    QUEUE_ROOT: p.folder,
-    QUEUE_GIT: p.repo,
-    QUEUE_TIME_LOG: path.join(p.folder, 'times.jsonl'),
-    QUEUE_TRANSCRIPTS: path.join(p.folder, 'transcripts'),
-    QUEUE_MERGE_RUNNING: path.join(p.folder, 'runner.mjs'),
-    QUEUE_GH: gh,
-    GIT_SSH_COMMAND: `"${process.execPath.replace(/\\/g, '/')}" "${ssh.replace(/\\/g, '/')}"`,
-    GIT_SSH_VARIANT: 'simple',
-    GIT_AUTHOR_NAME: 'Pr Flow',
-    GIT_AUTHOR_EMAIL: 'pr-flow@test.local',
-    GIT_COMMITTER_NAME: 'Pr Flow',
-    GIT_COMMITTER_EMAIL: 'pr-flow@test.local',
-  });
-  const run = (...args: string[]) => {
-    const r = runNode(path.join(ORCH, 'queue.mjs'), args, { env, cwd: p.folder });
-    return { code: r.code, out: `${r.stdout}${r.stderr}` };
-  };
-  /** Commits a file on the task's branch and takes the delivery in. */
-  const commit = (file: string, text: string, cwd = p.worktree) => {
-    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-    fs.writeFileSync(path.join(cwd, file), text);
-    p.g(['add', '--', file], cwd);
-    p.g(['commit', '-q', '-m', `feat: ${file}`], cwd);
-  };
-  const receive = (n = 1) => {
-    p.report('A', RES.replace('commits=1', `commits=${n}`));
-    const r = run('receive', 'A');
-    expect(p.find().status, r.out).toBe('review');
-    return r.out;
-  };
-  /** Every ref of the bare repo, as name to commit. */
-  const remote = () => Object.fromEntries(git(['--git-dir', bare, 'for-each-ref', '--format=%(refname:short) %(objectname)']).split('\n').filter(Boolean).map((l) => l.split(' ')));
-  const ghCalls = () => fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as string[]);
-  const creates = () => ghCalls().filter((c) => c[0] === 'pr' && c[1] === 'create');
-  const merge1 = (...more: string[]) => run('merge', 'A', '--without-fill', ...more);
-  const configure = (c: Record<string, unknown>) =>
-    fs.writeFileSync(path.join(p.folder, 'queue.config.json'), JSON.stringify({ baseBranch: 'develop', maxFixRounds: 3, baseGate: { enabled: false }, ...full, ...c }));
-  return { ...p, env, bare, git, setGh, run, commit, receive, remote, ghCalls, creates, merge1, configure };
-}
-
-/** Between the steps of a long test: vitest's worker must read its messages within 60 s (yieldBetweenTests.setup.mjs). */
-async function loopTurn() {
-  for (let i = 0; i < 2; i += 1) await new Promise((resolve) => setImmediate(resolve));
-}
-
-/** Nothing left the machine: the bare repo holds the base as it was, and gh was never asked to open anything. */
-function nothingSent(t: ReturnType<typeof team>, base: string) {
-  expect(t.remote()).toEqual({ develop: base });
-  expect(t.creates()).toEqual([]);
-  expect(t.find().status).toBe('review');
-  expect(t.find().pr ?? null).toBeNull();
-}
 
 describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', () => {
   it('sends the branch, opens one ready pull request, and a second run or a fix round never opens another', async () => {
@@ -169,9 +63,10 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     expect(t.find()).toMatchObject({ pr: { number: 7, head: t.tip() } });
     expect(t.creates()).toHaveLength(1);
     // It never merges one: gh is only asked to look and to create.
-    expect([...new Set(t.ghCalls().map((c) => c.slice(0, 2).join(' ')))].sort()).toEqual(['pr create', 'pr list', 'repo view']);
+    expect([...new Set(t.ghCalls().map((c) => c.slice(0, 2).join(' ')))].sort()).toEqual(['pr create', 'pr list', 'pr view', 'repo view']);
   });
 
+  // e2e-ok: the gate text in the pull request shows only through the real `merge` command.
   it('runs the gates receive deferred, and says so when they did not finish or were red and the owner sent it anyway', async () => {
     const t = team();
     const body = () => t.creates().at(-1)?.at(-1) ?? '';
@@ -263,7 +158,53 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     expect(t.g(['rev-parse', '--abbrev-ref', 'HEAD'], wt)).toBe('queue/B');
   });
 
-  it('sends nothing when a guard, the secret scan or gh stops it, or the remote can not be reached', async () => {
+  it('sends nothing for a secret in a commit, until the owner says it is a false alarm', async () => {
+    const t = team();
+    t.commitOk();
+    const base = t.remote().develop;
+    // Also one that a later commit takes out again.
+    t.commit('lib/A.ts', `export const a = '${['ghp', 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5'].join('_')}';\n`);
+    t.commit('lib/A.ts', 'export const a = 3;\n');
+    t.receive(4);
+    const secret = t.merge1();
+    expect(secret.code).not.toBe(0);
+    expect(secret.out).toContain('possible secret(s) in its commits');
+    nothingSent(t, base);
+    const leaky = t.tip();
+    const code = /secret [0-9a-f]{12}/.exec(secret.out)?.[0] ?? 'none';
+    const yes = (reading: string) => ['--allow-secret', '--by', 'owner', '--owner-said', 'it is a test value', '--reading', reading];
+    // No yes: the flag alone, a line that does not name what was shown, and the right line from someone else.
+    const notByOwner = yes(`${code}: a false alarm`).filter((x) => x !== '--by' && x !== 'owner');
+    for (const args of [['--allow-secret'], yes('a false alarm'), yes('secret 000000000000: a false alarm'), notByOwner]) {
+      await loopTurn();
+      const no = t.merge1(...args);
+      expect(no.code, args.join(' ')).not.toBe(0);
+      expect(no.out).toContain('possible secret(s) in its commits');
+      nothingSent(t, base);
+    }
+    await loopTurn();
+    // The owner's yes to that false alarm sends that commit, also when the run stops later, and no other commit.
+    t.configure({ secretScan: { atReceive: true } });
+    t.receive(4);
+    expect(t.find().secret_found).toBeTruthy();
+    t.setGh({ prs: [], createFails: true });
+    expect(t.merge1(...yes(`${code}: a false alarm`)).out).toContain('queue/A is sent, but no pull request is recorded yet');
+    expect(fs.readFileSync(path.join(t.folder, 'times.jsonl'), 'utf8')).toContain('"secret-overridden"');
+    t.setGh({ prs: [] });
+    await loopTurn();
+    const allowed = t.merge1();
+    expect(allowed.code, allowed.out).toBe(0);
+    expect(t.remote()).toEqual({ develop: base, 'queue/A': leaky });
+    expect(t.find().secret_found ?? null).toBeNull();
+    t.commit('lib/A.ts', 'export const a = 4;\n');
+    t.receive(5);
+    const next = t.merge1(...yes(`${code}: a false alarm`));
+    expect(next.code).not.toBe(0);
+    expect(next.out).toContain('possible secret(s) in its commits');
+    expect(t.remote()).toEqual({ develop: base, 'queue/A': leaky });
+  });
+
+  it('sends nothing when a guard stops it, the secret scan or gh gives no answer, or the remote can not be reached', async () => {
     const t = team();
     t.commitOk();
     const base = t.remote().develop;
@@ -275,27 +216,6 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     expect(guard.code).not.toBe(0);
     expect(guard.out).toContain('the merge guards stopped it');
     nothingSent(t, base);
-    await loopTurn();
-    // A secret in a commit, also one that a later commit takes out again.
-    t.g(['reset', '-q', '--hard', start], t.worktree);
-    t.commit('lib/A.ts', `export const a = '${['ghp', 'aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5'].join('_')}';\n`);
-    t.commit('lib/A.ts', 'export const a = 3;\n');
-    t.receive(4);
-    const secret = t.merge1();
-    expect(secret.code).not.toBe(0);
-    expect(secret.out).toContain('possible secret(s) in its commits');
-    nothingSent(t, base);
-    const leaky = t.tip();
-    const code = /secret [0-9a-f]{12}/.exec(secret.out)?.[0] ?? 'none';
-    const yes = (reading: string) => ['--allow-secret', '--by', 'owner', '--owner-said', 'it is a test value', '--reading', reading];
-    // No yes: the flag alone, and a line that does not name what was shown.
-    for (const args of [['--allow-secret'], yes('a false alarm'), yes('secret 000000000000: a false alarm')]) {
-      await loopTurn();
-      const no = t.merge1(...args);
-      expect(no.code, args.join(' ')).not.toBe(0);
-      expect(no.out).toContain('possible secret(s) in its commits');
-      nothingSent(t, base);
-    }
     await loopTurn();
     // A scan that can not finish is no clean scan.
     t.g(['reset', '-q', '--hard', start], t.worktree);
@@ -321,30 +241,9 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     expect(offline.code).toBe(1);
     expect(offline.out).toContain('origin/develop could not be fetched');
     nothingSent(t, base);
-    await loopTurn();
-    // The owner's yes to that false alarm sends that commit, also when the run stops later, and no other commit.
-    t.g(['reset', '-q', '--hard', leaky], t.worktree);
-    t.configure({ secretScan: { atReceive: true } });
-    t.receive(4);
-    expect(t.find().secret_found).toBeTruthy();
-    t.setGh({ prs: [], createFails: true });
-    expect(t.merge1(...yes(`${code}: a false alarm`)).out).toContain('queue/A is sent, but no pull request is recorded yet');
-    expect(fs.readFileSync(path.join(t.folder, 'times.jsonl'), 'utf8')).toContain('"secret-overridden"');
-    t.setGh({ prs: [] });
-    await loopTurn();
-    const allowed = t.merge1();
-    expect(allowed.code, allowed.out).toBe(0);
-    expect(t.remote()).toEqual({ develop: base, 'queue/A': leaky });
-    expect(t.find().secret_found ?? null).toBeNull();
-    t.commit('lib/A.ts', 'export const a = 4;\n');
-    t.receive(5);
-    const next = t.merge1(...yes(`${code}: a false alarm`));
-    expect(next.code).not.toBe(0);
-    expect(next.out).toContain('possible secret(s) in its commits');
-    expect(t.remote()).toEqual({ develop: base, 'queue/A': leaky });
   });
 
-  it('sends nothing for a migration, a PARTIAL delivery or open wiring, nor for a hotspot or a file another active task owns', async () => {
+  it('sends nothing for a migration, a PARTIAL delivery or wiring it can not place, nor for a hotspot or a file another active task owns', async () => {
     const t = team({ hotspots: ['src/routes.ts'], migrations: { folder: 'db/migrations' } });
     t.commitOk();
     const base = t.remote().develop;
@@ -354,7 +253,7 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     const rows: [object, string][] = [
       [{ migr_block: 3600 }, 'database migration'],
       [{ delivered_partial: '2026-01-01T00:00:00.000Z' }, 'PARTIAL delivery'],
-      [{ wiring: [{ id: 'W1', status: 'open', file: 'src/a.ts', text: 'add the route' }] }, '(src/a.ts): put them on its branch first'],
+      [{ wiring: [{ id: 'W1', status: 'open', file: 'src/a.ts', text: 'add the route' }] }, 'the wiring could not be put on queue/A'],
     ];
     for (const [fields, words] of rows) {
       t.setQueue({ ...ready, tasks: [{ ...ready.tasks[0], ...fields }] });
@@ -494,12 +393,11 @@ describe('lib/pullRequest.js', () => {
     expect(calls).toEqual([['settings', 'set', PRF.KEY, 'pull-request', '--i-understand', '--by', 'owner', '--owner-said', "chose pull-request in the board's Settings"]]);
   });
 
-  it('stops a migration, a PARTIAL delivery and open WIRE items', () => {
+  it('stops a migration and a PARTIAL delivery', () => {
     const o = { id: 'A' };
     expect(PRF.taskStop(o)).toBeNull();
     expect(PRF.taskStop(o, { migrations: true })).toContain('database migration');
     expect(PRF.taskStop({ ...o, delivered_partial: 'x' })).toContain('PARTIAL');
-    expect(PRF.taskStop(o, { openWire: [{ file: 'src/a.ts' }] })).toContain('(src/a.ts): put them on its branch first');
   });
 
   it('keeps when the pull request was opened, and starts the checks over on a new commit', () => {
@@ -508,7 +406,10 @@ describe('lib/pullRequest.js', () => {
     expect(next).toMatchObject({ head: 'h2', opened_at: 't1', checked_at: 't2', checks: null, decision: null });
     expect(PRF.isSent({ pr: next }, 'h2')).toBe(true);
     expect(PRF.isSent({ pr: next }, 'h3')).toBe(false);
-    expect(PRF.isSent({ pr: { ...next, state: 'closed' } }, 'h2')).toBe(false);
+    // Closed unmerged: the same commit has nothing new either, so no unattended run tries it again.
+    expect(PRF.isSent({ pr: { ...next, state: 'closed' } }, 'h2')).toBe(true);
+    expect(PRF.isSent({ pr: { ...next, state: 'merged' } }, 'h2')).toBe(false);
+    expect(PRF.isSent({ pr: { ...next, delivered: 'h0' } }, 'h0')).toBe(true);
   });
 
   it('gives a task with an open pull request no review slot', () => {

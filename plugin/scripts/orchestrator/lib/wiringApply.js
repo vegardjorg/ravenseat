@@ -804,6 +804,39 @@ function gateRun({ id, folder, preSha, sha, log, timeoutMs }) {
 }
 
 /**
+ * autoWire's effects in a staging copy `dir` at `preSha`, for the step below and for the wiring of a pull request
+ * (cli/merge/pullRequest.mjs); each brings its own gate, headNow and fastForward. `isTracked(file)`: a target git does
+ * not track in the copy is no target (cli/wiring.mjs apply refuses it too).
+ */
+function copyIo({ git, dir, preSha, config }) {
+  const fs = require('node:fs');
+  const inCopy = (file) => require('node:path').join(dir, file);
+  const tracked = new Map();
+  const isTracked = (file) => {
+    if (!tracked.has(file)) {
+      const t = git(['ls-files', '-z', '--', file], { cwd: dir });
+      tracked.set(file, t.code === 0 && Boolean(t.out));
+    }
+    return tracked.get(file);
+  };
+  return {
+    isTracked,
+    readFile: (file) => (isTracked(file) && fs.existsSync(inCopy(file)) ? fs.readFileSync(inCopy(file), 'utf8') : null),
+    writeFile: (file, text) => fs.writeFileSync(inCopy(file), text),
+    commit: (files, message) => {
+      const m = git(['commit', '-q', '-m', require('./commitSign.js').withTrailers(message, config), '--', ...files], { cwd: dir });
+      if (m.code !== 0) return null;
+      const s = git(['rev-parse', '--verify', 'HEAD'], { cwd: dir });
+      return s.code === 0 && s.out !== preSha ? s.out : null;
+    },
+    reset: () => git(['reset', '-q', '--hard', preSha], { cwd: dir }),
+  };
+}
+
+/** The items whose full text is not on them, so the track's report must be read for it (AUD-B6-6). */
+const needsReport = (items) => (items ?? []).some((x) => !(typeof x?.full === 'string' && x.full.trim()));
+
+/**
  * The step in `ravenseat merge`'s done check (cli/merge/mergeSteps.mjs beforeDone), under the merge lock, after the merge
  * has landed. Unless autonomy.transitions is full it only makes proven path fixes in the guard registry (pathFixItems).
  * Never throws: any error is a line, the items stay open.
@@ -895,34 +928,22 @@ function autoWireStep(c) {
     const dirty = git(['status', '--porcelain', '--', ...files], { cwd: c.root });
     if (dirty.code !== 0 || dirty.out) return stop('refused', `uncommitted changes in the main checkout on ${files.join(', ')}`);
     // AUD-B6-6: the report is read only when an item lacks its full text (as merge --batch: cli/merge.mjs).
-    const needsReport = action.items.some((x) => !(typeof x?.full === 'string' && x.full.trim()));
-    const reportText = needsReport ? c.report(task) : '';
+    const reportText = needsReport(action.items) ? c.report(task) : '';
     if (reportText == null) return stop('refused', 'no track report to read the full WIRE text from');
-    const fs = require('node:fs');
     const path = require('node:path');
     const copy = c.copy();
     let r;
     try {
       const dir = copy.at(preSha);
-      const inCopy = (file) => path.join(dir, file);
-      // AUD-B6-6: a target git does not track in the copy is skipped (cli/wiring.mjs apply refuses it too); its item
-      // stays open for the normal wiring flow.
-      const tracked = new Map();
-      const isTracked = (file) => {
-        if (!tracked.has(file)) {
-          const t = git(['ls-files', '-z', '--', file], { cwd: dir });
-          tracked.set(file, t.code === 0 && Boolean(t.out));
-        }
-        return tracked.get(file);
-      };
+      const io = copyIo({ git, dir, preSha, config: c.config });
+      // AUD-B6-6: an untracked target is skipped; its item stays open for the normal wiring flow.
       const items = action.items.filter((x) => {
-        if (isTracked(x.file)) return true;
+        if (io.isTracked(x.file)) return true;
         log(`${tag} ${x.id}: by hand (${x.file} is not a tracked file on ${c.base}).`);
         return false;
       });
       if (!items.length) return stop('refused', `no target is a tracked file on ${c.base}`);
       const { redact } = require('./askBundle.js');
-      const commitSign = require('./commitSign.js');
       r = autoWire({
         id,
         items,
@@ -932,14 +953,7 @@ function autoWireStep(c) {
         pathFacts,
         hits: (text) => redact(text).count,
         io: {
-          readFile: (file) => (fs.existsSync(inCopy(file)) ? fs.readFileSync(inCopy(file), 'utf8') : null),
-          writeFile: (file, text) => fs.writeFileSync(inCopy(file), text),
-          commit: (fl, message) => {
-            const m = git(['commit', '-q', '-m', commitSign.withTrailers(message, c.config), '--', ...fl], { cwd: dir });
-            if (m.code !== 0) return null;
-            const s = git(['rev-parse', '--verify', 'HEAD'], { cwd: dir });
-            return s.code === 0 && s.out !== preSha ? s.out : null;
-          },
+          ...io,
           gate: (sha, fl) =>
             (c.gate ?? gateRun)({ id, folder: dir, preSha, sha, files: fl, log: path.join(c.folder, `auto-wire-${id}.log`), timeoutMs: c.gateTimeoutMs ?? 30 * 60_000 }),
           headNow: baseHead,
@@ -947,7 +961,6 @@ function autoWireStep(c) {
             const f = git(['merge', '--ff-only', '-q', sha], { cwd: c.root });
             return f.code === 0 ? { ok: true } : { ok: false, why: (f.err || f.out).split('\n')[0] };
           },
-          reset: () => git(['reset', '-q', '--hard', preSha], { cwd: dir }),
         },
       });
     } finally {
@@ -975,6 +988,6 @@ function autoWireStep(c) {
 
 module.exports = {
   GUARD_LOG_FORMAT, parseGuardLog, guardStopLines, FORMS, codeSpans, parseEdit, applyEdit, fullDescriptions, planApply, secretFiles, commitMessage, guardLines,
-  autoCommitMessage, autoWire, autoWireStep, gateRun,
+  autoCommitMessage, autoWire, autoWireStep, copyIo, gateRun, gitRun, needsReport,
   descriptionOf, isGuardChange, guardAsk, pathFixItems, batchWiring, receiveLines, applyToTree,
 };

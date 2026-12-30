@@ -1,0 +1,1 @@
+Added: with `merge.deliver` set to pull-request, `ravenseat merge <id>` finishes a task once its pull request is merged on GitHub (merge, squash or rebase), and puts the shared-file lines a task asked for on its branch, tested, before anything is sent.
