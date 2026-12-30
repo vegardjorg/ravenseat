@@ -24,6 +24,7 @@ import { captureOn, draftFromAnswer, notFromTrack, writeProposal } from './catal
 import { logEvent } from './events.mjs';
 import { logTime, questionIdSlip } from './tracks.mjs';
 import { trackFilesPlan } from './taskEdit.mjs';
+import { logClosed } from './reviewItem.mjs';
 
 // The decision rows in the time log (section 7.1 of plans/autonomi-nivaa-utredning.md): one per answer, fail open.
 const DROWS = require('./lib/decisionRows.js');
@@ -35,6 +36,8 @@ const CAT = require('./lib/catalog.js');
 const T = require('./lib/queueTriage.js');
 // The checkpoint questions of staged plans (PG-4): Adjust and Stop park the rest.
 const CP = require('./lib/checkpoint.js');
+// SCOPE-ASK-1: a question about a left-out part of approved work; the answer closes its review findings or keeps them open.
+const RI = require('./lib/reviewItems.js');
 // A QA deviation is a defect after merge: a row in the finding log (lib/findingSources.js).
 const FSRC = require('./lib/findingSources.js');
 // OWN-APPLY: an option's machine-readable action ({ task, addFiles }) that resolve --by owner applies itself.
@@ -201,6 +204,8 @@ export function cmdResolve() {
     const chat = CHAT().chatOf();
     const chatNo = chat && CHAT().chatRefusal(queue, sp, { answer, choice, protectedPaths: autoAcceptContext(queue).protectedPaths });
     if (chatNo) die(chatNo.line, chatNo.code);
+    const scopeStop = answer == null && choice == null ? null : scopeNotOwner(queue, sp);
+    if (scopeStop) die(scopeStop);
     // RESOLVE-GRANT-APPLY-1 (FR-146): a FILE GRANT registered without --action gets the action its text names, written
     // on the question under this lock, so the grant is applied below and the park rules (autoUnblock) read it too.
     const grantStop = grantPrecheck(queue, sp, choice, before);
@@ -247,11 +252,12 @@ export function cmdResolve() {
     // An answer to a checkpoint (lib/checkpoint.js): Continue lets the rest start, Adjust and Stop park it.
     const checkpoint =
       s.answer == null ? [] : sp.map((q) => CP.ownerChoice(queue, q, s.answer, { by: val('--by') ?? null, now })).filter(Boolean);
+    const scope = s.answer == null ? [] : scopeAnswers(queue, sp, s.answer, now);
     // One decision row per answered question, and `category` and `followed` on its resolution (section 7.1). A resolve
     // without an answer (a condition marked met) is no decision. The rows are written after the save, below.
     const rows = s.answer == null ? [] : decisionRowsFor(queue, sp, { answer, choice, now });
     const scratch = Object.fromEntries(grants.map((g) => [g.id, queue.tasks.find((o) => o.id === g.id)?.scratchpad ?? null]));
-    return { stored: s.answer, added, triage, checkpoint, rows, action, grants, scratch, unblocked: s.unblocked ?? [] };
+    return { stored: s.answer, added, triage, checkpoint, scope, rows, action, grants, scratch, unblocked: s.unblocked ?? [] };
   });
   for (const g of r.grants ?? []) console.log(require('./lib/autoUnblock.js').grantAnswerLine(g, { cli: CLI }));
   for (const g of (r.grants ?? []).filter((x) => x.approved)) grantResume(g.id, r.scratch?.[g.id] ?? null);
@@ -289,7 +295,42 @@ export function cmdResolve() {
       console.log(`Checkpoint ${c.sp}: stopped; ${list} parked. Cancel them (${CLI} set <id> cancelled), or ${CLI} continue <id> to go on after all.`);
     else console.log(`Checkpoint ${c.sp}: the answer is not Continue, Adjust or Stop, so ${list} can start; park or cancel them by hand if that was not meant.`);
   }
+  for (const c of r.scope) {
+    const keys = c.items.map((x) => x.key).join(', ');
+    if (!keys) console.log(`${c.id}: no open review finding waits on ${c.question}.`);
+    else if (c.action === 'keep') console.log(`${c.id} ${keys} closed with the owner's answer. The merge of ${c.id} waits for ${c.question} no more.`);
+    else if (c.action === 'fix') console.log(`${c.id} ${keys} stays open, and the merge waits for a fix round: ${CLI} resume ${c.id} --reason fix`);
+    // Only a plain keep ends the hold of the merge (logic/conflicts.js answerHold), so review-item would close it and still hold.
+    else
+      console.log(
+        `${c.id} ${keys} stays open and the merge waits: read the answer. A fix: ${CLI} resume ${c.id} --reason fix. ` +
+          `If the owner means keep it as delivered: ${CLI} resolve ${c.question} --choice 1 --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}`,
+      );
+    if (c.action === 'keep') logClosed(c.task, c.items);
+  }
   keepAnswers(sp, { keep, answered: r.stored != null });
+}
+
+/**
+ * SCOPE-ASK-1: the refusal when somebody other than the owner answers a question about a left-out part of approved work.
+ * A stored answer would free the merge, so it stops before anything is stored. null when the resolve may go on.
+ */
+function scopeNotOwner(queue, sp) {
+  const ids = sp.filter((id) => RI.scopeTask(queue, id));
+  if (!ids.length || (require('./lib/autoUnblock.js').isOwnerAnswerBy(val('--by') ?? '') && !queueBranchId())) return null;
+  return (
+    `Nothing resolved: ${ids.join(', ')} asks whether a part of approved work may be left out, so only the owner answers it, outside a track: ` +
+    `${CLI} resolve ${ids[0]} --choice <n> --by owner ${require('./lib/ownedFilesAdd.js').OWNER_SAID}`
+  );
+}
+
+/** SCOPE-ASK-1: what the owner's answer does with the findings (lib/reviewItems.js scopeChoice), logged so `undo` takes it back. */
+function scopeAnswers(queue, sp, answer, now) {
+  const by = val('--by') ?? null;
+  const before = L.cloneJson({ tasks: queue.tasks ?? [], projects: queue.projects ?? {} });
+  const out = sp.map((id) => RI.scopeChoice(queue, id, answer, { by, now })).filter(Boolean);
+  if (out.some((c) => c.action === 'keep' && c.items.length)) L.logChange(queue, { by, action: 'review-item', changes: L.bulkDiff(before, queue), now });
+  return out.map((c) => ({ ...c, task: queue.tasks.find((o) => o.id === c.id) }));
 }
 
 /** AUTO-PARK-3: how long the one `resume <id> --reason context` after an approved grant may take. */

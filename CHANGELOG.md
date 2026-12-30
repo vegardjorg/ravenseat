@@ -43,6 +43,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With `merge.deliver` set to pull-request, `ravenseat merge <id>` finishes a task once its pull request is merged on GitHub (merge, squash or rebase), and puts the shared-file lines a task asked for on its branch, tested, before anything is sent.
 - With the plugin `team`, a start that touches a colleague's started task stops and says who has which file and since when, and a task a colleague gives you comes into your queue as a proposal. `ravenseat team allow <id>` starts a stopped task anyway.
 - With `merge.deliver: "pull-request"` the queue follows its open pull requests by itself: a merged one finishes its task, red checks, requested changes or a conflict give one ready fix round, and the card on the board shows "PR #12" with what it waits for. `ravenseat pr follow` asks GitHub at once.
+- You are asked before a part of what you approved is left out. A serious scope-drift finding stays open with one ordinary question (keep it as delivered, or fix it), and only the merge of that task waits for your answer.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

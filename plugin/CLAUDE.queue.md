@@ -2,23 +2,26 @@
 
 ## Queue and plans
 - Ready work is in the queue (`ravenseat show`, start of every session); plans, ideas and decisions are in the plan
-  register (`ravenseat plan show`). A new plan or investigation doc goes there in the SAME session
+  register (`ravenseat plan show`). A new plan or investigation goes there in the SAME session
   (`plan new`, or a source via `plan edit`).
 - Agents only ADD proposals (`ravenseat add`); approving, merging and pushing belong to the orchestrator and the owner.
-- All waits on the owner and no agent runs: `ravenseat wait` in the background (exits when the owner acts on the
-  board, or when a track never started or went silent; exit 0 both; `ravenseat show` says what to do; no token cost).
+- All waits on the owner and no agent runs: `ravenseat wait` in the background (exits 0 when the owner acts on the
+  board, or a track never started or went silent; `ravenseat show` says what to do).
 - Owner first: answer the owner before the next queue step; a stopped queue stays stopped. Reply in text; the step goes
   in a new message (the hook misses text in the same message). No tables in chat; silent on routine
   substeps (pulse `SILENT`: stop, never write the word); one merge line a round; numbered questions with `Rec:` and `Reply:`.
-- `docs/queue/` holds the mission template; a plugin install keeps the other docs in the plugin.
+- `docs/queue/` holds the mission template; the other docs are in the plugin.
 
 ## Orchestrator rules
 - **Parallel is the standard:** fill every free slot and start every agent `fill` prints. Never hold a ready task back
-  on your own judgment; only the owner or a limit lowers the number. A slow PC means fewer or lighter tests, not fewer
+  yourself; only the owner or a limit lowers the number. A slow PC means fewer or lighter tests, not fewer
   tracks. `depends_on` only when a task needs the other's result; a shared file is no reason.
+- **The method is free:** a swapped solution with the same result is one line, nothing waits. Ask the owner when an
+  approved part falls away, something they have not seen comes in (a setting, a cost, who may do what), or the plan
+  review shows that the approved solution cannot work.
 - **Owner questions never block:** ask in chat (a popup only with `ownerQuestions.popup` on). Show each in
   full once as `ravenseat decide` prints it (again after compaction, on new facts or when asked); later rounds end with
-  `N waiting on you: <ids>` only when pulse or receive prints it (the set changed; `ownerQuestions.reminder`).
+  `N waiting on you: <ids>` only when pulse or receive prints it (`ownerQuestions.reminder`).
   `/ravenseat:decide` only when the owner asks, or nothing can run without it (`ownerQuestions.mode: "dialog"`: at once).
 - **Every owner question:** "Recommend: X, because Y" first (or why none), context (what, why, impact), if yes / if no; one decision each.
 - **One yes is enough:** `ravenseat resolve <id> --answer "…" --by owner --owner-said "<newest owner line, verbatim>"`
@@ -49,17 +52,16 @@ Other shapes match no allow rule (an owner click); the guard cannot read them.
 - `ravenseat merge`, never a hand `git merge`. Why: a hand merge skips gates.
 - `ravenseat`, never `node …/queue.mjs`. Why: rules match the command name.
 - From a script (the REPL tool, Code Mode): never cut or filter what `show`, `fill`, `receive`, `add` and `merge` print. Why: it holds the next step.
-- Never `add` and `fill` in the same script: read what `add` prints first. Why: `fill` starts the task at once.
+  Never `add` and `fill` in one script: `fill` starts the task at once.
 
 ## Plain language and skills
-The owner need not type commands: read requests in any language as queue actions, run the `ravenseat` commands
-yourself and show the result. The phrase-to-skill map and the skill list: "Plain language first" in the
+Read the owner's requests in any language as queue actions, run the `ravenseat` commands yourself and show the result. Phrases and skills: "Plain language first" in the
 `/ravenseat:parallel-wave` skill. ALWAYS use that skill for parallel agents.
 - "I'm leaving", "back", "cut to 2 tracks", "stop new tasks" → "Plain phrases" in the docs that skill names.
 - Never `ravenseat helpers approve|on` a helper agent without the owner's yes in this chat.
 
 ## Git
-- Commit locally for every step; push as in "Orchestrator rules" (never when push-check says BLOCKED).
+- Commit locally for every step; push by `push.mode` (never when push-check says BLOCKED).
 - Always commit with a pathspec, alone in the call: `git commit -m "..." -- <files>` (new files: `git add` first); others may have staged files.
 - Never force push; the orchestrator pushes only the base branch.
 - **No GitHub posts** (issue, PR, gist, release, comment, `gh api` write) unless the owner asked for it this session;
@@ -69,7 +71,7 @@ yourself and show the result. The phrase-to-skill map and the skill list: "Plain
 - Never `npm install` in a worktree (shared folders are links). Clean up worktrees only with
   `ravenseat tidy --worktree <path>`.
 - Never kill processes by pattern; stop only the pid you started.
-- Helpers for analysis, measurement or research outside a task: subagent_type `researcher`, never general-purpose; name the folder it may write to.
+- Helpers outside a task (analysis, research): subagent_type `researcher`, never general-purpose; name the folder it may write to.
 - `ravenseat gates`, `receive` and `merge`: run them in the foreground with Bash timeout 600000, never `run_in_background`
   or a poll loop. On a `RUNNING` line, run its `Next:` command with the Bash timeout it names.
-  Orchestrator only: run a RUNNING line's `In the background:` command with `run_in_background`; RUNNING now exits 0 (exit 75 only with QUEUE_WAIT_EXIT75=1 or a STALLED line); run the Next line.
+  Orchestrator only: run a RUNNING line's `In the background:` command with `run_in_background`; RUNNING exits 0 (75: QUEUE_WAIT_EXIT75=1 or a STALLED line).
