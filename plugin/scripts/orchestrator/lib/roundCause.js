@@ -101,6 +101,8 @@ function testFailure(check) {
 // A compaction or a turn limit ended the track (the protocol's handover at the context cap says so).
 const CONTEXT_RE =
   /\b(auto-?compact(ed|ion)?|compact(ed|ion)|context (cap|limit|window|budget)|ran out of context|out of context|context (was )?exhaust\w*|turn limit|max(imum)?[ -]turns|about 300k)\b/i;
+// The track itself says it stopped for that. This counts before a file it only mentions as not owned.
+const CONTEXT_STOP_RE = /\bstop(?:s|ped)?\b[^.\n]{0,80}\b(?:context guard|auto-?compact\w*|compactions?|context (?:cap|limit|window|budget)|out of context|turn limit)\b/i;
 // The track stopped because it needed files it does not own.
 const OWNERSHIP_RE =
   /(--add-files|\bnot owned\b|\bdoes not own\b|\bdo not own\b|\bnot in (my|the track's|its) ownership\b|\boutside (my|the track's|its|the) ownership\b|\bowned_files\b|\bprotected path\b|\bhotspot_patch\b|\bgrant(ed)? (the )?files?\b|\badd(ed)? (the |it |them )?(as )?owned\b|\bneeds? (the )?files?\b.*\bown)/i;
@@ -131,6 +133,7 @@ function inferCause(x) {
   const handover = typeof x.handoverText === 'string' ? x.handoverText : '';
   const report = typeof x.reportText === 'string' ? x.reportText : '';
   if (handover && CONTEXT_RE.test(handover)) return { cause: 'context', why: 'the handover names a compaction or a turn limit' };
+  if (CONTEXT_STOP_RE.test(report)) return { cause: 'context', why: 'the report says a compaction or a turn limit stopped it' };
   if (OWNERSHIP_RE.test(`${report}\n${handover}`)) return { cause: 'ownership', why: 'the report asks for files outside the ownership' };
   if (CONTEXT_RE.test(report)) return { cause: 'context', why: 'the report names a compaction or a turn limit' };
   if (x.answer) return { cause: 'unclear', why: 'the owner answered what the track asked' };

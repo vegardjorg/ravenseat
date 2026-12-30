@@ -248,7 +248,7 @@ async function saveType(ctx, name, b, c) {
     } catch {
       return no('the type could not be read'); // error-ignored: said in the answer
     }
-    const fields = TT.checkType(name, spec);
+    const fields = TT.checkType(name, spec, { cfg: KK.config({ fresh: true }), queue: queueNow() });
     if (fields.length) return { status: 400, answer: { ok: false, fields, message: `Nothing was saved. ${fields.map((f) => f.text).join('. ')}.` } };
   }
   const file = KK.configFile();
@@ -478,7 +478,7 @@ function clientsView(ctx, queue, config, states = null) {
 
 /** The reviewers a step of a type can name: { name, title, waits }, where `waits` says why one is not used yet. */
 function reviewerChoices(config, queue, helpers) {
-  const names = new Set([...Object.values(HELP.DEFAULT_REVIEWERS).flat(), ...Object.keys(HELP.CATALOG), ...HELP.allReviewerTypes(config, queue)]);
+  const names = new Set(HELP.knownReviewers(config, queue));
   const rows = new Map(helpers.map((h) => [h.name, h]));
   return [...names].filter((name) => (rows.get(name)?.phase ?? HELP.CATALOG[name]?.phase) !== 'intake').map((name) => {
     const h = rows.get(name);
@@ -487,13 +487,19 @@ function reviewerChoices(config, queue, helpers) {
 }
 
 /**
- * Settings > Task types (board/taskTypes.js): the four with what they use now, the user's own as the config writes them, and
- * what the form can choose from. A failure is this section's own error, never the whole answer's.
+ * Settings > Task types (board/taskTypes.js): the four with what they use now, the user's own as the config writes them, those
+ * a plugin brings (`plugin` is its name; the form cannot change them), and what the form can choose from. A failure is this section's own error, never the whole answer's.
  */
 function typesView(config, queue, helpers) {
   try {
     const host = CL.currentHost();
     const { types, problems } = TT.typesOf({ cfg: config, queue });
+    const asBrought = TT.typesOf({ cfg: config }).types; // without what queue.json changes
+    const specOf = (name, { plugin }) => {
+      if (!plugin) return typeEntry(config, name);
+      const { name: _name, ...spec } = asBrought.get(name)?.type ?? {};
+      return spec;
+    };
     const open = (queue.tasks ?? []).filter((o) => !['done', 'cancelled'].includes(o?.status)).map(TT.typeName);
     return {
       shipped: TT.BASES.map((name) => ({ name, values: TT.shippedValues(name, config, host) })),
@@ -503,7 +509,8 @@ function typesView(config, queue, helpers) {
         base: row.base,
         off: row.off,
         broken: row.broken,
-        spec: typeEntry(config, name),
+        plugin: row.plugin ?? null,
+        spec: specOf(name, row),
         stamp: typeStamp(typeEntry(config, name)),
         // What `ravenseat types set` changed in queue.json: it wins over what the form saves.
         override: Object.fromEntries(TT.OVERRIDES.filter((k) => row.from[k] === 'queue.json').map((k) => [k, row.type.build[k]])),

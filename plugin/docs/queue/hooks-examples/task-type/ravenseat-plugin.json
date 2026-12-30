@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "name": "task-type",
+  "version": "1.0.0",
+  "title": "An example: a task type and its reviewer",
+  "description": "brings the task type payments and the reviewer money-reviewer, which looks only at sums, currency and rounding; copy it to share types of your own",
+  "category": "other",
+  "run": ["node", "index.mjs"],
+  "events": [],
+  "needs": ["types"],
+  "types": {
+    "payments": {
+      "base": "D+",
+      "label": "Payments",
+      "mission": "Keep amounts in whole minor units (cents), and test the rounding of every new calculation.",
+      "reviews": [{ "role": "reviewer" }, { "role": "reviewer-security" }, { "role": "money-reviewer" }]
+    }
+  },
+  "reviewers": ["agents/money-reviewer.md"]
+}

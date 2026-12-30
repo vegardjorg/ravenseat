@@ -157,7 +157,8 @@ export function wiringReaders(tip, { small = git, large = gitLarge, show = gitSh
 /**
  * The reviewers' lines at the end of receive: the ones the host starts them with, or, for a host that cannot run them as its
  * own agents or sends some to another client, what Ravenseat started itself (HOST-REV-1, ROUTE-HELPERS-1,
- * lib/reviewerStart.js). `routes`: the task's client_routes. `deps` and `cfg` are for tests.
+ * lib/reviewerStart.js). `routes`: the task's client_routes; a prompt with its own `routes` (a step with a name) goes by
+ * those. `deps` and `cfg` are for tests.
  */
 export function reviewerBlock(id, prompts, customReviewers, deps = {}, { routes = null, cfg = CONFIG } = {}) {
   // REVIEW-SHA-1 fix round 1 (H1): with a binding, the dispatch line is a pointer message that carries it, so the
@@ -165,18 +166,32 @@ export function reviewerBlock(id, prompts, customReviewers, deps = {}, { routes 
   // HN-4: neutral helper descriptors (role, prompt, message); the running host's adapter writes the lines.
   const agents = prompts.map((p) => ({
     role: p.type,
+    ...(p.name ? { name: p.name } : {}),
     prompt: p.file,
     bare: customReviewers.has(p.type),
     ...(p.binding ? { message: require('./lib/reviewItems.js').reviewerMessage(p.file, p.binding) } : {}),
-    ...(routes ? { routes } : {}),
+    ...(p.routes ?? routes ? { routes: p.routes ?? routes } : {}),
   }));
   return require('./lib/reviewerStart.js').reviewerLines(agents, { id, root: MAIN_TREE, cfg, cli: CLI }, deps) ?? L.concurrentBlock(agents);
 }
 
-/** The routes of the reviewers with what the steps of the task's type say (lib/taskTypes.js reviewRoutes). */
-function stepRoutes(reviewerList, routes) {
+/** The routes of the reviewers with what the steps of the task's type say (lib/taskTypes.js reviewRoutes). `cfg`, `hostId`: tests. */
+function stepRoutes(reviewerList, routes, { cfg = CONFIG, hostId = require('./lib/clients/index.js').currentHost() } = {}) {
   if (!reviewerList.some((x) => x.client || x.model || x.effort)) return routes;
-  return require('./lib/taskTypes.js').reviewRoutes(reviewerList, { routes, cfg: CONFIG, hostId: require('./lib/clients/index.js').currentHost() });
+  return require('./lib/taskTypes.js').reviewRoutes(reviewerList, { routes, cfg, hostId });
+}
+
+/**
+ * What reviewerBlock starts, as { prompts, routes }. Routes are by role, so each step with a name gets its own: the client,
+ * model and effort of one are never those of another step with the same role.
+ */
+export function routedPrompts(prompts, reviewerList, routes, o) {
+  // {} and not nothing: reviewerBlock would give it the routes of the others.
+  const own = (p) => stepRoutes(reviewerList.filter((x) => x.name === p.name), routes, o) ?? {};
+  return {
+    prompts: prompts.map((p) => (p.name ? { ...p, routes: own(p) } : p)),
+    routes: stepRoutes(reviewerList.filter((x) => !x.name), routes, o),
+  };
 }
 
 /** The record and the closing lines of `ravenseat receive` (the last step; everything before it is passed in). */
@@ -464,9 +479,10 @@ export function receiveRecord({
   const noReview = PD.noReviewLine({ class: o0.class, review_choice: reviewChoice });
   const reviewed = prompts.length > 0 && !noReview;
   if (noReview && prompts.length) console.log(noReview);
-  if (prompts.length)
-    startBlock.push(...reviewerBlock(id, prompts, customReviewers, {}, { routes: stepRoutes(reviewerList, r?.client_routes) }));
-  else
+  if (prompts.length) {
+    const start = routedPrompts(prompts, reviewerList, r?.client_routes);
+    startBlock.push(...reviewerBlock(id, start.prompts, customReviewers, {}, { routes: start.routes }));
+  } else
     console.log(
       noReview ??
         RI.nobodyLine(r) ??

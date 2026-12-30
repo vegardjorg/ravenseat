@@ -293,7 +293,7 @@ function hasReviewers(o) {
 /**
  * SLOT-FREE-2: the reviewers of the current round, from the time-log rows (hook-time.mjs writes a `start` row per agent,
  * labelled with the agent id until its transcript names the track, and a `done` row with the track when it answers).
- * An agent counts for this task when it is of a chosen type (review_reviewers) and started at or after review_at; it is
+ * An agent counts for this task when it is of a chosen type (review_reviewers), or of the role of a named step, and started at or after review_at; it is
  * this task's when one of its rows carries the task's label (or a fix round of it, timeCost.taskIdFor), and another
  * task's when a row carries another label. `answered`: the chosen types with an answer of this task after review_at.
  * `running`: the agents with a start and no `done` row yet, not labelled for another task, started within
@@ -310,6 +310,7 @@ function reviewerRuns(o, rows, { now = Date.now() } = {}) {
   const from = msOf(o?.review_at ?? o?.t_receive);
   if (!chosen.length || !Number.isFinite(from)) return out;
   const TK = require('../timeCost.js');
+  const roles = require('../reviewItems.js').stepRoles(o); // a row has the agent's role, never the name of its step
   const bare = (t) => require('../projectRoot.js').bareAgentType(t);
   const isId = (s) => s === o.id;
   const agents = new Map();
@@ -330,7 +331,7 @@ function reviewerRuns(o, rows, { now = Date.now() } = {}) {
   }
   const answered = new Set();
   for (const [agent, a] of agents) {
-    if (!chosen.includes(a.type) || a.start < from) continue;
+    if (!(chosen.includes(a.type) || roles.has(a.type)) || a.start < from) continue;
     if (a.done != null) {
       if (a.mine && a.done >= from) answered.add(a.type);
       continue;

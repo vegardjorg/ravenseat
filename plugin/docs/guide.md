@@ -331,6 +331,7 @@ orchestration rules, and `/ravenseat:start` to open a session cheaply before you
 `ravenseat show` gives the queue state).
 
 To run the queue on a schedule or on your own server, see [Headless and server use](headless.md).
+To open files and run commands from VS Code, see [Ravenseat in VS Code](vscode.md).
 
 A project split across several repos runs one queue per repo, each with its own `board.port`. For order between them, name the other repo in `repos` (`{ "repo-b": "../repo-b" }`) and write `repo-b:T-012` in `depends_on`: the task waits until T-012 is done in repo-b's queue, which is only read, never written, and the board says why (`waiting on repo-b:T-012 (review)`). Git submodules are not supported.
 
