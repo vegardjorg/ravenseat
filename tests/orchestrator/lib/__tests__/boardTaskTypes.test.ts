@@ -75,14 +75,14 @@ class Dom {
   }
 }
 
-/** The section on a project with this config and these tasks: drawn, clicked and typed in as a person does. */
-async function board(config: object, tasks: object[] = [], prepare: (root: string) => void = () => {}) {
+/** The section on a project with this config, these tasks and these changes in queue.json: drawn, clicked and typed in as a person does. */
+async function board(config: object, tasks: object[] = [], prepare: (root: string) => void = () => {}, taskTypes: object = {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-types-')));
   temps.push(root);
   const file = path.join(root, 'queue.config.json');
   const FILE = path.join(root, 'queue.json');
   fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
-  fs.writeFileSync(FILE, JSON.stringify({ limits: {}, tasks, projects: {} }));
+  fs.writeFileSync(FILE, JSON.stringify({ limits: {}, tasks, projects: {}, taskTypes }));
   Object.assign(process.env, { QUEUE_CONFIG: file, QUEUE_ROOT: root });
   prepare(root);
   KK.config({ fresh: true });
@@ -392,10 +392,7 @@ describe('a type that a plugin brings', () => {
   };
 
   it('Take it away puts the focus on its on and off button: it has no Change button', async () => {
-    const b = await board({ hooks }, [], (root) => {
-      plugin(root);
-      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify({ limits: {}, tasks: [], projects: {}, taskTypes: { payments: { effort: 'high' } } }));
-    });
+    const b = await board({ hooks }, [], plugin, { payments: { effort: 'high' } });
     await b.press('Take away what queue.json sets for payments');
     expect(b.panel.querySelector('button[aria-label="Take away what queue.json sets for payments"]')).toBeNull();
     expect(b.focus()).toBe('type-own-0-onoff');
