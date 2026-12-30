@@ -1855,9 +1855,11 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
     }
     expect(commands).toEqual(expect.arrayContaining(['settings', 'share', 'private', 'checks', 'cloud', 'kickstart', 'hooks', 'plugins']));
     // base (cli/baseHealth.mjs) only reads the gate slots from the config; what it writes are its own state files.
-    const open = [...new Set(commands)].filter((name) => name !== 'base' && answer(`${R} ${name} x y`, RELAXED) !== 'deny queue-command').sort();
+    const open = [...new Set(commands)].filter((name) => name !== 'base' && answer(`${R} ${name} ${name === 'issues' ? 'security-check' : 'x'} y`, RELAXED) !== 'deny queue-command').sort();
     // init and mode wrote the file before this rule was tested; whether to close them is the owner's choice. Add no name here.
     expect(open).toEqual(['init', 'mode']);
+    expect(answer(`${R} issues 'security-check' github off`, RELAXED)).toBe('deny queue-command');
+    expect(answer(`${R} issues review --json`, RELAXED)).toBeNull();
   });
   // FRICTION-READS-1: --help alone right after a queue command only prints its usage (ravenseat.mjs), whatever the command is.
   const CLI = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/ravenseat.mjs').replace(/\\/g, '/');

@@ -1418,7 +1418,10 @@ function scriptCopyReason(copy) {
 }
 
 /** The queue commands that write queue.config.json: denied to an agent even with agentGuard.queueRules off. */
-const CONFIG_WRITERS = Object.freeze(['settings', 'route', 'share', 'backup', 'private', 'checks', 'cloud', 'kickstart', 'doctor', 'hooks', 'plugins']);
+const CONFIG_WRITERS = Object.freeze(['settings', 'route', 'share', 'backup', 'private', 'checks', 'cloud', 'kickstart', 'doctor', 'hooks', 'plugins', 'issues']);
+
+/** Only `issues security-check` writes the config; the rest of `issues` stays free with queueRules off. */
+const issuesOther = (name, args) => name === 'issues' && (args.length === 0 || (/^-{0,2}[a-z]+(?:-[a-z]+)*$/.test(args[0]) && args[0] !== 'security-check'));
 
 /** PLUGIN-FORMAT-1: the plain hooks and plugins list (no word, `list` or `help`) only reads. Free with queueRules off only. */
 const hooksListOnly = (name, args) =>
@@ -1513,7 +1516,7 @@ function agentQueueReason(call, where = {}) {
   // agentGuard.queueRules false (relaxed): the allow-list is off, but an agent still never changes a setting (the queue
   // config writers below) and never passes an override or --by owner (above), so it cannot switch a guard off itself.
   if (where.relaxed) {
-    const reads = hooksListOnly(name, call.args) || (typeof AGENT_QUEUE_COMMANDS[name] === 'function' && AGENT_QUEUE_COMMANDS[name](call.args));
+    const reads = hooksListOnly(name, call.args) || issuesOther(name, call.args) || (typeof AGENT_QUEUE_COMMANDS[name] === 'function' && AGENT_QUEUE_COMMANDS[name](call.args));
     const does = ['hooks', 'plugins'].includes(name) && call.args[0] === 'test' ? 'runs the user\'s hooks, which only the owner does' : 'writes queue.config.json, which only the owner changes';
     return CONFIG_WRITERS.includes(name) && !reads ? withNext(`\`${shown}\` ${does} (agentGuard.queueRules off does not cover it).`, askNext(where)) : null;
   }
