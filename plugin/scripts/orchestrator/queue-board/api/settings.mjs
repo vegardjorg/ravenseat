@@ -13,7 +13,7 @@
 // settingRoutes(ctx) binds them, so queue-board.mjs calls them with the old arguments.
 //
 // Used by: queue-board.mjs (write() and the GET routes).
-// Tested in: lib/__tests__/queueBoardSettingsGroups.test.ts, helperCustom.test.ts, queueBoardServe.test.ts and the other board tests that start the server.
+// Tested in: lib/__tests__/boardTaskTypes.test.ts,helperCustom.test.ts, queueBoardServe.test.ts and the other board tests that start the server.
 // =============================================================
 import crypto from 'node:crypto';
 import fs from 'node:fs';
