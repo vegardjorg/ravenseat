@@ -91,7 +91,7 @@ function typesSection(d) {
     demo ? el('p', { class: 'setting-explanation', text: CLIENT_DEMO_TEXT }) : null,
     v.shipped.map((s) => shippedType(s, busyNew)),
     v.own.map((o) => ownType(o, v, busyNew)),
-    v.own.length ? null : el('p', { class: 'empty', text: 'You have no types of your own yet.' }),
+    v.own.some((o) => !o.plugin) ? null : el('p', { class: 'empty', text: 'You have no types of your own yet.' }),
     v.faults.map((text) => el('p', { class: 'setting-error', text: `${text}.` })),
     draft
       ? el('div', { class: 'setting-field' }, typeForm('', draft, v))
@@ -150,6 +150,7 @@ function ownType(o, v, busyNew) {
     { class: 'setting-field', role: 'group', 'aria-label': `Task type ${o.label}`, 'data-type': o.name },
     el('div', { class: 'registry-head' },
       el('span', { class: 'registry-title', text: o.label }),
+      o.plugin ? el('span', { class: 'badge', text: `From the plugin ${o.plugin}` }) : null,
       o.broken ? el('span', { class: 'badge tone-bad', text: 'Cannot be used' }) : null,
       o.off ? el('span', { class: 'badge', text: 'Off' }) : null,
       draft && JSON.stringify(draft.spec) !== draft.was ? el('span', { class: 'badge tone-warn', text: 'Not saved' }) : null),
@@ -165,14 +166,14 @@ function ownType(o, v, busyNew) {
     o.faults.map((text) => el('p', { class: 'setting-error', text: `${text}.` })),
     wins.length
       ? el('div', { class: 'registry-head' },
-        el('p', { class: 'setting-explanation', text: `queue.json sets ${wins.map(([k, x]) => `${k} ${x}`).join(', ')} for this type. That wins over what you save here.` }),
+        el('p', { class: 'setting-explanation', text: `queue.json sets ${wins.map(([k, x]) => `${k} ${x}`).join(', ')} for this type. That wins over what ${o.plugin ? 'the plugin says' : 'you save here'}.` }),
         typeButton('Take it away', `Take away what queue.json sets for ${o.label}`, demo, () => does({ action: 'reset' }, `${id}-change`)))
       : null,
     el('div', { class: 'setting-buttons' },
-      draft ? null : typeButton('Change', `Change ${o.label}`, demo, () => openTypeForm(o.name, o.spec !== null && typeof o.spec === 'object' && !Array.isArray(o.spec) ? o.spec : {}, o.stamp), { id: `${id}-change` }),
+      draft || o.plugin ? null : typeButton('Change', `Change ${o.label}`, demo, () => openTypeForm(o.name, o.spec !== null && typeof o.spec === 'object' && !Array.isArray(o.spec) ? o.spec : {}, o.stamp), { id: `${id}-change` }),
       typeButton('Copy', `Copy ${o.label}`, busyNew || o.broken, () => openTypeForm(null, { ...o.spec, triggers: undefined, ...(o.spec.label ? { label: `${o.spec.label} copy`.slice(0, 60) } : {}) }, null, `${o.name.slice(0, 35)}-copy`), { 'data-tip': copyWhy() }),
       o.broken && !o.off ? null : typeButton(o.off ? 'Turn on' : 'Turn off', `Turn ${o.off ? 'on' : 'off'} ${o.label}`, demo, () => does({ action: o.off ? 'on' : 'off' }, `${id}-onoff`), { id: `${id}-onoff` }),
-      typeButton('Delete', `Delete ${o.label}`, demo, remove)),
+      o.plugin ? null : typeButton('Delete', `Delete ${o.label}`, demo, remove)),
     error,
     draft ? typeForm(o.name, draft, v, o) : null,
   );
@@ -235,6 +236,7 @@ function typeForm(name, draft, v, own = null) {
   };
 
   const steps = Array.isArray(spec.reviews) ? spec.reviews : [];
+  const left = (ofBase.reviews ?? '').split(', ').filter((r) => !steps.some((s) => s.role === r));
   const move = (i, to) => {
     steps.splice(to, 0, ...steps.splice(i, 1));
     draft.faults = draft.faults.filter((f) => !f.at.startsWith('reviews')); // they name the old places
@@ -259,7 +261,7 @@ function typeForm(name, draft, v, own = null) {
       who(path, false),
       el('div', { class: 'registry-head' }, blocks, el('label', { for: blocks.id, text: 'Can stop a merge' })),
       foldable('type-step', `${name}-${i}`, 'When it runs, and its name', el('div', { class: 'type-fields' },
-        STEP_WHEN.map((w) => area(`${path}.${w.key}`, w.label, w.help)), text(`${path}.name`, 'Name of the step', 'Small letters, digits and dashes.'))),
+        STEP_WHEN.map((w) => area(`${path}.${w.key}`, w.label, w.help)), text(`${path}.name`, 'Name of the step', 'Needed on the second step when one reviewer runs twice. Small letters, digits and dashes, and not the name of a reviewer.'))),
       el('div', { class: 'setting-buttons' },
         typeButton('Move up', `Move step ${i + 1} up`, demoOn() || i === 0, () => move(i, i - 1)),
         typeButton('Move down', `Move step ${i + 1} down`, demoOn() || i === steps.length - 1, () => move(i, i + 1)),
@@ -293,6 +295,9 @@ function typeForm(name, draft, v, own = null) {
     el('div', { class: 'type-field' },
       el('span', { class: 'registry-title', text: 'Reviews' }),
       steps.length ? null : el('p', { class: 'setting-explanation', text: spec.reviews ? 'No review: the list in queue.config.json is empty.' : `${TYPE_AS_BASE}: ${ofBase.reviews ?? 'not known'}. Add a step to choose the reviewers yourself.` }),
+      steps.length && ofBase.reviews && ofBase.reviews !== 'none'
+        ? el('p', { id: `${at}-replaced`, class: 'setting-explanation', text: `Your steps replace the reviewers of ${spec.base}: ${ofBase.reviews}.${left.length ? ` Not among your steps: ${left.join(', ')}.` : ''}` })
+        : null,
       steps.map(step),
       el('div', { class: 'setting-buttons' },
         el('button', { id: `${at}-add-step`, type: 'button', class: 'button button-outline', disabled: demoOn(), text: 'Add a review step', onclick: addStep }),

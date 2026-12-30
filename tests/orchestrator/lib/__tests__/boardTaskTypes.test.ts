@@ -25,10 +25,12 @@ const fnText = (f: string, name: string) => {
 };
 
 const temps: string[] = [];
-const envBefore = process.env.QUEUE_CONFIG;
+const envBefore = { QUEUE_CONFIG: process.env.QUEUE_CONFIG, QUEUE_ROOT: process.env.QUEUE_ROOT };
 afterAll(() => {
-  if (envBefore === undefined) delete process.env.QUEUE_CONFIG;
-  else process.env.QUEUE_CONFIG = envBefore;
+  for (const [k, v] of Object.entries(envBefore)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   KK.config({ fresh: true });
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5 });
 });
@@ -74,14 +76,15 @@ class Dom {
 }
 
 /** The section on a project with this config and these tasks: drawn, clicked and typed in as a person does. */
-async function board(config: object, tasks: object[] = []) {
+async function board(config: object, tasks: object[] = [], prepare: (root: string) => void = () => {}) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-types-')));
   temps.push(root);
   const file = path.join(root, 'queue.config.json');
   const FILE = path.join(root, 'queue.json');
   fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
   fs.writeFileSync(FILE, JSON.stringify({ limits: {}, tasks, projects: {} }));
-  process.env.QUEUE_CONFIG = file;
+  Object.assign(process.env, { QUEUE_CONFIG: file, QUEUE_ROOT: root });
+  prepare(root);
   KK.config({ fresh: true });
 
   const routes = settingRoutes({
@@ -248,6 +251,78 @@ describe('the class in Edit when another type is chosen (board/edit.js, lib/queu
     expect(edit({ class: 'D', type: 'site' }, [['edit-type', '']]).sent).toEqual({ type: '' });
     expect(edit({ class: 'D' }, [['edit-class', 'K'], ['edit-class', 'D']]).sent).toEqual({});
   });
+
+  it.each(['--x', 'A B'])('the type name %s is refused in a post to Edit and to Add task', (type) => {
+    expect(EDIT.editFields({ type })).toEqual({ error: ['task type: the name of a type (Settings > Task types)'], field: {} });
+    expect(planToTaskCall({ dry: true, plan: null, form: { id: 'A-1', title: 'A', type, domain: 'general', mission: 'Do it.', files: '' } }).error).toEqual(['Task type: the name of a type (Settings > Task types)']);
+  });
+});
+
+describe('the review steps of a type and the reviewers of its base', () => {
+  const at = (i: number, field: string) => `type-new-reviews[${i}].${field}`;
+  const start = async (config: object = {}) => {
+    const b = await board({ taskTypes: {}, ...config });
+    b.byId('type-make').click();
+    b.fill('type-new-name', 'site');
+    return b;
+  };
+
+  it('one reviewer twice is refused with what to do, and with a name on the second step both run', async () => {
+    const b = await start();
+    b.byId('type-new-add-step').click();
+    b.byId('type-new-add-step').click();
+    b.fill(at(0, 'role'), 'reviewer');
+    b.fill(at(1, 'role'), 'reviewer');
+    b.fill(at(1, 'client'), 'codex');
+    await b.submit();
+    expect(b.wrongAt(at(1, 'role'))).toBe('Reviews[1].role is the same reviewer as step 1: to run it twice, give this step a name.');
+    b.fill(at(1, 'name'), 'second');
+    await b.submit();
+    expect(b.saved().taskTypes.site.reviews).toEqual([{ role: 'reviewer' }, { role: 'reviewer', client: 'codex', name: 'second' }]);
+    const cfg = KK.config({ fresh: true });
+    expect(HELP.reviewersForTask({ id: 'A', class: 'D', type: 'site' }, { config: cfg, queue: {} })).toMatchObject([{ type: 'reviewer' }, { type: 'reviewer', name: 'second', client: 'codex' }]);
+  });
+
+  it('the form offers a shipped reviewer that the project has taken off its lists, and names no reviewer the steps cannot use', async () => {
+    const reviewers = { K: ['reviewer'], D: ['reviewer'], 'D+': ['reviewer'], U: [] };
+    const b = await start({ reviewers });
+    b.byId('type-new-add-step').click();
+    const offered = b.byId(at(0, 'role')).all().map((o) => o.attr.value);
+    const known: string[] = HELP.knownReviewers(KK.config({ fresh: true }), {});
+    expect(offered).toContain('reviewer-security');
+    expect(offered.filter((x) => !known.includes(x))).toEqual([]);
+  });
+
+  it('says which reviewers of the base the steps replace, and which of them are not among the steps', async () => {
+    const b = await start({ reviewers: { D: ['reviewer', 'reviewer-security'] } });
+    expect(b.document.getElementById('type-new-replaced')).toBeNull();
+    b.byId('type-new-add-step').click();
+    b.fill(at(0, 'role'), 'reviewer');
+    expect(b.byId('type-new-replaced').textContent).toBe('Your steps replace the reviewers of D: reviewer, reviewer-security. Not among your steps: reviewer-security.');
+    b.byId('type-new-add-step').click();
+    b.fill(at(1, 'role'), 'reviewer-security');
+    expect(b.byId('type-new-replaced').textContent).toBe('Your steps replace the reviewers of D: reviewer, reviewer-security.');
+  });
+});
+
+describe('a type that a plugin brings', () => {
+  it('is in the list with the name of the plugin, and can be copied and turned off but not changed or deleted', async () => {
+    const hooks = { 'no-event': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] };
+    const b = await board({ hooks }, [], (root) => {
+      const dir = path.join(root, '.ravenseat', 'hooks', 'mine');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
+      const types = { payments: { base: 'D+', build: { client: 'codex' }, reviews: [{ role: 'reviewer' }] } };
+      fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: [], needs: ['types'], types }));
+    });
+    const row = b.panel.querySelector('[data-type="payments"]')!;
+    expect(row.textContent).toContain('From the plugin mine');
+    expect(row.textContent).toMatch(/on top of D\+ · built by Codex.*, code goes to OpenAI/);
+    expect(row.all().filter((x) => x.tag === 'button').map((x) => x.textContent)).toEqual(['Copy', 'Turn off']);
+    b.press('Copy payments');
+    await b.submit();
+    expect(b.saved().taskTypes).toEqual({ 'payments-copy': { base: 'D+', build: { client: 'codex' }, reviews: [{ role: 'reviewer' }] } });
+  });
 });
 
 describe('criterion 5: a refused value is shown at its field and nothing is saved', () => {
@@ -256,6 +331,8 @@ describe('criterion 5: a refused value is shown at its field and nothing is save
     ['type-new-build.effort', 'enormous', /^Build\.effort/],
     ['type-new-reviews[0].name', 'Second Look', /^(The field r|R)eviews\[0\]\.name/],
     ['type-new-reviews[1].role', 'reviewer', /^Reviews\[1\]\.role is the same reviewer as step 1/],
+    ['type-new-reviews[1].name', 'reviewer-docs', /^The name reviewer-docs is also a reviewer: give this step another name\.$/],
+    ['type-new-reviews[1].name', 'second', /^Two steps have the name second: give this step another name\.$/],
   ])('%s', async (id, value, why) => {
     const b = await board({ taskTypes: {} });
     const before = b.text();
@@ -263,7 +340,7 @@ describe('criterion 5: a refused value is shown at its field and nothing is save
     b.fill('type-new-name', 'site');
     b.byId('type-new-add-step').click();
     b.byId('type-new-add-step').click();
-    if (id === 'type-new-reviews[1].role') b.fill('type-new-reviews[0].role', value);
+    if (id === 'type-new-reviews[1].role' || value === 'second') b.fill(id.replace('[1]', '[0]'), value);
     // An effort outside the list is one the list does not offer, as from an older config.
     if (id.endsWith('effort')) {
       const option = b.document.createElement('option');

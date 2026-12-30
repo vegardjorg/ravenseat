@@ -11,8 +11,9 @@ builds on one of them, and you set only what is to be different. Without a type 
 4. Set what differs. A field you leave empty is as the base has it.
    - **Who builds:** client, model and effort. The form names the company that gets the code.
    - **Instruction for the builder:** added to the mission of each task of the type.
-   - **Reviews:** without a step, the reviewers of the base. With steps, those and no others of the base. A step has a reviewer,
-     and can have its own client, model and effort. Turn off "Can stop a merge" for one that only advises.
+   - **Reviews:** without a step, the reviewers of the base. With steps, those and no others of the base; the form says which ones
+     they replace. A step has a reviewer, and can have its own client, model and effort. Turn off "Can stop a merge" for one that
+     only advises. To run one reviewer twice, for example on two clients, give the second step a name.
    - **Name to show, checks, and when it is chosen:** the commands to run, and the labels and files that give a new task this type.
 5. Save. A value that cannot be used is named at its field, and nothing is saved until it is right.
 
@@ -25,6 +26,7 @@ tasks that have it.
 - **Delete** says how many open tasks use the type. They stay in the queue and run as their class.
 - If someone else changed the type after you opened it, your save is refused and says so. What you typed stays in the form
   until you choose **Discard changes**, which shows the type as it is now.
+- A type that a plugin brings is in the list with the name of the plugin. You can turn it off, or copy it and change the copy.
 - Triggers do nothing yet, and the form does not show them. A save keeps the ones the file has.
 
 ## A reviewer of your own

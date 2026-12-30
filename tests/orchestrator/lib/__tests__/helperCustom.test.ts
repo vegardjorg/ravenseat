@@ -422,4 +422,21 @@ describe('the board server', () => {
     expect(edited.status, edited.body.message).toBe(200);
     expect(queue().tasks.find((x: { id: string }) => x.id === 'HEAVY-1')).toMatchObject({ type: 'small', class: 'D+' });
   }, 60_000);
+
+  it('the task forms can choose the type of a plugin on the next state after it is turned on', async () => {
+    const names = async () => {
+      const r = await fetch(`${base}/api/state`, { headers: { 'x-queue-key': key } });
+      return ((await r.json()) as { data: { taskTypes?: { name: string }[] } }).data.taskTypes?.map((x) => x.name) ?? [];
+    };
+    // No type of the project's own: only the plugin can then change the list.
+    const config = { ...JSON.parse(fs.readFileSync(env.QUEUE_CONFIG!, 'utf8')), taskTypes: undefined };
+    fs.writeFileSync(env.QUEUE_CONFIG!, JSON.stringify(config));
+    expect(await names()).toEqual([]);
+    const dir = path.join(root, '.ravenseat', 'hooks', 'mine');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: [], needs: ['types'], types: { brought: { base: 'K' } } }));
+    fs.writeFileSync(env.QUEUE_CONFIG!, JSON.stringify({ ...config, hooks: { ...config.hooks, 'no-event': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] } }));
+    expect(await names()).toEqual(['brought']);
+  }, 60_000);
 });

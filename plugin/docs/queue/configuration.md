@@ -349,7 +349,8 @@ It also chooses who reviews the work and which gates run, and it can be chosen f
   The same goes for a model on the task itself that the client of the type does not take: the model of the type is used then.
 - **`reviews` replaces the reviewers of the class**, for example
   `"reviews": [{ "role": "reviewer", "client": "codex", "effort": "high" }, { "role": "reviewer-docs", "paths": ["docs/**"], "blocks": false }]`.
-  - `role` is a reviewer Ravenseat ships, or one of your own that you have approved (`ravenseat helpers`). Each role runs once for a task.
+  - `role` is a reviewer Ravenseat ships, or one of your own that you have approved (`ravenseat helpers`). To run
+    one role twice, give the second step a `name` of its own. A step whose name is also a reviewer's, or is used twice, is left out.
   - `client`, `model` and `effort` come after what the task says in `client_routes`, and before the setting `clientRoutes`. A client
     you name gets the code. One that cannot run is replaced by the one that leads the queue, as [for any reviewer](#reviews-and-triage-on-another-client).
   - With `labels`, `paths` or `mostlyPaths` the review runs only when one of them fits.

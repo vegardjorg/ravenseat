@@ -662,8 +662,8 @@ export function stateData(ctx) {
     // ROUTE-BOARD-1: who does what, from the config alone: a change made in the chat shows on the next poll.
     const routing = routingNow(fresh);
     const routingKey = JSON.stringify(routing);
-    // The user's own task types, in the key from the config in the same way (their switches are in queue.json).
-    const typesKey = JSON.stringify(fresh.taskTypes ?? null);
+    // The task types of the user and of the plugins that are on, in the key in the same way (their switches are in queue.json).
+    const typesKey = TT.hasTypes(fresh) ? JSON.stringify(TT.choices({ cfg: fresh })) : 'null';
     // AU-4: the last security audit, in the key and in the data in the same way.
     const securityAudit = securityAuditNow({ folder: ctx.FOLDER, demo: ctx.demoOn === true });
     const securityAuditKey = JSON.stringify(securityAudit);

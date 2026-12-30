@@ -965,8 +965,8 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
 
 ## Task types and reviewers
 
-A plugin can bring [task types](configuration.md#your-own-task-types) and the reviewers they use. They are not yet on the board as types
-of their own; `ravenseat types` lists them with the plugin's name.
+A plugin can bring [task types](configuration.md#your-own-task-types) and the reviewers they use. `ravenseat types` lists them with the
+plugin's name, and so does Settings > Task types on the board, where they can be turned off or copied but not changed.
 
 ```json
 "needs": ["types"],
