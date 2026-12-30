@@ -24,7 +24,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, positional, read, require } from '../context.mjs';
+import { a, BASE, branchFor, branchInfo, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, L, positional, read, require, TRACK_BASE } from '../context.mjs';
 import { gitLarge, logTime, scratchpadFor } from '../tracks.mjs';
 import { BASE_SETUP, fileAwayStop, gateRowsNow, guardBeforeMerge, HEALTH_FILE } from '../baseHealth.mjs';
 import { registerQuietly, registerReviewerDanger, registerReviewItems, registerRunning, reviewReports, unnamedFixes } from '../reviewItem.mjs';
@@ -42,6 +42,17 @@ const BH = require('./lib/baseHealth.js');
 const RI = require('./lib/reviewItems.js');
 const RH = require('./lib/logic/reviewHold.js');
 const { deliveryOf } = require('./lib/taskFields.js');
+const PRF = require('./lib/pullRequest.js');
+
+/** Why the task can not go out as a pull request (lib/pullRequest.js), from the config, its fields and its branch, or null. */
+function deliverStop(o, tip) {
+  const config = PRF.configStop(CONFIG, CLI);
+  if (config) return `STOP: ${config} Nothing was sent.`;
+  const names = tip ? git(['diff', '--name-only', `${TRACK_BASE}...${tip}`, '--']) : '';
+  if (names === null) return `STOP: ${o.id}: git could not compare its branch with ${PRF.baseName(CONFIG)}. Nothing was sent; run ${CLI} merge ${o.id} again.`;
+  const migrations = (o.migr_block != null && o.migr_block !== '') || L.migrFiles(names.split(/\r?\n/).filter(Boolean), CONFIG.migrations).length > 0;
+  return PRF.taskStop(o, { openWire: require('./lib/wiringItems.js').openItems(o), migrations, cli: CLI });
+}
 
 /** Set by cmdMerge when mergeGateKnown found no evidence for the tip: the gates run after the base gate check. */
 let gateRunPending = false;
@@ -49,6 +60,8 @@ let gateRunPending = false;
 let tipGreen = false;
 /** Set by cmdMerge when receive's deferral on this tip stands (DEFER-MERGE-1, mergeDeferred): no quick gate runs. */
 let deferred = null;
+/** Set when --force-red-gate took the merge past a red quick gate: a pull request says so. */
+let gateForced = false;
 
 /**
  * GATE-PATHS-WIRE-1 (review 18.12 H3): the newest trusted quick/full entry on `tip` for the track's quick gates, asked
@@ -635,9 +648,12 @@ async function dryRun(o) {
   const tip = gi.exists ? git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) : null;
   const resume = a.includes('--resume');
   const force = a.includes('--force');
+  const deliver = PRF.isOn(CONFIG) && !resume;
   const stops = [];
   const held = RH.mergeRefusal(o, { cli: CLI });
   if (held) stops.push(held);
+  const notOut = deliver ? deliverStop(o, tip) : resume ? null : PRF.configStop(CONFIG, CLI);
+  if (notOut) stops.push(notOut);
   const receiving = receiveRunningStop(id);
   if (receiving) stops.push(`${receiving}.`);
   if (!resume && o.status !== 'review' && !(force && ['running', 'picked'].includes(o.status)))
@@ -654,17 +670,17 @@ async function dryRun(o) {
   const reportStop = gi.exists ? reportMergeStop(o, { commits: gi.commits, state: ML.readState(FOLDER, id), cli: CLI }) : null;
   if (gi.commits === null) stops.push(`git could not count the commits of ${branch}; run ${CLI} merge ${id} again.`);
   else if (reportStop) stops.push(reportStop);
-  else if (gi.exists && gi.commits === 0 && !resume) stops.push(`${branch} has no commits ahead of ${BASE} (already merged?).`);
+  else if (gi.exists && gi.commits === 0 && !resume) stops.push(`${branch} has no commits ahead of ${deliver ? PRF.baseName(CONFIG) : BASE} (already merged?).`);
   if ((o.secret_found || L.openBlockOf(o)?.code === 'secret-found') && !a.includes('--allow-secret'))
     stops.push('receive found possible secret(s) in its commits.');
-  if (!scratchpadFor(o.scratchpad ?? null) && !a.includes('--without-fill'))
+  if (!deliver && !scratchpadFor(o.scratchpad ?? null) && !a.includes('--without-fill'))
     stops.push('merge needs --scratchpad <folder> (or QUEUE_SCRATCHPAD) for fill, or --without-fill.');
   // Ownership drift and the merge guard, as merge-track.mjs assesses them (lib/mergeGuard.js assessGuard).
   let drift = [];
   let violations = [];
   if (tip) {
     const G = require('./lib/mergeGuard.js');
-    const diff = gitLarge(['diff', '--name-status', '-z', '-M', `refs/heads/${BASE}...${tip}`]);
+    const diff = gitLarge(['diff', '--name-status', '-z', '-M', `${deliver ? TRACK_BASE : `refs/heads/${BASE}`}...${tip}`]);
     // BM-HELPER-RED-1 review (gap L1): the custom helpers' agent files are protected here too, as merge-track.mjs and
     // the batch add them, so the preview names a helper file; helpers that cannot be read are a stop (fail closed).
     let helperPaths = [];
@@ -703,14 +719,14 @@ async function dryRun(o) {
       // GATE-PATHS-WIRE-1: receive's query (trackEvidenceQuery), as mergeGateKnown asks it.
       const k = mergeGateEntry(pick, tip, { entries: GE.readStore(GE.storeFile(FOLDER)).entries, setupHash: GE.setupHash(CONFIG.gates) });
       const timeOnly = !!k && k.ok !== true && BH.timeoutOnly({ entry: k }).only;
-      const def = !k || timeOnly || k.ok !== true ? mergeDeferred(o, tip) : null;
+      const def = !deliver && (!k || timeOnly || k.ok !== true) ? mergeDeferred(o, tip) : null;
       if (k?.ok === true) gate = `green at ${short(tip)} (${k.kind}, ravenseat's own run at ${k.time}): reused, not run again`;
       else if (def && (!k || timeOnly || def.supersedes === k.id)) gate = `deferred at receive (${def.reason}): not run; the merge goes on UNVERIFIED`;
       else if (k && !timeOnly && !a.includes('--force-red-gate')) {
         gate = `red at ${short(tip)} (${k.kind}, ${k.time}): a stop, a fix round`;
         stops.push(`the quick gates were red at ${short(tip)}.`);
       } else
-        gate = (await stagedGateOn(o, { tip, branch }))
+        gate = !deliver && (await stagedGateOn(o, { tip, branch }))
           ? `no green evidence for ${short(tip)}: the quick gates would run once, on the merged tree in a staging copy, before ${BASE} moves`
           : `no green evidence for ${short(tip)}: the quick gates would run on the track tip before the merge`;
     }
@@ -732,11 +748,13 @@ async function dryRun(o) {
     const baseTip = git(['rev-parse', '-q', '--verify', `refs/heads/${BASE}`]);
     if (baseTip) baseVerdict = BH.verdict(BH.readState(HEALTH_FILE), baseTip);
   }
-  return dryPlanLines({
+  const plan = dryPlanLines({
     id, status: o.status, branch, exists: gi.exists, ahead: gi.commits ?? '?', tip, base: BASE, stops, drift, violations, gate, done,
     reviewItems, baseVerdict, partial: !!o.delivered_partial, migr: o.migr_block != null && o.migr_block !== '',
     withoutFill: a.includes('--without-fill'), cli: CLI,
   });
+  if (!deliver) return plan;
+  return [`merge.deliver is pull-request: ${CLI} merge ${id} sends ${branch} and ${PRF.isOpen(o) ? `updates #${o.pr.number}` : `opens a pull request to ${BASE}`}; nothing is merged here. The checks before it:`, ...plan];
 }
 
 /**
@@ -884,6 +902,23 @@ export async function mergeChecks() {
   }
   // A merge of a running or picked task skips receive: logged like the other overrides (lib/guardLog.js counts it).
   if (force && ['running', 'picked'].includes(o.status)) logTime(id, 'force-merged', `status ${o.status}${resume ? ', resume' : ''}`);
+  // merge.deliver pull-request (merge/pullRequest.mjs): the same checks, measured against the remote's base, and no local
+  // merge after them. A --resume finishes a local merge that began before the setting was turned on.
+  const deliver = PRF.isOn(CONFIG) && !resume;
+  const against = deliver ? TRACK_BASE : `refs/heads/${BASE}`;
+  if (deliver && branchTip) {
+    const { deliverPreflight } = await import('./pullRequest.mjs');
+    const there = await deliverPreflight({ id, o, branch, tip: branchTip, stop: () => deliverStop(o, branchTip) });
+    if (there) {
+      console.log(there);
+      lockCtl.release();
+      return null;
+    }
+  } else if (!resume) {
+    const misspelt = PRF.configStop(CONFIG, CLI);
+    if (misspelt) die(`STOP: ${misspelt} Nothing was done.`);
+    if (PRF.isOpen(o)) console.log(`NB: ${o.pr.url} is still open on GitHub, and merge.deliver is local now: ${id} is merged here all the same. Close the pull request on GitHub when it is not needed.`);
+  }
   const gi = branchInfo(branch);
   if (!gi.exists) die(`Branch ${branch} does not exist.`);
   // A count git could not make is never "no commits ahead" (an empty or merged branch).
@@ -894,7 +929,7 @@ export async function mergeChecks() {
   const reportStop = reportMergeStop(o, { commits: gi.commits, state: state0, cli: CLI });
   if (reportStop) die(`${reportStop} Nothing was done.`);
   const trackTip = branchTip;
-  let tipInBase = containsCommit(trackTip, `refs/heads/${BASE}`);
+  let tipInBase = containsCommit(trackTip, against);
   // FIXUSER-6 (FR-115): the staged merge's gates were green but its fast-forward failed: the resume lands that tested
   // merge commit (no second gate run), or says why not.
   let resumedGate = null;
@@ -924,6 +959,7 @@ export async function mergeChecks() {
         'were green in the staging copy; no new gate run. The remaining steps follow.',
     );
   }
+  if (deliver && gi.commits === 0) die(`${branch} has no commits that are not on ${PRF.baseName(CONFIG)} already. Nothing was sent.`);
   if (!resume && gi.commits === 0) {
     // A partial merge that went through (no merge state left): the branch is in base, and the task waits for the rest.
     if (tipInBase && o.status === 'review' && keepReview && !state0)
@@ -944,7 +980,7 @@ export async function mergeChecks() {
   }
   const withoutFill = a.includes('--without-fill');
   const scratch = scratchpadFor(o.scratchpad ?? null);
-  if (!scratch && !withoutFill)
+  if (!scratch && !withoutFill && !deliver)
     die('merge needs --scratchpad <folder> (or QUEUE_SCRATCHPAD) for fill, or --without-fill.');
   // The merge commit when resuming: the one the fast-forward retry just landed, else the one recorded (still in base and
   // holding the tip), otherwise the one found (H5, review 18.12: a squash commit, never the unmerged tip).
@@ -1020,7 +1056,7 @@ export async function mergeChecks() {
     {
       const QS = require('./lib/queueShare.js');
       const RV = require('./lib/repoVisibility.js');
-      const nameArgs = ['diff', '--name-only', '--diff-filter=ACMR', `refs/heads/${BASE}...${trackTip}`, '--'];
+      const nameArgs = ['diff', '--name-only', '--diff-filter=ACMR', `${against}...${trackTip}`, '--'];
       const names = git(nameArgs);
       // null is a git call that failed, never "no changed files" (FAULT-MERGE-1).
       if (names === null)
@@ -1054,9 +1090,12 @@ export async function mergeChecks() {
     gateRunPending = known?.run === true;
     // MERGE-ONCE-1: a green run on the tip lets the merged-tree run test only what the base added since the tip.
     tipGreen = !!known && !known.stop && known.run === false;
+    // A pull request says what was tested, so without a green run of ravenseat's own the gates run on the commit it holds.
+    if (deliver && !stop && !tipGreen) gateRunPending = trackGates(o, { tip: trackTip }).commands.length > 0;
     if (stop && !a.includes('--force-red-gate')) dieGateRed(id, stop, trackTip);
+    gateForced = !!stop;
     // DEFER-MERGE-1: no evidence because receive deferred the gate on this tip and setup: merge does not run it.
-    deferred = gateRunPending ? mergeDeferred(o, trackTip) : null;
+    deferred = gateRunPending && !deliver ? mergeDeferred(o, trackTip) : null;
     if (deferred) {
       gateRunPending = false;
       console.log(
@@ -1068,11 +1107,11 @@ export async function mergeChecks() {
     // were green while most tests never ran. The one test-weakening finding that stops; testWeakening.focusStop false = off.
     if (CONFIG.testWeakening?.enabled !== false && CONFIG.testWeakening?.focusStop !== false) {
       const TW = require('./lib/testWeakening.js');
-      const focusDiff = gitLarge(['diff', `${BASE}...${trackTip}`]);
+      const focusDiff = gitLarge(['diff', `${deliver ? TRACK_BASE : BASE}...${trackTip}`]);
       // A failed diff stops, also with --allow-focus: that flag is for markers someone has seen (FAULT-MERGE-1).
       if (focusDiff === null)
         die(
-          `STOP: ${id} is not merged. git diff ${BASE}...${trackTip} failed, so its tests cannot be checked for focus markers. ` +
+          `STOP: ${id} is not merged. git diff ${deliver ? TRACK_BASE : BASE}...${trackTip} failed, so its tests cannot be checked for focus markers. ` +
             `Nothing was done. Run ${CLI} merge ${id} again.`,
         );
       const focus = TW.focusHits(TW.assess(focusDiff, CONFIG.testWeakening));
@@ -1093,7 +1132,7 @@ export async function mergeChecks() {
     // the merge's own diff, so commits after receive cannot slip past it. Only with catalog.checkStop on (off by default);
     // --allow-catalog is the owner's, logged.
     if (require('./lib/catalog.js').setupOf(CONFIG).checkStop) {
-      const rules = catalogRulesFor(id, gitLarge(['diff', `${BASE}...${trackTip}`]) ?? '');
+      const rules = catalogRulesFor(id, gitLarge(['diff', `${deliver ? TRACK_BASE : BASE}...${trackTip}`]) ?? '');
       for (const l of rules.lines) console.log(l);
       const catalogStop = require('./lib/catalogChecks.js').mergeStop(rules.result, { id, cli: CLI });
       if (catalogStop && !a.includes('--allow-catalog')) ownerStop(id, catalogStop);
@@ -1161,7 +1200,8 @@ export async function mergeChecks() {
   // base fix task or --force-red-base (logged); an unknown verdict (the tip moved since the last check) is checked first.
   // `wasRed` is the red record the merge goes on despite, so the record after it keeps the merge that made it red.
   // A resume does not ask: the merge is in already, and the base gate on it is one of the steps that are left.
-  const wasRed = resume ? null : guardBeforeMerge({ id, force: a.includes('--force-red-base'), folder: scratch ?? FOLDER });
+  // Nor does a pull request: nothing lands on the local base, and the team's own checks judge the remote one.
+  const wasRed = resume || deliver ? null : guardBeforeMerge({ id, force: a.includes('--force-red-base'), folder: scratch ?? FOLDER });
   // gateEvidence.mode own and external with no evidence for the tip (mergeGateKnown above): the quick gates run now in
   // the track's worktree, before the merge. Red: a fix round, never a merge.
   // JAM-1: a run stopped only by the time budget again: the merge goes on unverified (mergeSteps prints the UNVERIFIED line
@@ -1170,7 +1210,7 @@ export async function mergeChecks() {
   // MERGE-ONCE-1: with the merged-tree run (stagedGateOn) the tip run is dropped: that one run decides, before the base
   // moves. A red receive run on the same tip has already stopped above (mergeGateKnown, no run).
   // DEFER-MERGE-1: a deferred gate is not run in the staging copy either.
-  const staged = resume || deferred ? false : await stagedGateOn(o, { tip: trackTip, branch });
+  const staged = resume || deferred || deliver ? false : await stagedGateOn(o, { tip: trackTip, branch });
   if (!resume && gateRunPending && staged)
     console.log(
       `No gate evidence for ${String(trackTip).slice(0, 12)} under this gate setup: the quick gates run once, on the ` +
@@ -1183,7 +1223,7 @@ export async function mergeChecks() {
     if (unverified)
       console.log(
         `The quick gates on ${String(trackTip).slice(0, 12)} stopped at the time budget again (${unverified.budgetSec} s) ` +
-          `with no failed test: ${id} is merged unverified.`,
+          `with no failed test: ${id} is ${deliver ? 'sent' : 'merged'} unverified${deliver ? ', and the pull request says so' : ''}.`,
       );
   }
   // The done command (lib/doneCheck.js) once more before the merge, unless the last run was green on this exact tip with
@@ -1191,6 +1231,7 @@ export async function mergeChecks() {
   // B2 follow-up: under gateEvidence.mode own and external the skip rests on ravenseat's own done entry in the evidence
   // store (runDoneCommand writes it), never on done_check in queue.json, which a track can write. Under off, done_check
   // decides as before.
+  let doneRan = false;
   // A resume does not run it (RACE-1), as the base gate and the quick gates above: the merge is in already, and
   // merge-track may have removed the worktree the command must run in (runDoneCommand then stops for nothing).
   if (!resume && typeof o.done_when === 'string' && o.done_when.trim()) {
@@ -1205,6 +1246,7 @@ export async function mergeChecks() {
       const known = mergeDoneEntry(GE.readStore(GE.storeFile(FOLDER)).entries, { tip: tipNow, command, task: id });
       if (known?.ok === true) skip = `${known.step}, ravenseat's own run at ${known.time}`;
     }
+    doneRan = !!skip;
     if (skip) console.log(`Done command green at ${String(tipNow).slice(0, 12)} (${skip}); not run again.`);
     else {
       const check = runDoneCommand(o, { branch, scratch, step: 'merge' });
@@ -1228,10 +1270,13 @@ export async function mergeChecks() {
           return null;
         });
         if (!check.ok) doneCommandRed(id, check, { scratch });
+        doneRan = true;
       }
     }
   }
+  const gate = gateForced ? 'red' : unverified ? 'unfinished' : tipGreen || gateRunPending ? 'green' : 'off';
   return {
+    deliver, doneRan, gate,
     id, resume, allowGuard, lockCtl, o, branch, trackTip, state0, keepReview, restLine, withoutFill, scratch, resumeCommit,
     beforeMerge, wasRed, unverified, staged, tipGreen, deferred: resume ? null : deferred, resumedGate,
   };

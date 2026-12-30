@@ -21,7 +21,7 @@ import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import {
   a, autoCleanFocus, BASE, branchFor, branchInfo, CE, CH, CONFIG, CLI, commitsText, cut, die, edit, focusCleanOut, FOLDER, git, GIT_ROOT, gitRead, HERE, L, MAIN_TREE, MIGR,
   missionFile, parallelWarning, positional, pulseCursor, read, readCursor, readMission, require, startCheckLines, TIME_LOG, uncommittedPaths, val, values,
-  WIDTH, writeExternalWarning,
+  TRACK_BASE, WIDTH, writeExternalWarning,
 } from './context.mjs';
 import {
   attemptRows, dailyUsageFor, findGone, findTranscript, findWithoutAgent, loadSlotsLine, logStart, makeTrackBlocks, markStarted, measureLoad, readTimeLog,
@@ -38,6 +38,7 @@ import { roundHintLines } from './events.mjs';
 import { fixedByOwnReviewer, ownerRouteCauses, registerQuietly } from './reviewItem.mjs';
 import { tryAutoCloudSend } from './cloudParts.mjs';
 import { loggedOwnerLine } from './owner.mjs';
+import { fetchBase } from './autoPush.mjs';
 
 // The accepted git baseline: recorded silently on first use, before anything starts (lib/gitSurfaceBaseline.js).
 const GB = require('./lib/gitSurfaceBaseline.js');
@@ -121,7 +122,7 @@ function ensureLaunchWorktree(d, worktreeMap = null, cfg = CONFIG) {
   if (fs.existsSync(wt)) return { worktree: wt, error: null };
   fs.mkdirSync(path.dirname(wt), { recursive: true });
   const exists = git(['rev-parse', '-q', '--verify', `refs/heads/${branch}`]) != null;
-  const args = exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '-b', branch, wt, d.base_sha ?? BASE];
+  const args = exists ? ['worktree', 'add', wt, branch] : ['worktree', 'add', '--no-track', '-b', branch, wt, d.base_sha ?? TRACK_BASE];
   const r = spawnSync('git', args, { cwd: GIT_ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL', windowsHide: true });
   if (r.status !== 0) return { worktree: wt, error: `git worktree add failed: ${String(r.stderr || r.stdout || r.error?.message || '').trim()}` };
   if (worktreeMap) worktreeMap.set(branch, wt);
@@ -513,8 +514,14 @@ export function cmdNext() {
  * under git cannot be made by init; tests run start against a copy of the queue). `fill` always needs the commit.
  */
 function baseCommitOrDie({ lenient = false } = {}) {
-  const head = git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]);
+  const remoteBase = require('./lib/pullRequest.js').isOn(CONFIG);
+  if (remoteBase) {
+    const why = fetchBase({ root: GIT_ROOT, folder: FOLDER, cfg: CONFIG });
+    if (why) console.log(`NB: ${TRACK_BASE} could not be fetched (${why}); the new work starts from the one fetched last.`);
+  }
+  const head = git(['rev-parse', '--verify', '-q', `${TRACK_BASE}^{commit}`]);
   if (head) return head;
+  if (remoteBase) refuse(`${TRACK_BASE} is not here, and with merge.deliver pull-request new work starts from it. Run git fetch ${CONFIG.remote || 'origin'}, then start again. Nothing was started.`);
   const inTree = git(['rev-parse', '--is-inside-work-tree']) === 'true';
   if (!inTree && lenient) return null;
   const anyCommit = inTree && git(['rev-parse', '--verify', '-q', 'HEAD^{commit}']);
@@ -1784,7 +1791,7 @@ export function cmdPick() {
   // SCRATCH-OUT-TEMP: as every track, a hand run has its prompt in the scratchpad and its work folder (the attempt's report,
   // which the other client writes itself) under workRootFor: with no scratchpad named, the data folder and the temp folder.
   const scratchNow = scratchpadFor(handRun ? before.scratchpad : null);
-  const pickHead = handRun ? git(['rev-parse', '--verify', '-q', `${BASE}^{commit}`]) || null : null;
+  const pickHead = handRun ? git(['rev-parse', '--verify', '-q', `${TRACK_BASE}^{commit}`]) || null : null;
   const pickRows = handRun ? attemptRows([before]) : [];
   const place = handRun ? handWorktree(id, branchFor(id), pickHead) : null;
   const r = edit((queue) => {
@@ -1827,7 +1834,7 @@ export function cmdPick() {
       'Next step (the same protocol as a queue track: own worktree, common protocol, gates and review by class):',
       g.exists
         ? `  1. Worktree on the existing branch (${commitsText(g.commits)}${g.commits == null ? ', base' : ' ahead of'} ${BASE}): git worktree add ${wt} ${o.branch}`
-        : `  1. Worktree: git worktree add ${wt} -b ${o.branch} ${BASE}`,
+        : `  1. Worktree: git worktree add ${TRACK_BASE === BASE ? '' : '--no-track '}${wt} -b ${o.branch} ${TRACK_BASE}`,
       `  2. The mission: ravenseat trackFile ${id} --out <scratch>/queue-track.md; make-queue-common.mjs --out <scratch>/queue-common.md;`,
       `     make-mission.mjs --common <scratch>/queue-common.md --track <scratch>/queue-track.md --head <HEAD>`,
       `  3. In the worktree: ${require('./lib/projectRoot.js').cliCommand({ fromWorktree: true })} prepare-track ${id} --branch ${o.branch} --scratchpad "<scratch>"`,
@@ -2474,7 +2481,7 @@ export function cmdResume() {
   // FIXROUND-META-1: when --root-cause was omitted on a fix round, infer deterministic root cause keys from open review
   // items, findings text, single-sided mirror-file diffs, and red check tails (tagged rootCauseSource: 'inferred').
   if (reason === 'fix' && !rootKeys.length) {
-    const diffNames = String(git(['-c', 'core.quotepath=off', 'diff', '--name-only', `${BASE}...${branch}`]) ?? '')
+    const diffNames = String(git(['-c', 'core.quotepath=off', 'diff', '--name-only', `${TRACK_BASE}...${branch}`]) ?? '')
       .split(/\r?\n/)
       .filter(Boolean);
     inferredRoot = require('./lib/fixRound.js').inferRootCauses({
@@ -2698,8 +2705,8 @@ export function cmdResume() {
     original = L.trackBlock(o, queue, { text: '', catalog: null, mark });
   }
   const trackId = `${id}-r${round}`;
-  const head = git(['rev-parse', BASE]);
-  if (!head) die(`Could not find baseBranch ${BASE} in the main tree (git rev-parse ${BASE}).`);
+  const head = git(['rev-parse', TRACK_BASE]);
+  if (!head) die(`Could not find baseBranch ${TRACK_BASE} in the main tree (git rev-parse ${TRACK_BASE}).`);
   const trackFile = path.join(scratch, `queue-track-${trackId}.md`);
   // cx0 follow-up: one protocol file per client (queue-common-<client>.md), so a Codex round and a Claude round in the
   // same scratchpad never write or read the same file (lib/clients/index.js commonFileName).

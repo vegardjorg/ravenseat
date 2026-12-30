@@ -267,6 +267,7 @@ const TIPS = Object.freeze({
   'approvals.ask': 'On: Claude Code asks you before the main session overrides a guard (--allow-*, --force*, --by owner and the like). Off: your yes in the chat counts. Default: off.',
   'push.mode': 'Who pushes the base branch: owner (only when you say push), threshold (when a batch is ready) or per-merge (after each merge). Default: owner.',
   'push.pr': 'draft: push-check points to ravenseat pr, one draft pull request per batch after a preview and your yes. off: it does not, but the command works when you ask. Default: off.',
+  'merge.deliver': 'local: merge into the local base. pull-request: send the task\'s branch and open one ready PR on GitHub, never merged by Ravenseat. Choosing it is your yes to these. Default: local.',
   'push.ciWatch': 'github: after a batch push the CI runs are followed, and a failure becomes a fix task. off: nothing is followed. Default: off.',
   'push.ciProof': 'On: a tip where every workflow in push.ciProofWorkflows already finished green counts as the full gate. Off: only a local full gate or delta proof counts. Default: off.',
   'push.ciProofWorkflows': 'The GitHub workflow names whose runs must be green on exactly the tip for the CI proof. Empty: no CI proof. Default: none.',
@@ -404,6 +405,8 @@ const CORE = Object.freeze([
   'secretScan.enabled', 'secretScan.atReceive', 'deployCommands', 'approvals.ask', 'approvals.overrideWord', 'protectedPaths',
   // Push: what is checked before data leaves the machine, and the database.
   'push.mode', 'push.pr', 'push.ciWatch', 'push.ciProof', 'push.ciProofWorkflows', 'push.prepushRequired', 'migrations.folder',
+  // PR-FLOW-1: how a finished task leaves the machine, so it is chosen here and on the board.
+  'merge.deliver',
   // Review: who reviews, and which classes get the plan review.
   'helpers', 'planReview.classes', 'review.classK',
   // Board and talk.

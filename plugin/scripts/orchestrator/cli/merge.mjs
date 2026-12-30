@@ -59,6 +59,7 @@ import { logEvent } from './events.mjs';
 const BM = require('./lib/batchMerge.js');
 const RH = require('./lib/logic/reviewHold.js');
 const ME = require('./lib/mergedExit.js');
+const PRF = require('./lib/pullRequest.js');
 
 // Exported from here before the split; kept so the import path stays.
 export { controlFileLines, outsideCliLines } from './merge/receiveChecks.mjs';
@@ -97,9 +98,17 @@ export async function cmdMerge() {
       process.exit(held.code);
     }
   }
+  // One pull request per task. A local batch that was cut off before the setting was turned on can still be finished.
+  if (parsed.batch && PRF.isOn(CONFIG) && !a.includes('--resume'))
+    die(`merge --batch merges locally, and merge.deliver is pull-request here: deliver each task with ${CLI} merge <id>. Nothing was done.`);
   if (parsed.batch) return cmdMergeBatch();
   const checked = await mergeChecks();
   if (!checked) return;
+  if (checked.deliver) {
+    await (await import('./merge/pullRequest.mjs')).deliverPullRequest(checked);
+    checked.lockCtl.release();
+    return;
+  }
   const ran = await mergeSteps(checked);
   if (!ran) return;
   // WAIT-EXIT-1: a merge that landed but stopped at the done step (open wiring or review items) is not a failed merge. It
@@ -551,6 +560,7 @@ function planVerdict(chain, setup, say = (l) => console.log(l)) {
  * @returns {{ ids: string[], line: string }|null}
  */
 export function batchPulseItem(queue, { entries = null } = {}) {
+  if (PRF.isOn(CONFIG)) return null; // merge --batch is refused there (cmdMerge)
   try {
     const use = L.spaceUse(queue);
     const tasks = queue.tasks ?? [];

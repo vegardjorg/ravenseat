@@ -20,6 +20,7 @@ const LS = require('../loadSlots.js');
 const UL = require('../usageLimit.js');
 const { dataFolder } = require('../queueConfig.js');
 const { withSlots } = require('../pluginDecide.js');
+const { isOpen } = require('../pullRequest.js');
 
 /**
  * The review WIP limit in effect (JAM-3): `limits.maxReview` when the queue sets it ("off" is stored as null: no limit),
@@ -465,7 +466,8 @@ function spaceUse(queue, { now = Date.now(), busy } = {}) {
   // park, an idle merged partial) frees its per-domain and DB slot, as it frees its review slot (inReview below).
   const { releasedNow } = require('./conflicts.js');
   const slotOwners = owners.filter((o) => !RH.heldInReview(o, now) && !releasedNow(o, now));
-  const inReview = tasks.filter((o) => reviewHolder(o) && !RH.heldInReview(o)).map((o) => o.id);
+  // A task with an open pull request waits for the team, for days maybe: it takes no review slot.
+  const inReview = tasks.filter((o) => reviewHolder(o) && !RH.heldInReview(o) && !isOpen(o)).map((o) => o.id);
   const maxReview = maxReviewFor(own);
   const reviewFull = maxReview != null && inReview.length >= maxReview;
   const takesSlot = g.reviewTakesSlot !== false;

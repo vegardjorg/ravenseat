@@ -406,6 +406,7 @@ describe('the weakening rows from the design', () => {
     ['testWeakening.focusStop', false],
     ['baseGate.enabled', false],
     ['push.mode', 'threshold'],
+    ['merge.deliver', 'pull-request'],
     ['push.controlsWarning', false],
     ['claudeFingerprint', false],
     ['controlFiles.guard', false],
@@ -816,7 +817,7 @@ describe('loadGuard.minFreeDiskGb (FR-22)', () => {
 // (read, never listed). The ratchet: the public count may only go down. A cut that removes a public row lowers the
 // number here in the same commit; raising it needs the owner's yes.
 // GUARD-RETIRE-B5b (owner answer GUARD-REGISTRY-2-COST, 14.12): the retired cost guard's public row left: 47 -> 46.
-const PUBLIC_MAX = 51; // +1 ISSUE-CHECK-1 (owner 30.12, "1-7 som anbefalt": show the switch): issues.check.enabled // +1 OVERRIDE-1 (mission mark om-eb1ed54bc421: "the word can be changed on the board"): approvals.overrideWord // +1 REVIEW-K-OPTION-1 (mission mark om-c114646d03e9: "in the board and ravenseat settings"): review.classK // +2 ISSUES-POLL-1 (owner 18.12, "a setting, open and reachable on the board"): issues.poll.enabled and .interval // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
+const PUBLIC_MAX = 52; // +1 PR-FLOW-1 (mission mark om-65d7f7307bf0, goal 1: the setting in the settings registry; `settings prune` would remove an internal key): merge.deliver // +1 ISSUE-CHECK-1 (owner 30.12, "1-7 som anbefalt": show the switch): issues.check.enabled // +1 OVERRIDE-1 (mission mark om-eb1ed54bc421: "the word can be changed on the board"): approvals.overrideWord // +1 REVIEW-K-OPTION-1 (mission mark om-c114646d03e9: "in the board and ravenseat settings"): review.classK // +2 ISSUES-POLL-1 (owner 18.12, "a setting, open and reachable on the board"): issues.poll.enabled and .interval // +1 owner 15.12: push.prepushRequired, the on/off switch for the pre-push block
 
 describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () => {
   it(`the ratchet: at most ${PUBLIC_MAX} public settings`, () => {
