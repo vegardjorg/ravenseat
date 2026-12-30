@@ -3,7 +3,7 @@
 // says, so the tests hold the limits in code: the tools, the files, the fields, the counts, and that no issue disappears.
 // No process is started: git and the client are given in.
 // =============================================================
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -252,8 +252,14 @@ describe('the files a reader gets (acceptance 2)', () => {
   it('are without every name the Claude client keeps closed: one list for both', () => {
     const names = CL.clientFor('claude').secretNames as string[];
     expect(names).toEqual(expect.arrayContaining(['.env', '*.pem', 'secrets*.yml', 'credentials*.json']));
-    const files = names.map((n) => `a/${n.replaceAll('*', 'x-1')}`);
+    const files = names.map((n) => `a/${n.replaceAll('*', 'x-1').replace(/\[.*?\]/g, '-')}`);
     expect(IC.readableFiles([...files, 'a/secretScan.js'].map((f) => row(f)).join(''), {})).toEqual(['a/secretScan.js']);
+  });
+
+  it('are without a data file with secret(s) or credential(s) as a word anywhere in its name; other files stay', () => {
+    const closed = ['k8s/db-secret.yaml', 'secret-prod.yml', 'credential-prod.json', 'secrets-prod.properties', 'app_Secret_eu.toml', 'my.credential.ini', 'db-secrets-eu.json', 'prod credentials old.yaml'];
+    const open = ['src/secretStore.js', 'src/db-secret.js', 'secretary.json', 'docs/secret-handling.md', 'accreditation.yaml'];
+    expect(IC.readableFiles([...closed, ...open].map((f) => row(f)).join(''), {})).toEqual(open);
   });
 
   it('are removed at the next round when the process that made them is gone', () => {
@@ -410,6 +416,40 @@ describe('the limits of a day (acceptance 4)', () => {
     expect(r.results.map((x: Any) => x.outcome)).toEqual(['error', 'error', 'checked', 'error', 'error', 'error']);
     expect(r.ended).toContain('Not tried: 6');
     expect((await round(honest(), { ids: ['github:1'] })).results).toMatchObject([{ outcome: 'checked' }]);
+  });
+
+  describe.each([['error', { code: 1 }], ['no-answer', { silent: true }]])('three in a row that end as %s', (outcome, how) => {
+    /** A round over six issues, the first three of one author: the first `n` runs fail this way. */
+    const failing = async (n: number, over: Any = {}) => {
+      fetched([1, 2, 3, 4, 5, 6].map((i) => gh(i, { author: i < 4 ? 'Same' : 'other' })));
+      let left = n;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const r = round({ transport: (o: Any) => (left-- > 0 ? model([init()], how) : honest()).transport(o) }, over);
+        await vi.advanceTimersByTimeAsync(HOUR);
+        return await r;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    it('from one author do not end the round for the others', async () => {
+      const r = await failing(3);
+      expect(r.results.map((x: Any) => x.outcome)).toEqual([outcome, outcome, outcome, 'checked', 'checked', 'checked']);
+      expect(r.ended).toBeUndefined();
+      expect(page().counts).toEqual({ failed: 3, checked: 3 });
+    });
+
+    it('from two authors end it', async () => {
+      const r = await failing(6);
+      expect(r.results.map((x: Any) => x.outcome)).toEqual([outcome, outcome, outcome, outcome]);
+      expect(r.ended).toContain('Not tried: 2');
+    });
+
+    it('do not get their second author from an issue whose text could not be fetched', async () => {
+      const r = await failing(3, { fetchText: async (x: Any) => (x.key === '4' ? null : { text: 't' }) });
+      expect(r.results.map((x: Any) => x.outcome)).toEqual([outcome, outcome, outcome, 'no-text', 'checked', 'checked']);
+    });
   });
 
   it('issues whose text makes the reader fail do not end the round for the others', async () => {

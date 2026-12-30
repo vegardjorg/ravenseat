@@ -356,12 +356,17 @@ const reviewReady = () => ({ ok: true, reason: null });
 
 /**
  * Files with secrets by their names, closed wherever they are in the project (lib/ownedFilesAdd.js TRACK_SECRET_FILE; board.key is one of them).
- * Exported as secretNames: the copy a reader gets (lib/issueCheck.js) is made without them.
+ * Exported as secretNames: the copy a reader gets (lib/issueCheck.js) is made without them. A data file is one when secret(s) or
+ * credential(s) stands as a word anywhere in its name; secretStore.js and secretary.json are not.
  */
+const SEP = '[-_. ]';
+const DATA_FILES = ['json', 'yml', 'yaml', 'toml', 'ini', 'properties'];
+const wordIn = (word, ext) => [`${word}.${ext}`, `${word}${SEP}*.${ext}`, `*${SEP}${word}.${ext}`, `*${SEP}${word}${SEP}*.${ext}`];
 const SECRET_NAMES = [
   '.env', '.env.*', '*.env', '.envrc', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', 'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*',
   '.npmrc', '.netrc', '.pypirc', '.git-credentials', '.pgpass', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs',
-  'credentials', ...['json', 'yml', 'yaml', 'toml', 'ini'].flatMap((x) => [`secret.${x}`, `secrets*.${x}`, `*secrets.${x}`, `credentials*.${x}`, `*credentials.${x}`]),
+  'credentials',
+  ...DATA_FILES.flatMap((x) => ['secret', 'credential'].flatMap((w) => [...wordIn(w, x), `${w}s*.${x}`, `*${w}s.${x}`, `*${SEP}${w}s${SEP}*.${x}`])),
 ];
 
 /**

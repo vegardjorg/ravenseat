@@ -311,11 +311,12 @@ ravenseat issues every linear 3h             # how often a plugin's source is fe
 then says what kind it is, how severe, if it is real or already fixed, and where in the code. It runs after a fetch that brought something
 new, and when you press **Check now** (`ravenseat issues check [<n>]`). It uses your own Claude quota, and the page shows what one check costs.
 
-- **What it can do:** read, in a copy of the files git tracks on your main branch, and nothing else. Paths in `privatePaths`, files whose name
-  says key, secrets or credentials, and the settings and rule files of Claude Code and other clients are not in the copy. No git filter runs
+- **What it can do:** read, in a copy of the files git tracks on your main branch, and nothing else. Paths in `privatePaths`, key files, data
+  files (such as `.yaml` or `.json`) with secret or credential as a word in the name, and the settings and rule files of Claude Code and other clients are not in the copy. No git filter runs
   for it, so a file under git-crypt or Git LFS is there only as git stores it. It needs Claude Code; no other client is proven to be held to reading only.
 - **How often:** at most 20 a day, 3 a day from one author and one a day per issue. **Check now** on one issue goes past the last two.
-  An issue whose text cannot be fetched is none of the 20. After three failures in a row (no text, or a client that fails) the round ends, and the rest wait for the next one.
+  An issue whose text cannot be fetched is none of the 20. After three failures in a row the round ends, and the rest wait for the next one.
+  When it is the client that fails, they must be from at least two authors, so that one alone cannot hold up the others.
 - **What it changes:** nothing but what the page says. It can lift an issue to the top, and never hides, closes or moves one down. A stranger
   can write an issue that fools a model, so read an issue yourself before you act on it.
 - **An issue that tries to steer the model** stays in its place with a link and one line that says so. Nothing the model wrote about it is

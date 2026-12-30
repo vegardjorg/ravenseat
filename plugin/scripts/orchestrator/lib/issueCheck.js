@@ -66,11 +66,19 @@ const STOPPED = new Set(['not-read-only', 'tool', 'calls', 'time']);
 /** The next issue would end the same way, so the round ends. */
 const ENDS_ROUND = new Set(['day', 'quota', 'not-signed-in', 'no-start', 'no-copy', 'no-reader']);
 /**
- * Signs of a source or a client that is down: this many of them in a row end the round, so an outage does not use up the day.
+ * Signs of a source or a client that is down: this many of them in a row end the round (isDown), so an outage does not use up the day.
  * What the text of an issue can bring about at will (time, calls, tool, answer) is not one of them: three such issues would hold back the rest.
  */
 const DOWN = new Set(['no-text', 'error', 'no-answer']);
 const DOWN_MAX = 3;
+/**
+ * Do these failures in a row ({ outcome, author } of each) say that the source or the client is down? A text can also make a run
+ * fail or say nothing, so those count only when they come from two authors: one alone cannot end the round for the others.
+ */
+function isDown(row) {
+  if (row.length < DOWN_MAX) return false;
+  return row.slice(-DOWN_MAX).every((r) => r.outcome === 'no-text') || new Set(row.filter((r) => r.outcome !== 'no-text').map((r) => r.author)).size > 1;
+}
 const DOWN_WHY = `the last round ended after ${DOWN_MAX} failures in a row, so it waits for the next one`;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -106,12 +114,12 @@ const CLIENT_FILES = /(^|\/)(\.claude|\.claude-plugin|\.agents?|\.codex|\.gemini
 
 /**
  * Does this path name a file with secrets? By the names the clients themselves keep closed (secretNames of an adapter, the one
- * list; `*` stands for any characters of the name), and by lib/grantDecision.js isSecretFile.
+ * list; `*` stands for any characters of the name, `[…]` for one of those in it), and by lib/grantDecision.js isSecretFile.
  */
 function secretTest() {
   const names = require('./clients/index.js').adapters.flatMap((a) => a.secretNames ?? []);
   if (!names.length) throw new Error('no list of secret file names');
-  const some = names.map((n) => n.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*'));
+  const some = names.map((n) => n.replace(/\[[^\]]+\]|[*.+?^${}()|[\]\\]/g, (m) => (m === '*' ? '[^/]*' : m.length > 1 ? m : `\\${m}`)));
   const named = new RegExp(`(^|/)(${some.join('|')})$`, 'i');
   const { isSecretFile } = require('./grantDecision.js');
   return (p) => named.test(p) || isSecretFile(p);
@@ -536,17 +544,17 @@ async function runRound({ folder, config, sources, ids = null, fetchText, makeCo
       changeRuns(folder, (d) => void Object.assign(d, { noCopy: !tree, down: false }));
       if (!tree) return { outcome: 'no-copy', why: WHY['no-copy'], results };
     }
-    let inRow = 0;
+    let inRow = [];
     for (const item of items) {
       const r = await checkItem({ folder, tree, item, fetchText, transport, now, config, found, byHand: Boolean(ids) });
       results.push({ id: ST.idOf(item.source, item.key), outcome: r.outcome, ...(r.why ? { why: r.why } : {}) });
       if (ENDS_ROUND.has(r.outcome)) break;
       // One that a limit held back says nothing of the source or the client.
-      if (DOWN.has(r.outcome)) inRow += 1;
-      else if (!['item', 'author', 'running'].includes(r.outcome)) inRow = 0;
-      if (inRow < DOWN_MAX || results.length === items.length) continue;
+      if (DOWN.has(r.outcome)) inRow.push({ outcome: r.outcome, author: authorOf(item) });
+      else if (!['item', 'author', 'running'].includes(r.outcome)) inRow = [];
+      if (!isDown(inRow) || results.length === items.length) continue;
       changeRuns(folder, (d) => void (d.down = true));
-      return { outcome: 'done', ended: `the round ended after ${DOWN_MAX} failures in a row (the last: ${r.why}). Not tried: ${items.length - results.length}`, results };
+      return { outcome: 'done', ended: `the round ended after ${inRow.length} failures in a row (the last: ${r.why}). Not tried: ${items.length - results.length}`, results };
     }
     return { outcome: 'done', results };
   } finally {
