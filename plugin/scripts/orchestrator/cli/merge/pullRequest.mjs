@@ -13,7 +13,7 @@
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-import { BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, PREFIX, REMOTE, require, TRACK_BASE } from '../context.mjs';
+import { a, BASE, CLI, CONFIG, die, edit, FOLDER, git, GIT_ROOT, HERE, L, PREFIX, REMOTE, require, TRACK_BASE, val } from '../context.mjs';
 import { cleanError, fetchBase, gitIn, PUSH_TIMEOUT_MS, shareDetail, surfaceStop } from '../autoPush.mjs';
 import { logTime } from '../tracks.mjs';
 import { openPrs, refuseOutside, repoOrStop, visibilityOf } from '../ghWrite.mjs';
@@ -22,6 +22,7 @@ import { ghRunner } from '../ghRun.mjs';
 const AP = require('./lib/autoPush.js');
 const GI = require('./lib/githubIssues.js');
 const GO = require('./lib/ghOutbound.js');
+const PB = require('./lib/pushBatch.js');
 const PRF = require('./lib/pullRequest.js');
 const SS = require('./lib/secretScan.js');
 
@@ -47,8 +48,8 @@ function openPrOrStop({ id, run, repo, branch, state }) {
 
 /**
  * The cheap reasons to stop, before any gate runs: the wrong place, no GitHub repo, no answer from the remote or gh, and
- * commits that are only on the local base. Nothing is changed but the remote-tracking base. `stop` judges the task
- * itself (mergeChecks deliverStop), after the fetch it compares with.
+ * commits that are only on the local base, and what may not leave the machine. Nothing is changed but the remote-tracking
+ * base and the owner's yes to a secret finding. `stop` judges the task itself (mergeChecks deliverStop), after the fetch.
  * @returns {Promise<string|null>} what to say when this very commit is in the open pull request already
  */
 export async function deliverPreflight({ id, o, branch, tip, stop }) {
@@ -73,7 +74,12 @@ export async function deliverPreflight({ id, o, branch, tip, stop }) {
         `Take them out in a fix round (git rebase --onto ${PRF.baseName(CONFIG)} ${BASE} ${branch}), or get them onto ${PRF.baseName(CONFIG)} first. Nothing was sent.`,
     );
   const pr = openPrOrStop({ id, run: await ghRunner(), repo, branch, state: 'Nothing was sent.' });
-  if (!PRF.isSent(o, tip)) return null;
+  if (!PRF.isSent(o, tip)) {
+    // Also before the gates: a finding is told at once, and the owner's yes to one is taken here.
+    const from = git(['rev-parse', '-q', '--verify', `${TRACK_BASE}^{commit}`]);
+    if (from && outboundOrStop({ id, branch, tip, from, ask: true })) liftReceiveSecret(id, o);
+    return null;
+  }
   if (pr) return `${LABEL} ALREADY OPEN: ${id}: ${pr.url} holds ${branch} at ${tip.slice(0, 12)}. Nothing new to send; your team reviews and merges it on GitHub.`;
   // Merged or closed over there: the same commit must not come back as a second pull request.
   die(
@@ -95,11 +101,44 @@ function guardsOrStop({ id, branch, tip, allowGuard }) {
     die(`${LABEL}: ${id}: the merge guards ${r.error ? `did not finish (${r.error.message})` : 'stopped it (see above)'}. Nothing was sent.`, r.status || 1);
 }
 
-/** What may not leave the machine: private files and secrets in any commit the pull request would carry. */
-function outboundOrStop({ id, branch, tip, from }) {
+/**
+ * Takes the owner's yes that these findings are a false alarm, given on this very call: --allow-secret --by owner, their
+ * line in --owner-said, and in --reading the code of what was shown, so it never covers a finding nobody saw. An agent is
+ * denied the flag (lib/pushGuard.js). True when it was given and is kept for this commit.
+ */
+function takeSecretYes({ id, scan, tip, code }) {
+  const { raw, reading } = require('./lib/approval/ownerSaid.js').splitSaid(process.argv.slice(2));
+  if (!a.includes('--allow-secret') || val('--by') !== 'owner' || !raw || !String(reading ?? '').includes(code)) return false;
+  if (!PB.recordSecretYes({ cfg: CONFIG, folderOf: () => FOLDER, result: scan, tip }))
+    die(`${LABEL}: ${id}: the owner's answer to ${code} could not be saved in ${FOLDER}. Nothing was sent; run the same command again.`);
+  logTime(id, 'secret-overridden', `tip ${tip.slice(0, 12)}: ${code}, ${SS.holdFound(scan)}`);
+  console.log(`WARNING: --allow-secret: ${code} counts as a false alarm on the owner's word, for ${tip.slice(0, 12)} only; logged as "secret-overridden".`);
+  return true;
+}
+
+/** The owner's yes covers the same commit's record from receive too, so that stop is lifted as `ravenseat unblock` does. */
+function liftReceiveSecret(id, o) {
+  if (!o.secret_found && L.openBlockOf(o)?.code !== 'secret-found') return;
+  const lift = (t) => {
+    delete t.secret_found;
+    if (L.openBlockOf(t)?.code === 'secret-found') L.closeBlock(t);
+  };
+  edit((queue) => {
+    const t = queue.tasks.find((x) => x.id === id);
+    if (t) lift(t);
+  });
+  lift(o); // the caller judges this copy
+}
+
+/**
+ * What may not leave the machine: private files and secrets in any commit the pull request would carry. True when only the
+ * owner's recorded yes let the findings through. `ask`: before the gates, where this call's own yes is taken; the check
+ * right before the push only reads the record.
+ */
+function outboundOrStop({ id, branch, tip, from, ask = false }) {
   const kept = shareDetail({ root: GIT_ROOT, folder: FOLDER, cfg: CONFIG, from, to: tip });
   if (kept) die(`${LABEL}: ${id}: ${kept} Nothing was sent.`);
-  if (CONFIG.secretScan?.enabled === false) return;
+  if (CONFIG.secretScan?.enabled === false) return false;
   let scan;
   try {
     scan = SS.scanRange({ cwd: GIT_ROOT, from, to: tip, setup: CONFIG.secretScan });
@@ -107,12 +146,20 @@ function outboundOrStop({ id, branch, tip, from }) {
     scan = { hits: [], incomplete: String(e?.message ?? e).split('\n')[0] };
   }
   if (scan.incomplete) die(`${LABEL}: ${id}: the secret scan did not finish (${scan.incomplete}). Nothing was sent; run ${CLI} merge ${id} again.`);
-  if (!scan.hits.length || require('./lib/pushBatch.js').secretYesRecorded({ folder: FOLDER, result: scan, tip })) return;
-  const more = scan.hits.length > 5 ? ` and ${scan.hits.length - 5} more` : '';
+  if (!scan.hits.length) return false;
+  if (PB.secretYesRecorded({ folder: FOLDER, result: scan, tip })) return true;
+  // A yes covers only what was shown, so all of it is shown; a list too long for that has no yes.
+  const found = SS.holdFound(scan);
+  const code = SS.holdCode(scan, tip);
+  if (ask && found !== null && takeSecretYes({ id, scan, tip, code })) return true;
+  const shown = found ?? `${scan.hits.slice(0, 5).map(SS.hitText).join(', ')} and ${scan.hits.length - 5} more`;
   die(
-    `${LABEL}: ${id}: possible secret(s) in its commits: ${scan.hits.slice(0, 5).map(SS.hitText).join(', ')}${more}. Nothing was sent. ` +
-      `Take it out of the commits: ${CLI} resume ${id} --reason fix. A false alarm: run git push --dry-run ${remote} ${branch} in the main ` +
-      `session, where the push guard shows each finding and takes the owner's answer, then ${CLI} merge ${id} again.`,
+    `${LABEL}: ${id}: possible secret(s) in its commits: ${shown}. Nothing was sent. ` +
+      `Take it out of the commits: ${CLI} resume ${id} --reason fix; a real key must be changed too. ` +
+      (found === null
+        ? 'There are too many to answer as one false alarm.'
+        : `A false alarm, on the owner's word only and for this commit only: ${CLI} merge ${id} --allow-secret --by owner ` +
+          `--owner-said "<their line, word for word>" --reading "${code}: a false alarm" (logged as "secret-overridden").`),
   );
 }
 

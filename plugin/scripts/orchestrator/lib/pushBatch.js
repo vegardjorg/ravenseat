@@ -1687,7 +1687,8 @@ function branchWordCheck({ cfg = {}, transcript = null, folder = null, name, src
 // code and holds the code, the tip and the findings as shown, never a value or the owner's words. A new commit or another
 // finding is another code, so it is asked again. The guard removes every such file at the start of each push
 // line of the main session (dropSecretYes) and writes it again only when that run accepts the yes, so an answer the owner
-// took back is gone after the next push line, for example the dry run without the reading.
+// took back is gone after the next push line, for example the dry run without the reading. With merge.deliver pull-request
+// (PR-FLOW-1) there is no background push: `merge <id> --allow-secret` records the owner's yes and reads it, for that commit.
 
 /** What a yes to this scan of `tip` stands for; null for a clean or unfinished scan and for too many findings to show. */
 function secretYesOf(result, tip) {
@@ -1700,10 +1701,15 @@ function secretYesOf(result, tip) {
 
 const secretYesFile = (folder, code) => require('node:path').join(folder, CHAT_WORD_MARK_DIR, `${code.replace(' ', '-')}.json`);
 
-/** Records a yes secretYesCheck accepted (the push guard only). True when written; the push the yes was for never waits on it. */
+/**
+ * Records an accepted yes: the push guard's (secretYesCheck), or with merge.deliver pull-request the one given on
+ * `merge <id> --allow-secret` (cli/merge/pullRequest.mjs takeSecretYes). True when written; the push guard's push never
+ * waits on it, a pull request does.
+ */
 function recordSecretYes({ cfg, folderOf, result, tip, now = Date.now() }) {
   try {
-    const yes = pushSetup(cfg).mode === 'per-merge' ? secretYesOf(result, tip) : null;
+    const kept = pushSetup(cfg).mode === 'per-merge' || require('./pullRequest.js').isOn(cfg);
+    const yes = kept ? secretYesOf(result, tip) : null;
     const folder = yes && folderOf?.();
     if (!folder) return false;
     const file = secretYesFile(folder, yes.code);

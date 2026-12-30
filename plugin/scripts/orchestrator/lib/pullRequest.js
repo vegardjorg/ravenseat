@@ -76,6 +76,21 @@ const ON_LINE =
   "From now on ravenseat merge <id> sends that task's branch and opens one pull request with your GitHub login, with no " +
   'further question. It never merges a pull request, never sends the base branch and never forces.';
 
+/** Does this change turn the setting on, so that it needs the owner's line? A misspelt value now counts as off. */
+const turnsOn = ({ key, from, to }) => key === KEY && to === 'pull-request' && from !== 'pull-request';
+
+/**
+ * Why the change is refused without the owner's one chat line, or null (the rule of push.mode, lib/setupPresets.js
+ * pushModeRefusal: recorded with the change, not proven). Turning it off, or setting it again, needs none.
+ */
+function ownerLineRefusal({ key, from, to, by = null, said = null, cli = 'ravenseat' }) {
+  if (!turnsOn({ key, from, to }) || (by === 'owner' && said)) return null;
+  return (
+    `${KEY} pull-request sends branches and opens pull requests without a word from the owner each time, so the change itself needs one chat line where they ask for it. ` +
+    `Nothing was changed. With their line: ${cli} settings set ${KEY} pull-request --by owner --owner-said "<their line, word for word>"`
+  );
+}
+
 /** Has the task a pull request that was open when last seen? */
 const isOpen = (o) => o?.pr?.state === 'open';
 
@@ -136,6 +151,6 @@ function prRecord(prev, { number, url, repo, head, now }) {
 }
 
 module.exports = {
-  KEY, MODES, ON_LINE, isOn, trackBaseOf, baseName, conflictText, configStop, settingRefusal, isOpen, isSent, taskStop,
+  KEY, MODES, ON_LINE, isOn, trackBaseOf, baseName, conflictText, configStop, settingRefusal, turnsOn, ownerLineRefusal, isOpen, isSent, taskStop,
   openPrOf, createdPrOf, prRecord,
 };
