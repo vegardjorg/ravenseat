@@ -28,7 +28,8 @@
 // the work (directMission), without a look for claims. That text is still no owner approval.
 //
 // The label map (issues.labelMap, off unless configured) routes an issue by its labels, the first mapped label wins:
-//   "task" (a task of class K), "K" | "U" | "D" | "D+" (a task of that class), "plan" (a plan in the Inbox).
+//   "task" (a task of class K), "K" | "U" | "D" | "D+" (a task of that class), "plan" (a plan in the Inbox), or a type
+//   of the project's own (lib/taskTypes.js: a task of that type, with the class the type builds on).
 // The decision is printed with the label that made it, so nothing is applied silently. `--as task|plan` wins.
 //
 // Pure, no I/O. Tested in lib/__tests__/githubIssues.test.ts; the command in __tests__/queueIssues.test.ts.
@@ -186,33 +187,48 @@ const FAILURES = Object.freeze({
 /** A failure kind the table knows, else 'other'. */
 const failureKind = (k) => (typeof k === 'string' && Object.hasOwn(FAILURES, k) ? k : 'other');
 
-/** issues.labelMap as { on, map: [{ label, key, target }], problems }. Off (empty) unless configured. */
-function labelMapSetup(cfg = {}) {
+/** A label's target that is a type of the project's own, as TARGETS has the others, or { why }. Null: no such name. */
+function typeTarget(target, cfg, queue) {
+  const TT = require('./taskTypes.js');
+  if (typeof target !== 'string' || !TT.typesOf({ cfg }).types.has(target.trim().toLowerCase())) return null;
+  const t = TT.namedType(target, { cfg, queue });
+  return t?.name ? { as: 'task', class: t.base, type: t.name } : { why: t?.why ?? 'cannot be used' };
+}
+
+/**
+ * issues.labelMap as { on, map: [{ label, key, target }], problems }. Off (empty) unless configured. `queue`: for a type
+ * that is turned off in queue.json.
+ */
+function labelMapSetup(cfg = {}, queue = null) {
   const own = isObject(cfg?.issues) ? cfg.issues.labelMap : undefined;
+  const names = [...require('./taskTypes.js').typesOf({ cfg }).types].filter(([, row]) => row.type).map(([name]) => name);
   const problems = [];
   const map = [];
   if (own !== undefined && own !== null && !isObject(own)) problems.push('issues.labelMap must be an object { "<label>": "task" | "plan" | "K" | "U" | "D" | "D+" }');
   if (isObject(own))
     for (const [label, target] of Object.entries(own)) {
-      if (!Object.hasOwn(TARGETS, target)) {
+      const known = Object.hasOwn(TARGETS, target) ? TARGETS[target] : typeTarget(target, cfg, queue);
+      if (!known?.as) {
         // JSON for a value that is not a string (a number, a list), so the problem shows what was written.
-        problems.push(`issues.labelMap.${label} is ${typeof target === 'string' ? `"${target}"` : JSON.stringify(target)}, expected task, plan, K, U, D or D+`);
+        const is = `issues.labelMap.${label} is ${typeof target === 'string' ? `"${target}"` : JSON.stringify(target)}`;
+        problems.push(known ? `${is}, a type that ${known.why}` : `${is}, expected task, plan, K, U, D or D+${names.length ? `, or a type of your own (${names.join(', ')})` : ''}`);
         continue;
       }
-      map.push({ label, key: label.toLowerCase(), target: TARGETS[target] });
+      map.push({ label, key: label.toLowerCase(), target: known });
     }
   return { on: map.length > 0, map, problems };
 }
 
 /**
- * Where one issue goes: { as: 'task'|'plan', class, label } (label = the mapped label that decided it, or null).
+ * Where one issue goes: { as: 'task'|'plan', class, label } (label = the mapped label that decided it, or null), and
+ * `type` when that label names a type of the project's own.
  * `as` (--as task|plan) wins over the map; without either it is a plan in the Inbox.
  */
 function routeFor(issue, setup, as = null) {
   if (as === 'task') return { as: 'task', class: 'K', label: null };
   if (as === 'plan') return { as: 'plan', class: null, label: null };
   const have = new Set((issue?.labels ?? []).map((l) => String(l).toLowerCase()));
-  for (const m of setup?.map ?? []) if (have.has(m.key)) return { as: m.target.as, class: m.target.class, label: m.label };
+  for (const m of setup?.map ?? []) if (have.has(m.key)) return { ...m.target, label: m.label };
   return { as: 'plan', class: null, label: null };
 }
 
@@ -273,12 +289,13 @@ function directMission({ what, url, title, direct }) {
  * size, so the owner sizes it when they accept (a made-up size would also trip the small-task guard at add).
  * direct: the whole text of an issue from a trusted source (directText), else null.
  */
-function taskFor(issue, { repo, id, project = null, klass = 'K', bodyFile = null, direct = null }) {
+function taskFor(issue, { repo, id, project = null, klass = 'K', type = null, bodyFile = null, direct = null }) {
   return {
     id,
     title: issue.title,
     domain: 'issues',
     class: klass,
+    ...(type ? { type } : {}),
     mission: direct
       ? directMission({ what: `GitHub issue #${issue.number} in ${repo}`, url: IL.issueView({ repo, number: issue.number }).url, title: issue.title, direct })
       : missionFor(issue, repo, { bodyFile }),

@@ -90,6 +90,8 @@ const NO_ADVICE = Object.freeze({
   'inspection.mode': 'How often to be asked about a new guard is the owner\'s taste in questions, not a fact.',
   deployCommands: 'Which commands deploy is the project\'s own knowledge; a guess here could let an agent deploy.',
   'push.mode': 'Who pushes is a decision about trust and rhythm; the push already asks when checks are missing.',
+  'merge.deliver': 'Whether finished tasks are merged here or go through a pull request is how the team works, not a fact the machine shows.',
+  'issues.check.trusted': 'Which issue sources are trusted without the check is the owner\'s own judgement; no fact shows that a source is safe.',
   'push.pr': 'A draft PR per batch follows how the owner reviews, and needs the network, which the fit check does not use.',
   helpers: 'Helper agents are switched per need with ravenseat helpers; their cost follows the owner\'s choice, not a fact.',
   guidance: TASTE,

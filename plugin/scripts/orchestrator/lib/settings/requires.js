@@ -62,6 +62,7 @@ const REQUIRES = Object.freeze({
   // cli/ciWatch.mjs: with push.ciWatch off nothing is watched.
   'push.ciWatchIntervalSec': ['push.ciWatch=github'],
   'push.ciWatchTimeoutMin': ['push.ciWatch=github'],
+  'push.ciFixType': ['push.ciWatch=github'],
   // lib/ciWatch.js ciProofSetup, read by lib/gateEvidence.js ciProof: with push.ciProof off no workflow is asked about.
   'push.ciProofWorkflows': ['push.ciProof'],
   // lib/logic/merge.js migrFiles and lib/logic/select.js migrTens: no folder, no migration files and no blocks.

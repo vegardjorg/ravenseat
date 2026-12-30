@@ -131,8 +131,10 @@ function linkedNow() {
 /** A linked id as the text output names it: an archived task is marked, since `show` no longer lists it. */
 const linkedName = (id, tasks) => (tasks.some((t) => t.id === id && t.archived === true) ? `${id} (archived)` : id);
 
+/** The project's own task type a label gives (lib/taskTypes.js), after the class. */
+const typeWord = (route) => (route.type ? `, type ${route.type}` : '');
 const where = (route) =>
-  route.as === 'task' ? `task, class ${route.class}${route.label ? ` (label ${route.label})` : ''}` : `plan in the Inbox${route.label ? ` (label ${route.label})` : ''}`;
+  route.as === 'task' ? `task, class ${route.class}${typeWord(route)}${route.label ? ` (label ${route.label})` : ''}` : `plan in the Inbox${route.label ? ` (label ${route.label})` : ''}`;
 
 /** `ravenseat issues list`. */
 async function cmdList(json) {
@@ -142,7 +144,7 @@ async function cmdList(json) {
   if (!r.ok) die(`ISSUES: reading the issue list failed: ${r.failure.message}. Fix: ${r.failure.fix}.`);
   const list = GI().parseList(r.out);
   if (!list) die('ISSUES: gh answered something that is not an issue list. Nothing read.');
-  const setup = GI().labelMapSetup(CONFIG);
+  const setup = GI().labelMapSetup(CONFIG, read());
   const { tasks, entries } = linkedNow();
   const rows = list.map((x) => {
     const before = GI().alreadyLinked({ repo, number: x.number }, tasks, entries);
@@ -227,7 +229,7 @@ function proposePlans(ones, dry) {
   return out;
 }
 
-/** One `add` of all the tasks, so every rule of add applies. Returns add's own list of what it added. */
+/** One `add` of all the tasks, so every rule of add applies. Returns add's own list of what it added, and what it said about a task type it chose. */
 function addTasks(tasks) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ravenseat-issues-'));
   const file = path.join(dir, 'tasks.json');
@@ -242,7 +244,8 @@ function addTasks(tasks) {
     });
     if (r.error?.code === 'ETIMEDOUT') die(`ISSUES: adding the tasks was stopped after ${CHILD_TIMEOUT_MS / 1000} s (its time cap); check ${CLI} show before running it again.`);
     if (r.status !== 0) die(`ISSUES: the tasks were not added:\n${String(r.stderr || r.stdout).trim()}`);
-    return JSON.parse(String(r.stdout).trim().split('\n').pop()).added ?? [];
+    const { added = [], typeMatch = [] } = JSON.parse(String(r.stdout).trim().split('\n').pop());
+    return { added, typeMatch };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -323,6 +326,7 @@ async function importItems(ids, { as, dry, json }) {
   const note = (x) => IS().importNote(x, CLI, { trusted: trusted(x) });
   // Another plan with the same title waits in the Inbox. It is not this item's plan, so the item stays in the list.
   const sameTitle = [];
+  let typeLines = [];
   const plans = [];
   const added = [];
   if (ones.length && as !== 'task') {
@@ -342,7 +346,7 @@ async function importItems(ids, { as, dry, json }) {
       added.push({ id, as: t.id, ...(checked ? { flags: IA().flagsOf(x, { packages }) } : {}) });
       return t;
     });
-    if (!dry) addTasks(list);
+    if (!dry) typeLines = addTasks(list).typeMatch;
   }
   const imported = new Map([...plans, ...added, ...skipped].map((x) => [x.id, x.as]));
   if (!dry) updateStore((s) => ST().markLinked(s, (x) => imported.get(ST().idOf(x.source, x.key)) ?? null).store);
@@ -353,6 +357,7 @@ async function importItems(ids, { as, dry, json }) {
   const pre = dry ? 'Would propose' : 'Proposed';
   for (const x of plans) console.log(`${pre} ${x.id} as plan ${x.as} in the Inbox.`);
   for (const x of added) console.log(`${pre} ${x.id} as task ${x.as}, class K, with no size set. Nothing starts until the owner approves: ${CLI} approve ${x.as} (or the board).`);
+  for (const l of typeLines) console.log(`Note: ${l}`);
   for (const x of skipped) console.log(`Skipped ${x.id}: already imported as ${linkedName(x.as, tasks)}.`);
   for (const x of sameTitle) console.log(`Not imported ${x.id}: the same title waits in the Inbox as ${x.plan}. The issue stays open in the list.`);
   for (const l of [...suspicious, ...ones.filter((one) => one.direct?.cut).map((one) => cutLine(one.id)), ...lookLines(added)]) console.log(l);
@@ -372,7 +377,7 @@ async function cmdImport(json) {
   const withBody = a.includes('--with-body');
   const repo = repoOrStop();
   const run = await ghRunner();
-  const setup = GI().labelMapSetup(CONFIG);
+  const setup = GI().labelMapSetup(CONFIG, read());
   const { tasks, entries } = linkedNow();
   // An issue of this repo that was checked: a task is then built from the check, not from the issue (lib/issueAssess.js).
   const store = readStore();
@@ -471,6 +476,7 @@ async function cmdImport(json) {
 
   // Tasks: one `add` of all of them, so every rule of add applies (validation, the proposal status, the lock, undo).
   const added = [];
+  let typeLines = [];
   if (taskOnes.length) {
     const project = taskProject(dry);
     const used = new Set([...tasks.map((o) => o.id), ...Object.keys(read().archived ?? {})]);
@@ -480,18 +486,21 @@ async function cmdImport(json) {
       used.add(id);
       if (one.checked) {
         added.push({ number: one.x.number, id, route: one.route, flags: IA().flagsOf(one.checked, { packages }) });
-        return IA().proposalFor(one.checked, { id, project, klass: one.route.class ?? 'K', packages, cli: CLI, anyway: one.anyway });
+        return IA().proposalFor(one.checked, { id, project, klass: one.route.class ?? 'K', type: one.route.type, packages, cli: CLI, anyway: one.anyway });
       }
-      const t = GI().taskFor(one.x, { repo, id, project, klass: one.route.class ?? 'K', bodyFile: one.body?.file ?? null, direct: one.direct ?? null });
+      const t = GI().taskFor(one.x, { repo, id, project, klass: one.route.class ?? 'K', type: one.route.type, bodyFile: one.body?.file ?? null, direct: one.direct ?? null });
       t.description = one.note;
       added.push({ number: one.x.number, id, route: one.route });
       return t;
     });
-    if (!dry)
-      for (const x of addTasks(list)) {
+    if (!dry) {
+      const r = addTasks(list);
+      typeLines = r.typeMatch;
+      for (const x of r.added) {
         const one = added.find((y) => y.id === x.id);
         if (one) one.status = x.status;
       }
+    }
   }
 
   // The body files, for the plans and tasks that were really proposed (not a skipped or a duplicate one).
@@ -530,7 +539,8 @@ async function cmdImport(json) {
   const pre = dry ? 'Would propose' : 'Proposed';
   for (const x of plans) console.log(`${pre} #${x.number} as plan ${x.id} in the Inbox${x.route.label ? ` (label ${x.route.label})` : ''}.`);
   for (const x of added)
-    console.log(`${pre} #${x.number} as task ${x.id}, class ${x.route.class ?? 'K'}${x.route.label ? ` (label ${x.route.label})` : ''}${x.status && x.status !== 'proposed' ? ` (status ${x.status})` : ''}.`);
+    console.log(`${pre} #${x.number} as task ${x.id}, class ${x.route.class ?? 'K'}${typeWord(x.route)}${x.route.label ? ` (label ${x.route.label})` : ''}${x.status && x.status !== 'proposed' ? ` (status ${x.status})` : ''}.`);
+  for (const l of typeLines) console.log(`Note: ${l}`);
   for (const x of skipped) console.log(`Skipped #${x.number}: already imported as ${linkedName(x.as, tasks)}.`);
   for (const l of lines) console.log(l);
   for (const l of [...bodyLines, ...lookLines(added)]) console.log(l);
@@ -877,7 +887,7 @@ function cmdReview(json) {
     fresh = ST().newItems(store, ids).map((x) => ST().idOf(x.source, x.key));
     return m.changed.length || fresh.length ? ST().markItems(store, fresh, 'later').store : null;
   });
-  const setup = GI().labelMapSetup(CONFIG);
+  const setup = GI().labelMapSetup(CONFIG, read());
   const rows = ST()
     .reviewItems(store, ids)
     .map((x) => {
