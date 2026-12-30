@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 
 import { a, BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, require } from './context.mjs';
 import { ghRunner } from './ghRun.mjs';
+import { checkWords } from './issues.mjs';
 
 const IC = require('./lib/issueCheck.js');
 const GI = require('./lib/githubIssues.js');
@@ -82,7 +83,7 @@ export async function cmdCheck(ids, { json }) {
   if (!found.ok) die(`ISSUES: none was checked: ${found.why}.`);
   if (a.includes('--background')) {
     if (!kickCheck((ids ?? []).map((id) => (id.startsWith(`${ST.GITHUB}:`) ? id.slice(ST.GITHUB.length + 1) : id)))) die('ISSUES: the check could not be started.');
-    say(`ISSUES: the check is started. The answer comes on the Issues page and in ${CLI} issues review.`);
+    say(`ISSUES: the check is started. The answer comes on the board: Plans > Issues.`);
     if (json) console.log(JSON.stringify({ ok: true, started: true }));
     return;
   }
@@ -110,7 +111,7 @@ export async function cmdCheck(ids, { json }) {
   for (const x of r.results) {
     const c = x.outcome === 'checked' ? now.items[x.id]?.check : null;
     if (!c) say(`${nameOf(x.id)}: not checked: ${x.why ?? 'it is not in the list any more'}.`);
-    else if (!c.suspicious) say(`${nameOf(x.id)}: ${[c.type, c.severity ? `${c.severity} severity` : null, c.status].filter(Boolean).join(', ')}. ${c.summary}`);
+    else if (!c.suspicious) say(`${nameOf(x.id)}: ${checkWords(c)}`);
   }
   for (const line of IC.suspiciousNews(FOLDER, { sources })) say(line);
 }

@@ -88,7 +88,7 @@ function readerFor({ config = {}, clients = require('./clients/index.js'), find 
     const program = find(a.reader.program, { script: a.reader.script });
     if (program) return { ok: true, reader: a.reader, program, model: route?.model ?? MODEL };
   }
-  return no(`it needs ${able.map((a) => (a.id === 'claude' ? 'Claude Code' : a.id)).join(' or ') || 'a client that can be held to reading only'}, which is not installed here`);
+  return no(`it needs ${able.map((a) => a.reader.title).join(' or ') || 'a client that can be held to reading only'}, which is not installed here`);
 }
 
 // ---- The copy of the code ------------------------------------------------------------------------------------------------------

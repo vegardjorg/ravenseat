@@ -680,6 +680,12 @@ function cmdEvery() {
   console.log(`${source} is fetched every ${now.every} (${{ you: 'chosen by you', plugin: 'from the plugin', default: 'the default' }[now.from]}).`);
 }
 
+/**
+ * A check in words from our own lists. An agent often reads this output, and a stranger's issue can steer what the model
+ * wrote, so its sentences are only on the board.
+ */
+export const checkWords = (c) => `checked: ${[c.type, c.severity ? `${c.severity} severity` : null, c.status].filter(Boolean).join(', ')}. What it found is on the board: Plans > Issues.`;
+
 /** `ravenseat issues review [--json]`: the fetched issues not handled yet; the new ones become seen. */
 function cmdReview(json) {
   const before = readStore();
@@ -702,7 +708,8 @@ function cmdReview(json) {
     .map((x) => {
       const id = ST().idOf(x.source, x.key);
       const github = x.source === ST().GITHUB;
-      return { ...x, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
+      const check = x.check && { at: x.check.at, type: x.check.type, severity: x.check.severity, suspicious: x.check.suspicious, status: x.check.status };
+      return { ...x, check, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
     });
   const suspicious = rows.flatMap((x) => GI().suspiciousLines(x.number ?? x.id, { title: x.title }));
   const fetched = sources.filter((x) => store.sources[x.id]?.fetchedAt).map((x) => `${x.id === ST().GITHUB ? store.sources[x.id].repo : x.id} ${store.sources[x.id].fetchedAt}`);
@@ -723,7 +730,7 @@ function cmdReview(json) {
     const labels = x.labels.length ? `  [${x.labels.join(', ')}]` : '';
     console.log(`  ${x.new ? 'NEW ' : '    '}${nameOf(x.id).padEnd(6)} ${x.title}${labels}\n         by ${x.author ?? '?'}; would be a ${where(x.would)}; ${x.url ?? 'no link'}`);
     if (x.check?.suspicious) console.log(`         ${require('./lib/issueCheck.js').SUSPICIOUS}`);
-    else if (x.check) console.log(`         checked: ${[x.check.type, x.check.status].filter(Boolean).join(', ')}. ${x.check.summary}`);
+    else if (x.check) console.log(`         ${checkWords(x.check)}`);
   }
   for (const l of suspicious) console.log(l);
   console.log(

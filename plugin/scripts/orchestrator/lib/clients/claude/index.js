@@ -317,6 +317,7 @@ const helper = Object.freeze({
  */
 const reader = Object.freeze({
   proven: true,
+  title: 'Claude Code',
   program: builder.program,
   script: builder.script,
   envPass: builder.envPass,
