@@ -376,10 +376,11 @@ const RECEIVE_REASON = 'delivered, waits for receive';
  * not yet received; otherwise 'ready, waits for merge'. spinMin only bounds a live round now (roundLive). Pure.
  * @param {object} o the task
  * @param {{ now?: number, resolved?: string[]|Set<string>|object, spinMin?: number, busy?: Set<string>|null,
- *   reviewRows?: object[]|null }} [opt]
+ *   reviewRows?: object[]|null, queue?: object|null }} [opt] queue: to name an answer that still holds the merge too
+ *   (conflicts.js mergeWaits); without it only the unanswered cards are named
  * @returns {string|null}
  */
-function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null, reviewRows = null, ttlMin } = {}) {
+function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_FALLBACK_MIN, busy = null, reviewRows = null, ttlMin, queue = null } = {}) {
   if (!o || !reviewHolder(o) || heldInReview(o, now)) return null;
   if (busy?.has?.(o.id)) return null;
   // A live round (fix round 3, H1) or a started reviewer that has not answered (SLOT-FREE-2): worked on, the slot stays.
@@ -392,7 +393,9 @@ function reviewWaitReason(o, { now = Date.now(), resolved = [], spinMin = SPIN_F
   if (b && BASE_WAIT_CODES.includes(b.code)) return `waits on a conflict with the base (open block ${b.code})`;
   if (b) return `waits on an open block (${b.code ?? '?'}${b.note ? `: ${String(b.note).slice(0, 80)}` : ''})`;
   const rs = resolvedSetOf(resolved);
-  const cards = [...new Set([...(o.merge_waiting_on ?? []), ...(o.waiting_on ?? [])])].filter((id) => !rs.has(id));
+  const C = require('./conflicts.js');
+  const answered = queue ? C.mergeWaits(o, queue).filter((w) => w.why !== 'open').map(C.mergeWaitName) : [];
+  const cards = [...new Set([...(o.merge_waiting_on ?? []), ...(o.waiting_on ?? [])])].filter((id) => !rs.has(id)).concat(answered);
   if (cards.length) return `waits on an owner card (${cards.join(', ')})`;
   const items = Array.isArray(o.review_items) ? o.review_items.filter((x) => x?.status === 'open') : [];
   if (items.length) return `${ITEMS_REASON} (${items.length} open)`;

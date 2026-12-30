@@ -48,6 +48,27 @@ describe('HF-FLOW-A: merge hold and re-entry conflicts', () => {
     expect(items('its merge hold cannot be read (x lifts it)')[0]).toMatch(/\. Its merge hold cannot be read \(x lifts it\)\.$/);
   });
 
+  it('HOLD-ANSWER-1: after "Change it" the line gives the hold and the fix round, never the merge; "Do not merge" is a display line', () => {
+    const line = (answer: string, extra: object = {}) => {
+      const display: string[] = [];
+      const q = {
+        question: { Q: { text: 'Merge?', choices: ['Merge it', 'Change it', 'Do not merge'] } },
+        resolved: ['Q'],
+        resolutions: { Q: { time: OLD, answer, tips: { A: 'a'.repeat(40) } } },
+        tasks: [task('A', { merge_waiting_on: ['Q'], ...extra })],
+      };
+      return { items: reviewIdleItems(q, { now: NOW, display }), display };
+    };
+    const change = line('Change it').items;
+    expect(change).toEqual([expect.stringMatching(/^IDLE A .*held from merging: .*"Change it".* resume A --reason fix .*resolve Q --choice 1/)]);
+    expect(change[0]).not.toMatch(/nothing open|ravenseat merge A/);
+    expect(line('Change it', { blocks: [{ code: 'gate-red', from: OLD }] }).items[0]).toMatch(/^STUCK A .*It is held from merging: .*"Change it"/);
+    expect(line('Change it', { blocks: [qBlock(['Q'])] }).items[0]).toMatch(/^RESUME A .*resume A --reason fix/);
+    expect(line('Do not merge')).toEqual({ items: [], display: [expect.stringMatching(/^IDLE A .*held from merging: .*"Do not merge"/)] });
+    expect(line('looks good, but make it blue')).toEqual({ items: [expect.stringMatching(/^IDLE A .*read the answer to Q: "looks good, but make it blue".* resume A --reason fix /)], display: [] });
+    expect(line('Merge it').items[0]).toMatch(/^IDLE A .*nothing open on it.*ravenseat merge A/);
+  });
+
   it('REENTRY CONFLICT for a review task back from a park with a conflict and no agent; no IDLE beside it', () => {
     const q = { tasks: [task('A', reentry)] };
     expect(reentryConflictItems(q, { now: NOW })).toEqual(['REENTRY CONFLICT A: lib/a.js, lib/b.js; Next: ravenseat resume A --reason fix']);

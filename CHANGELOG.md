@@ -28,6 +28,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A plain search for a text such as "function gh" no longer stops with a question about a GitHub write
 - The morning brief shows a stop also when an agent was cut off earlier the same night.
 - The check of an issue uses Claude Code's structured answer, so a judged issue no longer stays unchecked because of the form; a task from an issue gets files only when the check says the problem is real, and a title that changed while it was read is marked as changed.
+- A task whose merge waits on a "Merge it / Change it" question is merged automatically only after a clear yes; after "Change it" or any other answer it waits for a fix round with a new commit, or for "Merge it" as the answer.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.
@@ -42,11 +43,15 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - With `merge.deliver` set to pull-request, `ravenseat merge <id>` finishes a task once its pull request is merged on GitHub (merge, squash or rebase), and puts the shared-file lines a task asked for on its branch, tested, before anything is sent.
 - With the plugin `team`, a start that touches a colleague's started task stops and says who has which file and since when, and a task a colleague gives you comes into your queue as a proposal. `ravenseat team allow <id>` starts a stopped task anyway.
 - With `merge.deliver: "pull-request"` the queue follows its open pull requests by itself: a merged one finishes its task, red checks, requested changes or a conflict give one ready fix round, and the card on the board shows "PR #12" with what it waits for. `ravenseat pr follow` asks GitHub at once.
+- You are asked before a part of what you approved is left out. A serious scope-drift finding stays open with one ordinary question (keep it as delivered, or fix it), and only the merge of that task waits for your answer.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
 - When an unfinished delivery comes in again, reviewers read only what is new since their last review, with the findings that are still open.
 - An edit, a cancel or a decline on the board shows at once with a "Saving …" mark and is saved in the background; a refused save puts the old value back, says why and keeps what you wrote.
+
+### Hardened
+- When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).
 
 ## 0.37.0 (2026-12-29)
 

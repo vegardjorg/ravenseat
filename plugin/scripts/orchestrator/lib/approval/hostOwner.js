@@ -245,6 +245,7 @@ function saidYes(command, { transcript, folder, config = {}, use = false, tool, 
   const rules = {
     ask: false,
     queueWork: true,
+    deliver: config.merge?.deliver ?? null, // not known: as pull-request, where a merge past a found secret needs the owner's line
     ownerLineMode: 'strict',
     ownerAssent: config.approvals?.assent ?? 'loose',
     protectedGrantDialog: config.approvals?.protectedGrantDialog,

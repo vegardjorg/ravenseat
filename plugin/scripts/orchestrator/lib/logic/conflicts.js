@@ -18,6 +18,7 @@ const {
   BATCHED_BLOCKER,
   isBatched,
   cfg,
+  cutText,
   stuckBlockOf,
   openBlockOf,
   baseBranch,
@@ -523,29 +524,111 @@ function blockers(o, tasks, resolved = []) {
   return blockerParts(o, tasks, resolved).map((h) => h.text);
 }
 
+// HOLD-ANSWER-1: whoever asks writes the choices of a merge question, so what a label means is read here and nowhere else.
+/** Has the question a choice about merging at all? */
+const MERGE_WORD = /^merge\b/i;
+/** The whole text says merge and nothing more: "Merge it", "Merge now, fix later". A list of what passes: any other word holds. */
+const PLAIN_MERGE = /^merge(?: it)?(?: now)?(?:,? (?:and )?fix (?:it |the rest )?later)?[.!]?$/i;
+/** Has the question a choice that asks for a change ("Change it", "Fix it first")? */
+const CHANGE_CHOICE = /^(?:change|fix)(?: it\b|$)/i;
+/** The picked choice of such a question asks for a change. */
+const ASKS_CHANGE = /^(?:change|fix)\b/i;
+
 /**
- * Unresolved owner question ids that hold a task from merging (SEAM-2): `merge_waiting_on` only (questions that let the
- * track build and run gates, then hold the merge for approval). A plain `waiting_on` keeps its old meaning (it holds a
- * start, never a merge: owner decision 08.12), so existing fix-round cap and plateau questions do not stop merges.
- * Pure, deduplicated in order.
+ * Has a fix round that started after `at` delivered? Its entry or its agent's start is later than `at`, and the received
+ * commit `now` is not the one the round started from (`tip`). A round for a fresh context changes nothing the owner asked for.
  */
-function mergeWaitingOn(o, resolved = []) {
-  const resolvedSet =
-    resolved instanceof Set
-      ? resolved
-      : Array.isArray(resolved)
-        ? new Set(resolved)
-        : resolved && typeof resolved === 'object'
-          ? new Set(Object.keys(resolved))
-          : new Set();
+function fixedSince(o, at, now) {
+  return (o.resumed ?? []).some(
+    (r) =>
+      r?.reason === 'fix' &&
+      r.tip !== now &&
+      (msOf(r.time) > at || (o.attempts ?? []).some((x) => x && r.round != null && x.round === r.round && msOf(x.started) > at)),
+  );
+}
+
+/**
+ * Why an answered question still holds the merge, or null. A question with neither a merge nor a change choice takes any
+ * answer. Else only a clear yes passes: the picked or typed plain merge (a note on it must be a short plain yes too), or
+ * a short plain yes when that is recommended.
+ * Every other answer holds until a fix round begun after it has delivered another commit than the one it was given for
+ * (`tips`, from questions.js resolve); a picked refusal ("Do not merge") holds until the owner says merge.
+ * @returns {{ why: 'change'|'read'|'no'|'unreadable', choice: string|null }|null} choice: the pick, or the words to read
+ */
+function answerHold(o, sp, queue, tip) {
+  // Work from another machine has its own stop (lib/machineHold.js mergeStop), which no new tip ends.
+  if (sp === require('../machineHold.js').questionId(o.id)) return null;
+  const q = queue?.question?.[sp];
+  const choices = (Array.isArray(q?.choices) ? q.choices : []).filter((c) => typeof c === 'string');
+  const asksMerge = choices.some((c) => MERGE_WORD.test(c));
+  if (q && !asksMerge && !choices.some((c) => CHANGE_CHOICE.test(c))) return null;
+  const r = queue?.resolutions?.[sp];
+  const said = typeof r?.answer === 'string' ? r.answer.trim() : '';
+  // The form a pick with a note is stored in (questions.js choiceAnswer). A note may take the yes back, so a pick passes
+  // only without one or with a plain yes in it.
+  const { plainYes } = require('../doneCheck.js');
+  const [, main, note] = /^(.+?) \(note: (.*)\)$/s.exec(said) ?? [null, said, null];
+  const clear = note === null || plainYes(note);
+  if (!q) return clear && PLAIN_MERGE.test(main) ? null : { why: 'unreadable', choice: null };
+  if (!said) return { why: 'unreadable', choice: null };
+  const { pickChoice, isRecommendedChoice } = require('./questions.js');
+  const picked = pickChoice({ choices }, main).choice;
+  const meant = picked ?? (plainYes(said) ? choices.find((c) => isRecommendedChoice(q, c)) : null) ?? main;
+  const passes = PLAIN_MERGE.test(meant) || (!asksMerge && choices.includes(meant) && !ASKS_CHANGE.test(meant));
+  if (passes && clear) return null;
+  const choice = cutText((passes ? said : (picked ?? said)).replace(/\s+/g, ' '), 80);
+  if (!passes && picked && !MERGE_WORD.test(picked) && !ASKS_CHANGE.test(picked)) return { why: 'no', choice };
+  const asked = r.tips?.[o.id];
+  const at = msOf(r.time);
+  if (typeof asked !== 'string' || !asked || !Number.isFinite(at)) return { why: 'unreadable', choice };
+  const now = require('../batchMerge.js').receivedTip(o);
+  if (now && now !== asked && tip !== asked && fixedSince(o, at, now)) return null;
+  return { why: picked && ASKS_CHANGE.test(picked) ? 'change' : 'read', choice };
+}
+
+/**
+ * The owner questions that hold a task from merging now (SEAM-2), each with why: `open` (not answered) or what
+ * answerHold says of the answer. `merge_waiting_on` only: a plain `waiting_on` holds a start, never a merge (owner
+ * decision 08.12). Takes the queue, not its `resolved` ids: an id does not say what was answered, so ids alone hold.
+ * @param {object} o the task @param {{ question?: object, resolved?: string[], resolutions?: object }} queue
+ * @param {{ tip?: string|null }} [x] the commit about to be merged, when the caller has it
+ * @returns {{ id: string, why: 'open'|'change'|'read'|'no'|'unreadable', choice: string|null }[]}
+ */
+function mergeWaits(o, queue, { tip = null } = {}) {
+  const resolved = new Set(Array.isArray(queue) || queue instanceof Set ? queue : (queue?.resolved ?? []));
   const out = [];
-  const seen = new Set();
-  for (const sp of o?.merge_waiting_on ?? []) {
-    if (resolvedSet.has(sp) || seen.has(sp)) continue;
-    seen.add(sp);
-    out.push(sp);
+  for (const id of new Set(o?.merge_waiting_on ?? [])) {
+    const hold = resolved.has(id) ? answerHold(o, id, queue, tip) : { why: 'open', choice: null };
+    if (hold) out.push({ id, ...hold });
   }
   return out;
+}
+
+/** The ids of mergeWaits. */
+function mergeWaitingOn(o, queue, x) {
+  return mergeWaits(o, queue, x).map((w) => w.id);
+}
+
+/** One of mergeWaits in a list of ids: the id alone while it is open, else with what the answer asks for. */
+function mergeWaitName(w) {
+  if (w.why === 'open') return w.id;
+  if (w.why === 'unreadable') return `${w.id} (its answer, or the commit it was for, cannot be read)`;
+  return `${w.id} (answered "${w.choice}"${{ change: ': a fix round first', read: ': read the answer' }[w.why] ?? ''})`;
+}
+
+/** One of mergeWaits as a sentence part with the commands that end it. `queue` gives the number of the merge choice. */
+function mergeWaitText(w, o, queue, { cli = 'ravenseat' } = {}) {
+  if (w.why === 'open') return `owner question ${w.id} is open (${cli} resolve ${w.id} --answer "<answer>")`;
+  const choices = queue?.question?.[w.id]?.choices;
+  const n = Array.isArray(choices) ? choices.findIndex((c) => PLAIN_MERGE.test(c)) + 1 : 0;
+  const record = `${cli} resolve ${w.id} ${n ? `--choice ${n}` : '--answer "Merge it"'} --by owner ${require('../ownedFilesAdd.js').OWNER_SAID}`;
+  const yes = `the owner says merge (${record})`;
+  if (w.why === 'unreadable') return `the answer to ${w.id}${w.choice ? ` ("${w.choice}")` : ''}, or the commit it was given for, cannot be read, so it waits until ${yes}`;
+  const said = `the owner answered "${w.choice}" to ${w.id}, so it waits until`;
+  if (w.why === 'no') return `${said} ${yes}`;
+  const fix = `a fix round has delivered a new commit (${cli} resume ${o.id} --reason fix --answer "<what to change>")`;
+  if (w.why === 'read') return `read the answer to ${w.id}: "${w.choice}" is no plain yes to the merge, so it waits until ${fix} or, when it means merge, until that is recorded (${record})`;
+  return `${said} ${fix} or ${yes}`;
 }
 
 /** id → task (from the index when it applies; otherwise a new map). */
@@ -1498,6 +1581,9 @@ module.exports = {
   blockerParts,
   blockers,
   mergeWaitingOn,
+  mergeWaits,
+  mergeWaitName,
+  mergeWaitText,
   releasedNow,
   idlePartial,
   releasedList,

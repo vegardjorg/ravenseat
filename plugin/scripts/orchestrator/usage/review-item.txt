@@ -9,6 +9,11 @@ node scripts/orchestrator/queue.mjs review-item <id> <item> [<item> ...] --commi
       unfinished task or in the review-rest batch task, or rejected. mechanical and before-merge take only --commit or
       --reject, or for a mechanical finding and a before-merge LOW --task <id> --note "<why it can wait>". Each close
       writes a finding log row with the disposition. Refused inside a track worktree; logged, so undo takes it back.)
+     A HIGH or MEDIUM of class scope-drift that --reject, --task, --batch or --map would close without a fix stays open:
+     one owner question per review round asks (keep it as delivered, or fix it), and only this task's merge waits. The
+     answer closes the finding or leaves it for a fix round. No question when open wiring covers it, the owner has
+     answered about it, or --reject duplicate names a fixed HIGH or MEDIUM of the task, or an open one of the same class
+     that the owner would be asked about too.
      A fix in another file closes it with evidence: a docs change for a finding that asks for docs, a file the
      finding text names, or the key in the commit message; otherwise --fixed-elsewhere "<one line why>" (logged as
      fixed, never rejected). In a commit on the task's own branch, newer than the review, that changes the item's file,

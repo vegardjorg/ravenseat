@@ -2321,6 +2321,124 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
   });
 });
 
+// SCOPE-ASK-1: a lifecycle on one track (TEST-CONSOL-1). The rules alone: lib/__tests__/reviewItems.test.ts.
+describe('a left-out part of approved work goes to the owner', () => {
+  type Q = { text: string; context: string; recommendation: string; choices: string[]; type?: string };
+  const drift = (code: string, at: string, text: string) => `FINDING ${code} M fix-round scope-drift @ ${at} | ${text}`;
+  const ANSWER = [
+    'FINDINGS H=0 M=6 L=1',
+    drift('M1', 'lib/A.ts:1', 'the export button is missing'),
+    drift('M2', 'lib/A.ts:2', 'the help text is missing'),
+    drift('M3', 'src/routes.ts:1', 'the route is not wired'),
+    'FINDING M4 M fix-round unchecked-error @ lib/A.ts:4 | the result is ignored',
+    drift('M5', 'lib/A.ts:5', 'the limit is missing'),
+    drift('M6', 'lib/A.ts:6', 'the search field is missing'),
+    'FINDING L1 L defer scope-drift @ lib/A.ts:7 | a label differs from the plan',
+  ].join('\n');
+  let p: Project;
+  const file = () => path.join(p.folder, 'queue.json');
+  const queue = () => JSON.parse(fs.readFileSync(file(), 'utf8')) as { question?: Record<string, Q>; resolutions?: Record<string, { by: string }>; tasks: Task[] };
+  const change = (fn: (q: ReturnType<typeof queue>) => void) => {
+    const q = queue();
+    fn(q);
+    fs.writeFileSync(file(), JSON.stringify(q));
+  };
+  const item = (code: string) => (p.find().review_items ?? []).find((x) => x.key === `reviewer#1:${code}`) as Item;
+  const ok = (...args: string[]) => {
+    const r = p.run(args);
+    expect(r.code, r.all).toBe(0);
+    return r.all;
+  };
+
+  beforeAll(() => {
+    p = reviewed({}, ANSWER);
+    change((q) => {
+      const a = q.tasks[0];
+      a.acceptance = ['The list has an export button', 'Each field has a help text'];
+      a.attempts = [{ delivered_sha: p.g(['rev-parse', 'queue/A']) }]; // the delivery the answer is given for
+      a.wiring = [{ id: 'W1', file: 'src/routes.ts', text: 'add the route', status: 'open' }];
+      q.tasks.push({ ...a, id: 'B', title: 'Task B', status: 'waiting', branch: null, owned_files: ['lib/B.ts'], wiring: [], review_items: [], review_at: undefined } as unknown as Task);
+    });
+  });
+
+  it('a question that cannot be written leaves the item open, and the call says so', () => {
+    change((q) => (q.question = { 'A.scope1': { type: 'broken', text: 'A (Task A): damaged' } as unknown as Q }));
+    const said = ok('review-item', 'A', 'M1', '--reject', 'wont-fix', '--note', 'it can wait');
+    expect(said).toMatch(/A reviewer#1:M1 stays open: .*A\.scope1 could not be written \(.*type must be/);
+    expect(item('M1')).toMatchObject({ status: 'open' });
+    expect(p.find().merge_waiting_on ?? []).toEqual([]);
+    change((q) => delete q.question);
+  });
+
+  it('a MEDIUM rejected as wont-fix stays open, with one question and only this merge waiting; the next one joins it', () => {
+    const said = ok('review-item', 'A', 'M1', '--reject', 'wont-fix', '--note', 'the old menu has it');
+    expect(said).toMatch(/A reviewer#1:M1 stays open: .*the owner is asked \(A\.scope1\)\. Only the merge of A waits/);
+    expect(item('M1')).toMatchObject({ status: 'open', disposition: null });
+    // Moved to a task: it joins the open question, and the other task gets nothing.
+    expect(ok('review-item', 'A', '--map', 'M2=B', '--note', 'B does it later')).toMatch(/reviewer#1:M2 stays open/);
+    const q = queue();
+    expect(Object.keys(q.question ?? {})).toEqual(['A.scope1']);
+    const card = (q.question as Record<string, Q>)['A.scope1'];
+    expect(card.text).toContain('The list has an export button');
+    expect(card.text).toMatch(/M1 \(lib\/A\.ts:1\): the export button is missing\. Reason given \(rejected as wont-fix\): the old menu has it\..*M2 .*\(moved to task B\): B does it later\./);
+    expect(card).toMatchObject({ recommendation: 'Keep it as delivered', choices: ['Keep it as delivered', 'Fix it'] });
+    expect(card.context).toContain('B does it later');
+    expect(p.find()).toMatchObject({ merge_waiting_on: ['A.scope1'], waiting_on: [] });
+    expect(JSON.stringify(p.find('B'))).not.toMatch(/help text is missing|scope1/);
+    expect(p.findingRows()).toEqual([]);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code).not.toBe(0);
+    expect(m.all).toMatch(/A is held from merging: owner question A\.scope1 is open/);
+  });
+
+  it('no question: another class, a LOW, one that open wiring covers, and one that was fixed', () => {
+    ok('review-item', 'A', 'M4', '--reject', 'pre-existing', '--note', 'as before');
+    ok('review-item', 'A', 'L1', '--reject', 'wont-fix', '--note', 'the new label is better');
+    ok('review-item', 'A', 'M3', '--reject', 'wont-fix', '--note', 'W1 adds it');
+    ok('review-item', 'A', 'M5', '--done', 'the limit is set in the dashboard');
+    for (const code of ['M4', 'L1', 'M3', 'M5']) expect(item(code).status, code).toBe('closed');
+    expect(Object.keys(queue().question ?? {})).toEqual(['A.scope1']);
+  });
+
+  it('only the owner answers it; "Fix it" leaves both open and the merge held, and a later close asks again', () => {
+    const no = p.run(['resolve', 'A.scope1', '--choice', '1']);
+    expect(no.code).not.toBe(0);
+    expect(no.all).toMatch(/Nothing resolved: A\.scope1 .*only the owner answers it/);
+    expect(queue().resolutions ?? {}).toEqual({});
+    expect(ok('resolve', 'A.scope1', '--choice', '2', '--by', 'owner')).toMatch(/A reviewer#1:M1, reviewer#1:M2 stays open, and the merge waits for a fix round/);
+    expect([item('M1').status, item('M2').status]).toEqual(['open', 'open']);
+    expect(p.run(['merge', 'A', '--without-fill']).all).toMatch(/the owner answered "Fix it" to A\.scope1, so it waits until a fix round has delivered/);
+    expect(ok('review-item', 'A', 'M1', 'M2', '--batch')).toMatch(/reviewer#1:M1, reviewer#1:M2 stay open: .*\(A\.scope1\.2\)/);
+    expect(p.find().merge_waiting_on).toEqual(['A.scope1.2']);
+    expect(queue().tasks.map((t) => t.id)).toEqual(['A', 'B']);
+  });
+
+  it('a question whose finding is fixed meanwhile is closed by the system, and the merge waits no more for it', () => {
+    change((q) => {
+      const a = q.tasks[0];
+      (a.review_items as Item[]).find((x) => x.key === 'reviewer#1:M6')!.key = 'reviewer#2:M6';
+    });
+    ok('review-item', 'A', 'reviewer#2:M6', '--reject', 'false-positive', '--note', 'it is there');
+    expect(p.find().merge_waiting_on).toEqual(['A.scope1.2', 'A.scope2']);
+    expect(ok('review-item', 'A', 'reviewer#2:M6', '--done', 'the field is in the header')).toMatch(/closed A\.scope2 \(system/);
+    expect(p.find().merge_waiting_on).toEqual(['A.scope1.2']);
+    expect(queue().resolutions?.['A.scope2'].by).toBe('system');
+  });
+
+  it('"Keep it as delivered" closes both with the answer as the note, and the merge goes on; a keep in free text names that command', () => {
+    expect(ok('resolve', 'A.scope1.2', '--answer', 'leave it out', '--by', 'owner')).toMatch(
+      /A reviewer#1:M1, reviewer#1:M2 stays open and the merge waits: .*resolve A\.scope1\.2 --choice 1 --by owner/,
+    );
+    expect(ok('resolve', 'A.scope1.2', '--choice', '1', '--by', 'owner')).toMatch(/A reviewer#1:M1, reviewer#1:M2 closed with the owner's answer/);
+    for (const code of ['M1', 'M2'])
+      expect(item(code)).toMatchObject({ status: 'closed', by: 'owner', disposition: { kind: 'rejected', ref: 'wont-fix', note: 'owner answered A.scope1.2: Keep it as delivered' } });
+    expect(p.findingRows().filter((r) => ['reviewer#1:M1', 'reviewer#1:M2'].includes(r.item))).toHaveLength(2);
+    change((q) => (q.tasks[0].wiring = []));
+    ok('merge', 'A', '--without-fill');
+    expect(p.find().status).toBe('done');
+  });
+});
+
 // REVIEW-GATE-HOLES-1 (audit 18.12 #5): a hand `set <id> done` (the end of a report delivery, class U) runs the merge's
 // review gate and registers the findings first, so a bound HIGH stops it as it stops merge. Pure rules:
 // lib/__tests__/reviewGateHoles.test.ts.

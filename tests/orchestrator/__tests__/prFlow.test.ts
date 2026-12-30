@@ -172,6 +172,8 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
     nothingSent(t, base);
     const leaky = t.tip();
     const code = /secret [0-9a-f]{12}/.exec(secret.out)?.[0] ?? 'none';
+    // The question is ready to ask, as the push guard takes a plain yes to it (ownerGuardNoDialog.test.ts).
+    expect(secret.out).toContain(`"Is the possible secret in A (${code}) a false alarm?"`);
     const yes = (reading: string) => ['--allow-secret', '--by', 'owner', '--owner-said', 'it is a test value', '--reading', reading];
     // No yes: the flag alone, a line that does not name what was shown, and the right line from someone else.
     const notByOwner = yes(`${code}: a false alarm`).filter((x) => x !== '--by' && x !== 'owner');

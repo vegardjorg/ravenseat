@@ -15,7 +15,9 @@ Background: `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`.
 
 Lite mode (`ravenseat mode`): one `ravenseat add` per thing, then step 7. Full:
 0. Plan entry as input (`ravenseat plan get <id> --json`); 0b. shape a large request first.
-1. Split by class (K, D, D+, U sizes); 2. one self-contained mission per track.
+1. Split by class (K, D, D+, U sizes); 2. one self-contained mission per track. For a fault, it says whether the cause is
+   measured or assumed. Assumed: the first step is to reproduce or measure it, and when nothing is found the track stops
+   and reports done (no question to the owner).
 3. Map ownership with Grep/Glob; 4. project and feature (required); 5. one JSON file.
 5b. 1-3 acceptance criteria; 6. ONE `ravenseat add --file`, then `ravenseat show`.
 7. Report briefly; 8. investigations become plan entries.
