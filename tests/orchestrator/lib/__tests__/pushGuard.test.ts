@@ -1021,6 +1021,8 @@ describe('hook-push-guard.mjs (network guard per agent type)', () => {
         expect(view({ plan: 'PL-1' }, type), type).toBe('deny');
         expect(view({ plan: 'PL-OWN', issue: { repo: 'acme/tool', number: 1 } }, type), type).toBeNull();
       }
+      fs.writeFileSync(path.join(folder, 'plans.json'), '{ not json');
+      expect(view({ plan: 'PL-OWN' })).toBe('deny'); // a plan that cannot be read may be from an issue
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
