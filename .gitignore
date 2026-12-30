@@ -8,6 +8,9 @@ demo/
 # Planning notes for the queue itself (local only, never committed)
 /plans/
 
+# Our own checklists for agents (the task instructions read them from the main checkout), local only
+/docs/queue/briefs/
+
 # Work in progress for the README (gif and infographics), not tracked
 /media/
 
