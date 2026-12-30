@@ -99,6 +99,16 @@ describe('what the merge asks after a round with the reviews of a type', () => {
     expect(RI.mergeGate(o, { tip: TIP, reports: [] })).toMatchObject({ stale: null, missing: [] });
     expect(RI.mergeGate(o, { tip: LATER, reports: [] }).stale).toEqual({ sha: TIP, tip: LATER });
     expect(RI.mergeGate(o, { tip: null, reports: [] }).stale).toEqual({ sha: TIP, tip: null });
+    // A fix round has started and is not received: its commits are just as unread.
+    o.resumed = [{ round: 2, reason: 'fix', time: '2026-12-15T11:00:00.000Z' }];
+    expect(RI.mergeGate(o, { tip: LATER, reports: [] }).stale).toEqual({ sha: TIP, tip: LATER });
+    expect(RI.mergeGate(o, { tip: TIP, reports: [] }).stale).toBeNull();
+    // Received again: only the newest receive counts, also when the task has no type any more.
+    for (const typed of [{ type: 'site', steps: [] }, {}]) {
+      const again = structuredClone(o);
+      RI.noteSteps(again, 2, typed, [], { sha: LATER });
+      expect(RI.mergeGate({ ...again, review_reviewers: [] }, { tip: LATER, reports: [] }).stale).toBeNull();
+    }
   });
 
   it('a task whose class has no reviewer is as before', () => {

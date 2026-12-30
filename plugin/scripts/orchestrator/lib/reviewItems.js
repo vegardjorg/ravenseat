@@ -1003,8 +1003,8 @@ const ADVISORY_REVIEWERS = ['reviewer-light'];
 // ---- The reviews a task type chose (TYPE-REVIEW-1) -------------------------------------------------------------------
 // `review_steps` on the task has one entry per review round that ran with a type's reviews, written by receive:
 // { round, type, steps, sha?, quiet?, waits?, none? }. `steps` is what the type said when the round started, which a later
-// receive of that round uses again. `sha`: the commit of the round's newest receive. `quiet`: the reviewers of the round that
-// do not block. `waits`: those of ADVISORY_REVIEWERS that do, as steps of the type. `none`: the type asked for nobody.
+// receive of that round uses again. `sha`: the commit of the task's newest receive (null: not known), only on the entry that
+// receive wrote. `quiet`: the reviewers of the round that do not block. `waits`: those of ADVISORY_REVIEWERS that do, as steps of the type. `none`: the type asked for nobody.
 
 const stepRounds = (o) => (Array.isArray(o?.review_steps) ? o.review_steps : []);
 /** The entry of one review round, or null. */
@@ -1021,13 +1021,13 @@ const quietIn = (o, round) => {
  * entry.
  */
 function noteSteps(o, round, typed, reviewers, { sha = null } = {}) {
-  // `none` is about the newest delivery only (nobodyLine).
-  const rest = stepRounds(o).filter((x) => x && x.round !== round).map(({ none: _none, ...x }) => x);
+  // `none` and `sha` are about the newest delivery only (nobodyLine, mergeGate).
+  const rest = stepRounds(o).filter((x) => x && x.round !== round).map(({ none: _none, sha: _sha, ...x }) => x);
   const quiet = reviewers.filter((x) => x.blocks === false).map((x) => x.type);
   const waits = reviewers.filter((x) => x.step && x.blocks !== false && ADVISORY_REVIEWERS.includes(x.type)).map((x) => x.type);
   const entry = typed?.type
     ? [{
-        round, type: typed.type, steps: typed.steps, ...(sha ? { sha } : {}), ...(quiet.length ? { quiet } : {}),
+        round, type: typed.type, steps: typed.steps, sha: sha || null, ...(quiet.length ? { quiet } : {}),
         ...(waits.length ? { waits } : {}), ...(reviewers.length ? {} : { none: true }),
       }]
     : [];
@@ -1229,13 +1229,12 @@ function stillHigh(o, gate, reports) {
  * FILL-MSG-1B: a HIGH of reviewer T no longer stops the merge once each of T's H items of the gate's round is closed
  * (fixed in a commit, placed or rejected with `ravenseat review-item`): the stop asked for exactly that. No items
  * keeps the stop (fail closed).
- * TYPE-REVIEW-1: in a round with the reviews of a type, commits after the receive are stale also when it waits for nobody:
- * what they change can bring reviewers the type left out.
+ * TYPE-REVIEW-1: when the newest receive ran with the reviews of a type, commits after it are stale also when it waits for
+ * nobody: what they change can bring reviewers the type left out. A fix round that has started since changes nothing.
  */
 function mergeGate(o, { tip, reports }) {
   const g = reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
-  // The round a receive now would have, as receive counts it: with nobody chosen there is no review_at to read it from.
-  const steps = stepsOf(o, roundOf(o?.resumed, new Date().toISOString()));
+  const steps = stepRounds(o).find((x) => x?.sha !== undefined);
   if (steps && !g.stale) {
     const sha = steps.sha ?? g.sha;
     if (!tip || tip !== sha) g.stale = { sha, tip: tip || null };
