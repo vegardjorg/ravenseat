@@ -252,10 +252,11 @@ async function cards() {
   const box = () => ({ hidden: true, textContent: '', style: {}, setAttribute() {}, classList: { toggle() {} } });
   const boxes: Record<string, any> = { message: box(), 'undo-message': box() };
   const undo: string[] = [];
+  let leave: (e: object) => void = () => {};
   const t: any = { key: 'fake-key', view: 'flat', version: null, data: null, stale: null, selected: null, taskForm: null, marked: new Set(), perId: new Map(), details: new Map() };
   const panel = new Elem('aside');
   const given: Record<string, unknown> = {
-    t, panel, fetch, window: { QueueA11y: A11Y }, $: (id: string) => boxes[id], document: { createElement: (tag: string) => new Elem(tag), activeElement: null },
+    t, panel, fetch, window: { QueueA11y: A11Y, addEventListener: (_type: string, f: typeof leave) => (leave = f) }, $: (id: string) => boxes[id], document: { createElement: (tag: string) => new Elem(tag), activeElement: null },
     undoToast: (_nr: number, text: string) => undo.push(text), clientField: () => ({ field: new Elem('div'), explain() {}, value: () => '' }),
     ...Object.fromEntries(['applyFeatures', 'drawLogo', 'drawUpdateBanner', 'drawDemoBanner', 'drawWaitingButton', 'drawStale', 'drawStatus', 'tlHeld', 'markable', 'showKeyBanner', 'cliChip', 'statusSignal'].map((n) => [n, () => null])),
     busyButton: () => () => undefined,
@@ -272,6 +273,7 @@ async function cards() {
     ${part('api.js', '// The write calls that are the owner', '// ---- The confirmation on a warning ----')}
     ${cut('core.js', 'el')}${cut('api.js', 'update')}${cut('api.js', 'indexes')}${cut('panel.js', 'getDetails')}${cut('cards.js', 'footerFor')}
     ${cut('lazyParts.js', 'stateAnswer')}${cut('lazyParts.js', 'applyStateDelta')}${source('edit.js')}
+    ${part('api.js', "window.addEventListener('beforeunload'", '/** The cards by id')}
     return { update, getDetails, drawPanel, footerFor };`)(...Object.values(given));
   const press = (text: string) => panel.all().find((x) => x.tag === 'button' && x.textContent === text)!.fire('click');
   const open = async (id: string) => {
@@ -292,6 +294,8 @@ async function cards() {
     card: (id: string) => t.perId.get(id)?.k,
     /** The mark on the card and in the panel. */
     marks: (id: string) => [page.footerFor(t.perId.get(id).k, 'queue')?.[0]?.textContent ?? null, panel.querySelector('.task-saving')?.textContent ?? null],
+    /** Does the browser ask before the page is closed? */
+    asksToStay() { let asks = false; leave({ preventDefault: () => (asks = true) }); return asks; },
     text: () => panel.querySelector('.text')?.textContent,
     said: () => (boxes.message.hidden ? '' : (boxes.message.textContent as string)),
     /** The owner's change is in the queue: the next state has it. */
@@ -313,6 +317,7 @@ describe('an edit, a cancel or a decline of a task', () => {
     const shown = () => [p.card('A').value, p.card('A').estimate, p.text(), p.marks('A'), p.field('edit-value')];
     const now = [8, 60, 'New text', ['Saving …', 'Saving …'], null];
     expect(shown()).toEqual(now);
+    expect(p.asksToStay()).toBe(true);
     p.server.version += 1; // someone else's change
     await p.poll();
     await p.open('A');
@@ -326,6 +331,7 @@ describe('an edit, a cancel or a decline of a task', () => {
     await p.writes[0].ok();
     expect(p.card('A').value).toBe(8);
     expect(p.marks('A')).toEqual([null, null]);
+    expect(p.asksToStay()).toBe(false);
     expect(p.undo).toEqual(['A is changed']);
     p.server.hold = null;
     late();
