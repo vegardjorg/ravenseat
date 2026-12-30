@@ -459,6 +459,10 @@ describe('settings set approvals.overrideWord', () => {
       expect(r.code, r.out).toBe(1);
       expect(r.out).toContain('is changed on the board only');
     }
+    // The program of an agent the user added (lib/clients/acp/own.js) is refused in the same way.
+    const agent = s.p.run('settings', 'set', 'clients.goose.acp', '{"command":"goose"}', '--by', 'owner', '--i-understand');
+    expect(agent.code, agent.out).toBe(1);
+    expect(agent.out).toContain('clients.goose.acp is changed on the board (Settings, Other clients) or in queue.config.json by hand. Nothing was changed.');
     expect(fs.readFileSync(s.p.env.QUEUE_CONFIG, 'utf8')).toBe(before);
     expect((await boardSave(s.p.env.QUEUE_CONFIG, 'sesame')).status).toBe(200);
     expect((await s.bash(CREATE)).reason).toContain('If they answer "sesame"');

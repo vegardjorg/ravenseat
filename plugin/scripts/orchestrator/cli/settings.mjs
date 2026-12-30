@@ -305,6 +305,8 @@ function setSetting() {
   if (track)
     die(`${CLI} settings set cannot be run from inside a track worktree (branch ${track}); ask the owner (ravenseat question). Nothing was changed.`);
   const row = R().rowFor(key);
+  // The program of an agent the user added: like the word below, no session can pick it here.
+  if (!row && /^clients\..+\.acp$/.test(key)) die(`${key} is changed on the board (Settings, Other clients) or in queue.config.json by hand. Nothing was changed.`);
   if (!row) die(`unknown setting ${key}. See ${CLI} settings --all.`);
   // The word that stands for the owner's yes: no flag lets a session pick it (queue-board/api/settings.mjs saves it).
   if (row.key === require('./lib/ownerOverride.js').KEY) die(`${row.key} is changed on the board only (Settings). Nothing was changed.`);

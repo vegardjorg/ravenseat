@@ -51,12 +51,16 @@ function norm(p) {
     .replace(/^(\.\/)+/, '');
 }
 
-/** The settings files and folders of the clients that `keep` takes (clients/table.js `settingsPaths`). */
+/** The settings files and folders of the shipped clients that `keep` takes (clients/table.js `settingsPaths`). */
 function settingsPathsOf(keep) {
-  return Object.values(require('./clients/table.js').CLIENTS)
+  const { CLIENTS, SHIPPED = CLIENTS } = require('./clients/table.js');
+  return Object.values(SHIPPED)
     .filter(keep)
     .flatMap((c) => c.settingsPaths ?? []);
 }
+
+/** The same of the agents the user added in queue.config.json, as the config is now. They stop like AGENT_STEER below. */
+const ownSettingsPaths = () => Object.values(require('./clients/table.js').ownClients?.() ?? {}).flatMap((c) => c.settingsPaths);
 
 // The floor: the files that carry the switches and the rules. Always protected, also when a project replaces or empties
 // protectedPaths; otherwise a track could turn the guards off through the config it delivers. --allow-guard still works
@@ -536,7 +540,7 @@ function assessGuard({
           inStopFloor(p) ||
           inHardPaths(p, protectedPaths) ||
           (mode !== 'warn' &&
-            ((inList(p, AGENT_STEER) && isProtected(p, protectedPaths)) || (dependencyFiles !== 'warn' && isDependencyFile(p))));
+            ((inList(p, [...AGENT_STEER, ...ownSettingsPaths()]) && isProtected(p, protectedPaths)) || (dependencyFiles !== 'warn' && isDependencyFile(p))));
         const soft = !hard && (mode === 'warn' || !stopAll || inList(p, warnOnly || []));
         if (soft && !stopAll && mode !== 'warn' && !inList(p, warnOnly || [])) {
           reason += ', outside the merge stop floor: a warning (mergeGuard.stopAll true makes it a stop)';

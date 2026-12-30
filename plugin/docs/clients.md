@@ -383,7 +383,8 @@ that opens a push, and a compaction that a long session reaches by its own size 
 **Not yet tried live.** This part is built from OpenCode's documentation and tested with a made-up agent. Start with one small task.
 
 Some coding agents speak a shared protocol, the Agent Client Protocol (ACP). Ravenseat can make a client from a short description of
-such an agent (`lib/clients/acp/adapter.js`). OpenCode is the first one, and [Grok](#grok) the second.
+such an agent (`lib/clients/acp/adapter.js`). OpenCode is the first one, and [Grok](#grok) the second. You can
+[add another one yourself](#add-an-agent-of-your-own).
 
 **To use it:** install it (`npm install -g @opencode/cli`) and sign in with `opencode auth login` in your own terminal. If you use a key in
 a variable instead, name that variable in `tracks.launchEnvPass`, or OpenCode does not get it. There is no setup step. Nothing goes to
@@ -426,3 +427,44 @@ made-up agent. What is said of OpenCode above holds for Grok too, with these dif
   way Ravenseat runs it, and a task always runs in a new folder. If a run stops at once or ignores the project's rules, look there first.
 - What it reads goes to xAI.
 - Its project settings in `.grok/` are a protected path, as those of the other clients.
+
+### Add an agent of your own
+
+**Not tried with a real agent.** The examples come from each agent's own documentation, and the tests use a made-up agent. Start with
+one small task.
+
+**Settings > Run & Cost > Other clients > Add an agent of your own** on the board adds, changes and removes one. You can also write it in
+`queue.config.json`, under an id of your choice (small letters and digits):
+
+```json
+{
+  "clients": {
+    "gemini": { "acp": { "command": "gemini", "args": ["--acp"], "name": "Gemini CLI", "company": "Google", "envPass": ["GEMINI_API_KEY"], "settingsFolders": [".gemini"] } },
+    "goose": { "acp": { "command": "goose", "args": ["acp"] } },
+    "cline": { "acp": { "command": "cline", "args": ["--acp"] } }
+  }
+}
+```
+
+| Key | What it is |
+|---|---|
+| `command` | The program: its name, or the full path. Never a command line, since no shell reads it |
+| `args` | The arguments that make it speak ACP, as a list |
+| `name`, `company` | What the board calls it, and who gets the code. Left out: the id, and "the provider that it uses" |
+| `fullAccessArgs` | More arguments when it builds, such as the one that lets it work without asking. A reviewer never gets them |
+| `envPass` | The names of the variables it may read, such as the one with its key. Never the values |
+| `signInMethod` | The id of the sign-in method to use, for an agent that asks for one. When a run ends as not signed in, it names the ones the agent offers |
+| `settingsFolders` | The agent's own settings files and folders in the project. They are protected, so a task that changes one stops at the merge |
+
+Install the agent and sign in to it in your own terminal first. Then it works as OpenCode does above: name it in a task, choose it in the
+Routing tab, or turn on `clients.<id>.autoLaunch` ("Start its ready tasks by itself" in the form). The limits are the same too: no
+sandbox when it reviews, no leading of the queue and no external review.
+
+- **You add a program that runs on your machine**, with full access when it builds. So only you can do it: a task cannot, `ravenseat
+  settings set` refuses it, and `ravenseat receive` tells you once about an entry that did not come from the board. It also tells you
+  about a changed `clients.<id>.launch`, for every client.
+- **An entry that cannot be used is left out**, and the queue runs on without it. The board and `ravenseat doctor` say what is wrong. The id
+  of a client Ravenseat has is taken.
+- **When you remove one**, a task that still names it waits, and says so.
+- **On Windows**, an agent installed with npm often has only a `.cmd` file, which cannot be started without a shell. Give `"node"` as the
+  command and the full path of the script it runs as the first of `args`.

@@ -31,6 +31,8 @@ const KK = require('../../lib/queueConfig.js');
 const L = require('../../lib/queueLogic.js');
 const CL = require('../../lib/clients/index.js');
 const CP = require('../../lib/clientPresence.js');
+const GL = require('../../lib/guardLog.js');
+const OWN = require('../../lib/clients/acp/own.js');
 const MP = require('../../lib/modelPresets.js');
 const MR = require('../../lib/modelRouting.js');
 const PR = require('../../lib/queueProposals.js');
@@ -135,6 +137,8 @@ function setting(ctx, b, c) {
   const { no, queueNow, run } = c;
   const { needsWeakenConfirm, weakenCheck } = ctx;
   const key = typeof b?.key === 'string' ? b.key : '';
+  const agent = /^clients\.(.+)\.acp$/s.exec(key)?.[1];
+  if (agent) return saveAgent(ctx, agent, b, no);
   const row = R.rowFor(key);
   if (!row) return no(`unknown setting ${key}`);
   if (row.edit !== 'set') return no(`${key} is not set from the board (${row.edit === 'file' ? 'edit the file' : 'read only'})`);
@@ -172,6 +176,44 @@ function saveWord(ctx, row, value) {
   }
   ctx.clearQuick();
   return { status: 200, answer: { ok: true, message: `${row.key} = ${SV.valueText(row, value)} (${SV.STORE_TEXT.config}).` } };
+}
+
+/**
+ * Adds, changes or removes an agent of the user's own, `clients.<id>.acp`: `value` is the entry as JSON, or empty to remove it,
+ * and `autoLaunch` its switch of that name. Only the board (behind its key) does this, as saveWord above: the entry names a
+ * program that runs with the user's rights. The time log gets a hash of it first (lib/guardLog.js), so receive does not
+ * report the board's own change as one made outside; without that row nothing is changed.
+ */
+function saveAgent(ctx, id, b, no) {
+  const raw = String(b.value ?? '').trim();
+  const file = KK.configFile();
+  const key = `clients.${id}.acp`;
+  let spec = null;
+  if (raw) {
+    try {
+      spec = JSON.parse(raw.slice(0, 20_000));
+    } catch {
+      return no('the agent could not be read'); // error-ignored: said in the answer
+    }
+    const { fault } = OWN.check(id, spec);
+    if (fault) return no(fault.replace(' is left out: ', ' was not saved: '));
+  }
+  try {
+    let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    if (spec) {
+      text = SV.setJsonText(text, ['clients', id, 'acp'], spec);
+      text = b.autoLaunch === true ? SV.setJsonText(text, ['clients', id, 'autoLaunch'], true) : SV.removeJsonText(text, ['clients', id, 'autoLaunch']);
+      const row = { time: new Date().toISOString(), event: 'setting-weakened', key, to_sha256: GL.valueHash(spec), by: 'owner', store: 'config', via: 'board' };
+      require('../../lib/timeLogArchive.js').appendText(ctx.TIME_LOG, `${JSON.stringify(row)}\n`);
+    } else if (Object.hasOwn(KK.STANDARD.clients, id) || id === CL.clientIds()[0]) text = SV.removeJsonText(text, ['clients', id, 'acp']); // a shipped client keeps its other settings
+    else text = SV.removeJsonText(text, ['clients', id]);
+    if (text) require('../../lib/store/fileBackend.js').writeText(file, text, { mkdir: false });
+  } catch (e) {
+    return { status: 409, answer: { ok: false, message: `${key} was not saved: queue.config.json or the time log could not be read or written (${e.message}).` } };
+  }
+  KK.config({ fresh: true }); // the client lists of this server follow the file (lib/clients/table.js)
+  ctx.clearQuick();
+  return { status: 200, answer: { ok: true, message: spec ? `${id} is saved in queue.config.json.` : `${id} is removed from queue.config.json. A task that still names it waits.` } };
 }
 
 // The guidance switch in General: goes through `ravenseat guidance` (queue.json, under the lock).
@@ -331,7 +373,8 @@ function clientsView(ctx, queue, config, states = null) {
     // Another client as the host: the form's default choice is that client (board/clients.js clientField).
     // routed: one is chosen for tasks on the Routing tab, so no choice in the form is not the host's client.
     const routed = require('../../lib/clientRoutes.js').choosesTasks(config);
-    return { list: CP.clientRows({ tasks: queue.tasks, config, cli, states, ...place }), ...(host === CL.clientIds()[0] ? {} : { host }), ...(routed ? { routed } : {}) };
+    const faults = CP.faultsOf(config); // the user's own agents that are left out, one line each
+    return { list: CP.clientRows({ tasks: queue.tasks, config, cli, states, ...place }), ...(faults.length ? { faults } : {}), ...(host === CL.clientIds()[0] ? {} : { host }), ...(routed ? { routed } : {}) };
   } catch (e) {
     return { list: [], error: `Could not read the other clients (${e?.code ?? e?.message ?? 'unknown error'}).` };
   }

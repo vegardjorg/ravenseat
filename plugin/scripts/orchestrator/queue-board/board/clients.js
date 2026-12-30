@@ -1,6 +1,6 @@
 // =============================================================
-// clients.js: the other coding clients (Codex, Antigravity, OpenCode) on the board (CLIENTS-UI-1): the section Other clients in
-// Settings, one block per client, and the client choice in Add task (addtask.js) and in the Edit form (edit.js).
+// clients.js: the other coding clients (Codex, Antigravity, OpenCode, the user's own) on the board (CLIENTS-UI-1): the section
+// Other clients in Settings, one block per client, and the client choice in Add task (addtask.js) and in the Edit form (edit.js).
 //
 // Everything said about a client comes from the server (lib/clientPresence.js clientRows, which asks the client's own
 // adapter), so nothing here has to change when an adapter does. The board only shows the setup commands to copy; it has
@@ -39,7 +39,122 @@ function clientsSection(d) {
     el('h3', { id: 'setting-clients-title', class: 'setting-title', text: 'Other clients' }),
     clientsIntro(d.clients),
     d.clients.list.map((r) => clientBlock(r, d)),
+    (d.clients.faults ?? []).map(agentFault),
+    foldable('agent', 'new', 'Add an agent of your own', agentForm(null, d)),
   );
+}
+
+// ---- The agents the user adds (clients.<id>.acp, lib/clients/acp/own.js): add, change and remove ----
+
+/** An entry that is left out: the server's line, and a way to remove it. */
+function agentFault({ id, line }) {
+  const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
+  return el(
+    'div',
+    { class: 'setting-field', 'data-agent-fault': id },
+    el('p', { class: 'setting-explanation', text: line }),
+    demoOn() ? null : el('button', { type: 'button', class: 'button button-muted', text: 'Remove', 'aria-label': `Remove ${id}`, onclick: () => saveAgent(id, null, {}, error) }),
+    error,
+  );
+}
+
+/** What each field of the form is. `list`: one item on each line. The first two are always in sight, the rest are folded. */
+const AGENT_FIELDS = [
+  { key: 'command', label: 'Program', help: 'Its name, or the full path. No arguments here. Example: goose' },
+  { key: 'args', label: 'Arguments that make it speak ACP', list: true, help: 'One on each line. Example: acp' },
+  { key: 'name', label: 'Name to show', help: 'Empty: the id.' },
+  { key: 'company', label: 'Who gets the code', help: 'The company or service its model runs at. It is shown where you choose the agent.' },
+  { key: 'fullAccessArgs', label: 'More arguments when it builds', list: true, help: 'One on each line, such as the one that lets it work without asking. A reviewer never gets them.' },
+  { key: 'envPass', label: 'Environment variables it may read', list: true, help: 'The names only, one on each line, never a value.' },
+  { key: 'signInMethod', label: 'Sign-in method', help: 'Only when it asks for one: the id of the method it offers.' },
+  { key: 'settingsFolders', label: 'Its settings files and folders in the project', list: true, help: 'One on each line. They are protected, so a task cannot change how the agent works. Example: .goose' },
+];
+
+/** The entry the fields make, without the empty ones. A comment in the file (a key with _ or $) is kept. */
+function agentEntry(own, valueOf) {
+  const spec = Object.fromEntries(Object.entries(own ?? {}).filter(([k]) => /^[_$]/.test(k)));
+  for (const f of AGENT_FIELDS) {
+    const text = valueOf(f.key);
+    const value = f.list ? text.split(/\r?\n/).filter((x) => x.trim()) : text.trim();
+    if (value.length) spec[f.key] = value;
+  }
+  return spec;
+}
+
+/** The form for a new agent (`r` null) or for one that is there. What is wrong with a value is the server's answer. */
+function agentForm(r, d) {
+  const at = `agent-${r?.id ?? 'new'}`;
+  const own = r?.own ?? null;
+  const demo = demoOn();
+  const inputs = {};
+  const field = ({ key, label, help, list }) => {
+    const about = { id: `${at}-${key}`, disabled: demo, autocomplete: 'off', spellcheck: 'false', 'aria-describedby': `${at}-${key}-help` };
+    inputs[key] = list ? el('textarea', { ...about, rows: 2 }) : el('input', { ...about, type: 'text' });
+    inputs[key].value = list ? (own?.[key] ?? []).join('\n') : (own?.[key] ?? '');
+    return [el('label', { for: about.id, text: label }), inputs[key], el('p', { id: `${at}-${key}-help`, class: 'setting-explanation', text: help })];
+  };
+  const auto = el('input', { id: `${at}-auto`, type: 'checkbox', role: 'switch', class: 'switch', checked: own?.autoLaunch === true, disabled: demo });
+  const error = el('p', { class: 'setting-error', role: 'alert', hidden: true });
+  const save = () => {
+    const id = r?.id ?? inputs.id.value.trim();
+    if (!r && d.clients.list.some((x) => x.own && x.id === id)) {
+      error.textContent = `${id} is here already. Change it under its own name.`;
+      error.hidden = false;
+      return null;
+    }
+    return saveAgent(id, agentEntry(own, (key) => inputs[key].value), { autoLaunch: auto.checked }, error);
+  };
+  const remove = async () => {
+    const sure = await pluginDialog({
+      title: `Remove ${r.name}?`,
+      body: el('p', { text: 'It is taken out of queue.config.json. A task that still names it waits until you give it another client.' }),
+      buttons: [{ text: 'Remove', filled: true, value: true }],
+    });
+    return sure ? saveAgent(r.id, null, {}, error) : null;
+  };
+  return el(
+    'form',
+    {
+      'data-agent-form': r?.id ?? '',
+      onsubmit: (e) => {
+        e.preventDefault();
+        return save();
+      },
+    },
+    el('p', {
+      class: 'setting-explanation',
+      text: demo ? CLIENT_DEMO_TEXT : 'For a coding agent that speaks the Agent Client Protocol (ACP). Ravenseat starts this program on your machine, with full access when it builds, so add only one you trust.',
+    }),
+    el(
+      'div',
+      { class: 'plugin-form' },
+      r ? null : field({ key: 'id', label: 'Id', help: 'What tasks call it: small letters and digits. Example: goose' }),
+      AGENT_FIELDS.slice(0, 2).map(field),
+      foldable('agent-more', r?.id ?? 'new', 'More choices', el('div', { class: 'plugin-form' }, AGENT_FIELDS.slice(2).map(field))),
+    ),
+    el('div', { class: 'registry-head' }, auto, el('label', { for: `${at}-auto`, text: 'Start its ready tasks by itself' })),
+    error,
+    el(
+      'div',
+      { class: 'setting-control' },
+      el('button', { type: 'submit', class: 'button button-filled', disabled: demo, text: r ? 'Save' : 'Add the agent' }),
+      r ? el('button', { type: 'button', class: 'button button-muted', disabled: demo, text: 'Remove', 'aria-label': `Remove ${r.name}`, onclick: remove }) : null,
+    ),
+  );
+}
+
+/** Sends one agent, or null to remove it, to the server, and reads Settings again. A refusal is shown in `error`. */
+async function saveAgent(id, spec, more, error) {
+  error.hidden = true;
+  try {
+    const answer = await api('/api/setting', { key: `clients.${id}.acp`, value: spec ? JSON.stringify(spec) : '', ...more });
+    clientsAsked = null; // the next form asks again
+    messageWithInfo(answer.message, answer);
+    await getSettings();
+  } catch (e) {
+    error.textContent = e.message;
+    error.hidden = false;
+  }
 }
 
 /** The text under the title: what this is, or that no other client is installed, and why the list could not be read. */
@@ -67,6 +182,7 @@ function clientBlock(r, d) {
     clientSwitch(r, d),
     clientLauncher(r, d),
     foldable('client', r.id, `How to start with ${r.name}`, clientSteps(r)),
+    r.own ? foldable('agent', r.id, `Change or remove ${r.name}`, agentForm(r, d)) : null,
   );
 }
 
@@ -138,9 +254,13 @@ function clientSteps(r) {
       'ol',
       { class: 'setting-explanation' },
       // No cliChip: its label sends the command to Claude Code, and these two are for a terminal.
-      el('li', null, 'Install it, in your own terminal: ', el('code', { text: r.install })),
-      el('li', null, 'Sign in, in your own terminal: ', el('code', { text: r.signInWith })),
-      el('li', { text: 'Or name the variable with your provider\'s key in the setting tracks.launchEnvPass. Ravenseat cannot tell if it is signed in, and reads no sign-in file.' }),
+      r.own
+        ? el('li', { text: 'Install it and sign in to it in your own terminal, as its own guide says.' })
+        : [el('li', null, 'Install it, in your own terminal: ', el('code', { text: r.install })), el('li', null, 'Sign in, in your own terminal: ', el('code', { text: r.signInWith }))],
+      // tracks.launchEnvPass gives a variable to every client that is launched, so an own agent's key goes in its own field.
+      el('li', {
+        text: `Or name the variable with your provider's key in ${r.own ? `the field "Environment variables it may read" below, in "Change or remove ${r.name}"` : 'the setting tracks.launchEnvPass'}. Ravenseat cannot tell if it is signed in, and reads no sign-in file.`,
+      }),
     );
   return el(
     'ol',
