@@ -54,6 +54,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Grok can build, review and do triage when you choose it, for one task or for a kind of work. Not yet tried with a real Grok.
 - Several projects on one PC can share one limit on running tasks, in equal parts, with the new plugin `fair-share`. The guide is in `plugin/docs/fair-share.md`.
 - Use a coding agent of your own that speaks ACP (such as Gemini CLI, Goose or Cline) for tasks, reviews and triage: add it on the board or in `queue.config.json`. Not yet tried with a real one.
+- OpenCode, Grok and an agent of your own can do the external review when you name them (they have no sandbox), and one agent for it can have a model and an effort of its own (Routing tab, or `ravenseat route adversarial <client> [model] [--effort <level>]`). The company of OpenCode is read from the model's name, and the result says when it cannot be told. Not yet tried with the real programs.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

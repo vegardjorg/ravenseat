@@ -158,6 +158,21 @@ function acpClient({ id, args, builderArgs = args, script = null, envPass = [], 
     sandboxFault({ env = process.env, platform = process.platform } = {}) {
       return require('../../advReview.js').findProgram(program.bin, { script, env, platform }) ? null : `it cannot be started. ${notFound({ env, platform })}`;
     },
+    /**
+     * The external review (lib/advReview.js), in the package folder and with the access of `helper`. Such a client talks both ways, so
+     * the run has `talk`: what cli/advReview.mjs talk needs besides the program. `reviewOnlyNamed`: it is never picked unless the
+     * user names it.
+     */
+    reviewReady: () => ({ ok: true, reason: null }),
+    reviewOnlyNamed: true,
+    reviewModel: modelOf,
+    reviewRun: ({ prompt, model, effort }) => ({
+      command: program.bin,
+      script,
+      envPass: [...shared.envPass],
+      args: [...args],
+      talk: { input: `${prompt}\n\n${NOTE}`, session: (env) => session({ model, effort }, 'read-only', env), envDefaults: shared.envDefaults, transport: shared.transport, readEvent },
+    }),
     readiness: Object.freeze({ writingWorkerVerified: false, reviewerVerified: false }),
     costNote: 'Cost only when the agent tells it. Its token use is not measured.',
     reviewNote: `the code is sent to ${company}. It has no sandbox. It is told to change nothing, and an edit it asks to make is refused, but nothing stops it from writing without asking, and it can also read other files on this machine, .env files and privatePaths too.`,

@@ -110,7 +110,7 @@ const ROWS = Object.freeze([
   row('adversarialReview.everyCommits', 'review', 'integer', 'Commits between external reviews',
     'How many new commits on the base branch, merges included, start a review: 1 to 500. A lower number costs more agent runs.', { range: [1, 500] }),
   row('adversarialReview.agents', 'review', 'list', 'Agents for the external review',
-    'One or two of claude, codex and antigravity. With none chosen it is one of another provider than the one that built the code, and turning the review on says which. With codex the code is sent to OpenAI, with antigravity to Google; ' +
+    'One or two of claude, codex, antigravity, opencode, grok and an agent of your own. The last three are only used when you name them, have no sandbox (they can reach .env files and privatePaths too) and are told to change nothing; opencode sends the code to the provider of its model, grok to xAI and your own to the company it uses. With none chosen it is one of another provider than the one that built the code, and turning the review on says which. With codex the code is sent to OpenAI, with antigravity to Google; ' +
     'claude stays with the provider of this session when it leads the queue, else the code is sent to Anthropic. Files under privatePaths are left out of the package and secrets are ' +
     'masked, but the codex read-only sandbox can also read other files on this machine, .env files and privatePaths too. ' +
     'antigravity runs with full access and is told to change nothing: an instruction, not a block. `adversarial` in clientRoutes comes before this list.'),

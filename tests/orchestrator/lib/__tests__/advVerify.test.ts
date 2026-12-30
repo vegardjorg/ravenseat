@@ -185,6 +185,10 @@ describe('acceptance 1: one read-only helper gets the joint list and answers for
     expect(route({ claude: [finding()] }, { host: 'claude', built: ['claude', 'codex'] })).toBeNull();
     expect(route({ codex: [finding()] }, { more: { config: { clientRoutes: { findings: 'codex' } } } })).toBeNull();
     expect(route({ codex: [finding()] }, { more: { resolve: () => null } })).toBeNull();
+    // A client of many companies is named with the model that built it, and checks with that one: its company has had the code.
+    expect(route({ codex: [finding()] }, { built: ['codex', 'opencode:anthropic/claude-x'] })).toEqual({ client: 'opencode', model: 'anthropic/claude-x' });
+    expect(route({ codex: [finding()] }, { built: ['opencode'] })).toBe('opencode');
+    expect(route({ codex: [finding()], opencode: [finding({ line: 3 })] }, { built: ['opencode:anthropic/claude-x'] })).toBeNull();
   });
 
   it('a review with no finding in the asked form, and a caller without a helper, get the list as before', () => {

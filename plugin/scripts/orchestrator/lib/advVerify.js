@@ -178,16 +178,21 @@ function otherModel(client, { finders, root, clients = require('./clients/index.
  * XREVIEW-OTHER-MODEL-1: the client that checks when the leader wrote findings itself and has no second model that is known: one
  * that built some of this code, so its company has had it already, and wrote no finding. No company gets the code for the
  * first time here. null: the leader checks, as always; so also with a route, which is the user's own choice.
+ * @returns {string|{ client: string, model: string }|null} as `clientRoutes.findings` has it. With the model for a builder that is
+ *   named with one ("opencode:anthropic/claude-x", lib/advReview.js buildersOf): another model can be another company's
  */
 function otherClient(d, check, clients = d.clients ?? require('./clients/index.js')) {
   const lead = clients.currentHost();
   if (!d.builders || !d.resolve || !Object.hasOwn(check.finders, lead) || Object.hasOwn(d.config?.clientRoutes ?? {}, 'findings')) return null;
   if (otherModel(lead, { finders: check.finders, root: d.root, clients })) return null;
   const built = d.builders({ from: check.from, to: check.to, what: check.what });
-  return listOf(built).find((n) => {
-    const h = Object.hasOwn(check.finders, n) ? null : clients.clientFor(n).helper;
+  const { clientOf, modelIn } = AR();
+  const other = listOf(built).find((b) => {
+    const h = Object.hasOwn(check.finders, clientOf(b)) ? null : clients.clientFor(clientOf(b)).helper;
     return h && d.resolve(h.program, h.script);
-  }) ?? null;
+  });
+  if (!other) return null;
+  return modelIn(other) ? { client: clientOf(other), model: modelIn(other) } : clientOf(other);
 }
 
 /** Changes the open check of result `id` under the lock; fn returns false for no change. True when it was changed. */

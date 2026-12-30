@@ -14,8 +14,11 @@ const { SHIPPED } = require('../table.js');
 
 const KNOWN = Object.freeze(['command', 'args', 'name', 'company', 'envPass', 'fullAccessArgs', 'signInMethod', 'settingsFolders']);
 const MAX_LIST = 50;
-/** Ids that mean something else where a client is named: `ravenseat route <kind> standard`. */
-const TAKEN = Object.freeze(['standard']);
+/**
+ * Ids that mean something else where a client is named: `ravenseat route <kind> standard`, `xreview run <id> check`, and the files
+ * AR-<n>-list.md and AR-<n>-owner.md beside the answer AR-<n>-<agent>.md of the external review.
+ */
+const TAKEN = Object.freeze(['standard', 'check', 'list', 'owner']);
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const oneLine = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(v);
@@ -79,8 +82,9 @@ function clientOf(id, spec) {
     program: Object.freeze({ bin: spec.command }),
     own: true,
     settingsPaths: Object.freeze(settings.flatMap((p) => [p, `${p}/`])), // Ravenseat is not told which of them is a folder
-    noReview: true, // never picked for the external review by itself
     providerModels: true,
+    reviewWhere: `The code is sent to ${company}. It has no sandbox: it can reach this machine, .env files and privatePaths too, and is told to change nothing.`,
+    reviewAccess: SHIPPED.opencode.reviewAccess,
     reviewerNote: `When ${name} reviews, it is told to change nothing, but nothing stops it. It can also open other files on this machine, such as .env files with passwords and keys, and files you have marked as private. What it reads is sent to ${company}.`,
     acp: Object.freeze({
       id,

@@ -9,7 +9,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
+import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
+// @ts-expect-error: a plain .mjs module without types
 import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/settings.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { agentChoices, readList } from '../../../../plugin/scripts/orchestrator/queue-board/data/advReview.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
@@ -138,9 +142,38 @@ describe('acceptance 1: an agent added in settings runs a task and a review, wit
     expect(KK.config().protectedPaths).toEqual(['a/', '.gem', '.gem/', 'conf/gem.json', 'conf/gem.json/']);
   });
 
-  it('it is never picked for the external review, and choosing it there is refused with the reason', () => {
-    expect(AR.AGENTS).not.toContain('gemini');
-    expect(AR.chooseAgents(['gemini'], registry())).toMatchObject({ agents: [], refused: [{ name: 'gemini', reason: 'gemini has no review run yet' }] });
+  it('ACP-ADV-1: it is never picked for the external review, and where it can be named it says that it has no sandbox', () => {
+    const clients = registry();
+    const d = { folder: temp(), config: { adversarialReview: { enabled: true } }, base: 'main', cli: 'ravenseat', now: () => 0, git: () => null, clients, resolve: (bin: string) => (bin === 'gemini' ? PROGRAM : null) };
+    expect(AR.whoReads(d).recommended).toBeNull();
+    expect(AR.chooseAgents(['gemini'], clients)).toMatchObject({ agents: ['gemini'], refused: [] });
+    expect(AR.chooseAgents(['nosuch'], clients).error).toMatch(/choose from .*, gemini$/);
+    // Before it is named: in the terminal, in Settings on the board, and on the Routing tab with `ravenseat route`.
+    const open = 'has no sandbox: it can reach this machine, .env files and privatePaths too, and is told to change nothing';
+    expect(AR.goesWhere()).toContain(`; gemini sends it to Google, and ${open}`);
+    for (const id of ['opencode', 'grok', 'gemini']) expect(agentChoices().find((c: any) => c.name === id), id).toMatchObject({ ok: true, where: expect.stringMatching(new RegExp(`^The code is sent to .+\\. It ${open}\\.$`)) });
+    expect(RT.notesOf(['gemini'], clients)).toEqual([expect.stringMatching(/told to change nothing, but nothing stops it\..*\.env files.*sent to Google\.$/)]);
+  });
+
+  it('ACP-ADV-1: it can be named with settings set and on the board, which take the same ids', async () => {
+    const set = (v: string) => load('settingsView.js').parseValue(load('settingsRegistry.js').rowFor('adversarialReview.agents'), v);
+    expect(set('gemini')).toEqual({ value: ['gemini'] });
+    expect(set('Codex, gemini')).toEqual({ value: ['codex', 'gemini'] });
+    expect(set('nosuch').error).toMatch(/one or two of claude, .*, gemini, with a comma/);
+    const post = async (...agents: string[]) => {
+      const ran: string[][] = [];
+      const run = async (args: string[]) => ({ status: 200, answer: { ok: true, message: String(ran.push(args)), info: [] } });
+      const routes = actionRoutes({ FOLDER: temp(), clientStates: async () => ({ gemini: { state: 'installed' } }) });
+      return { ...(await routes.action({ type: 'adv-review-agents', agents }, { no: (message: string) => ({ status: 400, message }), queueNow: () => ({ tasks: [] }), run })), ran };
+    };
+    expect(await post('gemini')).toMatchObject({ status: 200, ran: [['settings', 'set', 'adversarialReview.agents', 'gemini']] });
+    expect(await post('nosuch')).toMatchObject({ status: 400, ran: [], message: expect.stringMatching(/^Choose one or two agents: claude, .*, gemini\.$/) });
+  });
+
+  it('an id with a digit is read back from the list of a review, and a word the review uses is no id', () => {
+    const list = ['# External review AR-1: abc1234..def5678', '', '## The verdict of goose2 (its own words)', '', '> Fine.', '', '## Findings', '', '## The whole answer from goose2: not in the form', '', '```', 'x', '```'].join('\n');
+    expect(readList(list)).toMatchObject({ verdicts: [{ agent: 'goose2', lines: ['Fine.'] }], unformed: ['goose2'] });
+    for (const id of ['check', 'list', 'owner']) expect(load('clients/acp/own.js').check(id, { command: 'x' }).fault, id).toMatch(/that word means something else here/);
   });
 
   it('two projects on one computer do not see each other\'s, and a task whose agent is removed says so and waits', () => {

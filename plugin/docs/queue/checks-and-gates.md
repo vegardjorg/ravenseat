@@ -291,13 +291,22 @@ Three settings are all you need: on or off, every how many commits, and who revi
     out, one line says why, once, and the count stands. The same goes when there is no second provider here.
   - It uses its own default model, since Ravenseat cannot tell for sure which of its models is the strongest. Codex gets at least medium effort
     for this run, also when your own Codex settings ask for less. Antigravity uses its own effort, since the words its option takes are not verified.
-- **Who, when you choose.** `adversarialReview.agents`: one or two of `claude`, `codex` and `antigravity`, also the one that built the code. Settings and `xreview status`
+- **Who, when you choose.** `adversarialReview.agents`: one or two of `claude`, `codex`, `antigravity`, `opencode` and `grok`, also the one that built the code. Settings and `xreview status`
   then say in a few words that it is of the same provider; nothing is refused for it. One that cannot run here is refused with the reason, and the line names
   another one that can and the company that gets the code.
+  - A model and an effort: choose them on the Routing tab, or with `ravenseat route adversarial codex <model> --effort high`. They belong to one
+    agent and are stored with it, in `clientRoutes.adversarial` in place of the list. Two agents take neither: each uses its own usual model and
+    effort. To set one, choose one agent. `xreview now --agents` with that one agent uses its saved model and effort too; another agent, or two,
+    use their own. The first line it prints names the model.
+  - OpenCode and Grok are only used when you name them, never picked or suggested. OpenCode runs models of many companies, so its company is the
+    provider in the model's name: `anthropic/claude-x` is Anthropic. The same goes for code that OpenCode built. For a provider that is not Anthropic,
+    OpenAI, Google or xAI, or a model with no provider in its name, the result says that the company cannot be told. It is never guessed.
+    All of this holds for [an agent of your own](../clients.md#add-an-agent-of-your-own) too.
 - **How they run.** When Claude Code leads the queue, the orchestrator starts the Claude agent (type `reviewer-challenger`) from an `XREVIEW START` line. When another client leads,
   it is started in the background with `claude -p` and only tools that read (not tried with a real Claude Code yet). Codex is started in the background with
   `codex exec --sandbox read-only`, or with full access where that sandbox does not start (below). Antigravity is started with `agy -p`, with full
-  access, and is told to change nothing. When Antigravity leads the queue nothing can run on its own, so an `XREVIEW RUN` line
+  access, and is told to change nothing. OpenCode and Grok are started as a run of their own (not tried with the real programs yet). They have no sandbox: they are told to
+  change nothing and an edit they ask to make is refused, but nothing stops them from writing without asking. When Antigravity leads the queue nothing can run on its own, so an `XREVIEW RUN` line
   gives the orchestrator the command that runs it. An answer that is cut off, or a run where a tool was denied, is a missing answer.
 - **What is sent.** Every agent gets the same package and never the other's answer. Files under `privatePaths` are left
   out and secrets are masked. The secret check reads the commits in the range and every line that is sent, also removed

@@ -443,7 +443,7 @@ const reviewRun = ({ cwd, report, prompt, model, access, note, effort = reviewEf
   envPass: [...PROGRAM.envPass],
   args: [
     FLAGS.exec, FLAGS.sandbox, access === FLAGS.fullAccess ? FLAGS.fullAccess : FLAGS.readOnly, '--skip-git-repo-check', FLAGS.cd, cwd,
-    ...(effort ? [FLAGS.config, `${FLAGS.effort}=${effort}`] : []),
+    ...(effort ? [FLAGS.config, `${FLAGS.effort}=${EFFORTS[effort] ?? effort}`] : []),
     ...(modelOf(model) ? [FLAGS.model, modelOf(model)] : []), FLAGS.lastMessage, report, note ? `${prompt}\n\n${note}` : prompt,
   ],
 });

@@ -234,9 +234,9 @@ describe('acceptance 3: never without a choice by the user', () => {
     expect(CLN.launchable({ client: 'opencode', class: 'K' }, { clients: { opencode: { autoLaunch: true } } }, { clients }).ok).toBe(true);
   });
 
-  it('it is no choice for the external review, also when named', () => {
-    expect(AR.AGENTS).not.toContain('opencode');
-    expect(AR.chooseAgents(['opencode'], clients).refused).toEqual([{ name: 'opencode', reason: 'opencode has no review run yet' }]);
+  it('it does the external review only when named (acpAdvReview.test.ts)', () => {
+    expect(AR.chooseAgents(['opencode'], clients)).toMatchObject({ agents: ['opencode'], refused: [] });
+    for (const id of ['opencode', 'grok']) expect(CL.clientFor(id).reviewOnlyNamed, id).toBe(true);
   });
 
   it('it cannot lead a queue', () => {

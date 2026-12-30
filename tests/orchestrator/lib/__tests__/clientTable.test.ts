@@ -102,7 +102,7 @@ describe('acceptance 1: a made-up client in the table is known in every place th
 
   it('advReview.js: it can be chosen, is tried last without a place of its own, and its company is said', () => {
     const AR = load('advReview.js');
-    expect(AR.AGENTS).toEqual(['claude', 'codex', 'antigravity', 'acme']);
+    expect(AR.AGENTS).toEqual(['claude', 'codex', 'antigravity', 'opencode', 'grok', 'acme']);
     expect(AR.chooseAgents(['acme'])).toMatchObject({ agents: ['acme'], refused: [] });
     expect(AR.whoReads(reviewDeps(AR, 'claude', ['acme'])).recommended).toMatchObject({ name: 'acme', company: 'Acme Inc' });
     expect(AR.whoReads(reviewDeps(AR, 'claude', ['acme', 'antigravity'])).recommended.name).toBe('antigravity');
@@ -269,9 +269,12 @@ describe('acceptance 3: the reviewer that is chosen is the one that was', () => 
 
   it('the names, and what is said of each company before one is named', () => {
     const AR = load('advReview.js');
-    expect(AR.AGENTS).toEqual(['claude', 'codex', 'antigravity']);
+    expect(AR.AGENTS).toEqual(['claude', 'codex', 'antigravity', 'opencode', 'grok']);
     expect(Object.isFrozen(AR.AGENTS)).toBe(true);
-    expect(AR.goesWhere()).toBe(
+    const said = AR.goesWhere();
+    const open = 'has no sandbox: it can reach this machine, .env files and privatePaths too, and is told to change nothing';
+    expect(said.slice(said.indexOf('; opencode'))).toBe(`; opencode sends it to the provider of the model you choose, and ${open}; grok sends it to xAI, and ${open}`);
+    expect(said.slice(0, said.indexOf('; opencode'))).toBe(
       'codex sends the code to OpenAI, and its read-only sandbox can also read other files on this machine, .env files and privatePaths too (where that sandbox does not start, it runs without it and is told to change nothing); antigravity sends it to Google, and runs with full access and is told to change nothing',
     );
   });
