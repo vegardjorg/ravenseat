@@ -379,6 +379,11 @@ describe('buildRest and applySplit', () => {
     expect(PS.buildRest(A(), { id: 'A-REST', mission: 'm' })).not.toHaveProperty('client_routes');
   });
 
+  it('the rest keeps the type of the task (TYPE-DATA-1)', () => {
+    expect(PS.buildRest({ ...A(), type: 'payments' }, { id: 'A-REST', mission: 'm' })).toMatchObject({ type: 'payments', class: 'K' });
+    expect(PS.buildRest(A(), { id: 'A-REST', mission: 'm' })).not.toHaveProperty('type');
+  });
+
   it('adds A-REST, moves only the dependent the rest names, puts it in the focus and clears delivered_partial', () => {
     const q = queue();
     const r = PS.applySplit(q, { id: 'A', rest: 'A-REST', mission: 'm', owned_files: ['src/b.js'], text, now: 'T', sha: 'abc', how: 'as partial-auto' });

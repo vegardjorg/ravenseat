@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, branchFor, branchInfo, CE, CLI, commitsText, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, readPlans, require,
+  a, branchFor, branchInfo, CE, CLI, commitsText, CONFIG, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, readPlans, require,
   saysFocusEnd, TIME_LOG, TK, uncommittedPaths, val, WIDTH,
 } from './context.mjs';
 import { activityFor, costEstimateState, dailyUsageFor, findSilent, findSpinning, findWithoutAgent, measureLoad, nextCostUsd, timeLogOnce } from './tracks.mjs';
@@ -141,6 +141,7 @@ export function cmdShowSummary({ log: swept = null } = {}) {
   // The wiring spec's open items (lib/wiringItems.js): done waits for them, so they are said near the top too.
   const wiringLine = require('./lib/wiringItems.js').summaryLine(queue.tasks, CLI);
   if (wiringLine) console.log(wiringLine);
+  for (const l of require('./lib/taskTypes.js').showLines({ cfg: CONFIG, queue }, CLI)) console.log(l);
   // The calibrated cost estimate (~$x) on the startable lines and the budget outlook (lib/costEstimate.js).
   const measuredQueue = qa().withArchive(queue, FOLDER);
   const costModel = CE.costModel(measuredQueue);
@@ -369,6 +370,7 @@ export function cmdShow({ log: swept = null } = {}) {
   // The base branch's health (lib/baseHealth.js), one line under the status line.
   const baseLine = baseHealthLine();
   if (baseLine) console.log(baseLine);
+  for (const l of require('./lib/taskTypes.js').showLines({ cfg: CONFIG, queue }, CLI)) console.log(l);
   if (t.focus)
     console.log(cut(`FOCUS${t.focus.name ? ` "${t.focus.name}"` : ''}: ${t.focus.text}`, WIDTH));
   if (t.focus?.notice) console.log(`NOTICE: ${t.focus.notice}`);
@@ -515,6 +517,8 @@ export function cmdInfo() {
       minutes: L.isExternalRow(o) ? null : require('./lib/queueSchedule.js').shownMinutes(infoQueue)(o),
     }))
       console.log(l);
+  const typeLine = field || a.includes('--json') ? null : require('./lib/taskTypes.js').infoLine(o, { cfg: CONFIG, queue: infoQueue });
+  if (typeLine) console.log(typeLine);
 }
 
 /** `ravenseat activeOnes` (the usage is at the top of queue.mjs). */

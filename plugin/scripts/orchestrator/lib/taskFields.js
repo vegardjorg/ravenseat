@@ -32,7 +32,7 @@ const AUTHOR = [
   'status', 'description', 'roadmap', 'priority_reason', 'priority_set_by', 'priority_bonus', 'bonus', 'deadline',
   'external', 'external_name', 'parallel', 'critical', 'migr_block', 'migr_tens', 'remarks', 'triage', 'own_track',
   'issue', 'risk_first', 'shaped', 'no_criteria_reason', 'client', 'runner', 'model', 'effort', 'new_files', 'invariant',
-  'delivery', 'client_routes',
+  'delivery', 'client_routes', 'type',
 ];
 
 /** The fields the queue writes on a task itself (start, delivery, review, merge, QA, cloud, proposals, archive). */
@@ -119,16 +119,16 @@ const QUEUE_OWNED = Object.freeze({
   ),
   // AUD-B4-3: the owner stamp, the rounds with their owner answers, the review items and the reviews they come from, the
   // wiring, the blockers and the park state are the queue's and the owner's, never the track's (a track could clear its own guards).
-  // client_routes chooses who reviews the track and which company gets the code; an author sets it, never the track itself.
-  ...Object.fromEntries(['added_by', 'resumed', 'review_items', 'review_rounds', 'wiring', 'blocks', 'parked', 'auto_park_skip', 'withdrawn_questions', 'client_routes'].map((f) => [f, 'track'])),
+  // client_routes and type choose who reviews the track and which company gets the code; an author sets them, never the track itself.
+  ...Object.fromEntries(['added_by', 'resumed', 'review_items', 'review_rounds', 'wiring', 'blocks', 'parked', 'auto_park_skip', 'withdrawn_questions', 'client_routes', 'type'].map((f) => [f, 'track'])),
 });
 /**
  * What a new task may bring of them: its id, who added it (add sets it itself for a track), a status, which add computes,
- * the clients of its reviews (client_routes), and the recipe: the plugin's own gate proposals (lib/findingRepeats.js
+ * the clients of its reviews (client_routes), its type, and the recipe: the plugin's own gate proposals (lib/findingRepeats.js
  * proposalTask, buildTask) are stored through `add --file`, and lib/recipePrecision.js counts them by it. No other
  * builder that goes through add sets a dropped field.
  */
-const ADD_SETS = new Set(['id', 'status', 'added_by', 'recipe', 'client_routes']);
+const ADD_SETS = new Set(['id', 'status', 'added_by', 'recipe', 'client_routes', 'type']);
 
 /** The queue-owned fields with this rule in edit ('command' or 'track'). */
 const queueOwned = (rule) => Object.keys(QUEUE_OWNED).filter((f) => QUEUE_OWNED[f] === rule);

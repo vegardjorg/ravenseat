@@ -228,7 +228,7 @@ export function cmdAdd() {
   // Lite: `add "<title>" [--mission ...] [--priority N] [--files a,b] [--depends a,b] [--id X] [--by ...]` builds the task from the flags.
   const quickTitle = val('--title') ?? positional(1, [
     '--file', '--json', '--title', '--mission', '--priority', '--files', '--depends', '--id', '--by', '--plan', '--accept',
-    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--expect-changed', '--reason', '--warnings',
+    '--description', '--issue', '--risk-first', '--no-criteria-reason', '--model', '--effort', '--type', '--expect-changed', '--reason', '--warnings',
   ])[0];
   let source = val('--json');
   if (val('--file'))
@@ -343,14 +343,18 @@ export function cmdAdd() {
     const r = String(val('--no-criteria-reason') ?? '').trim();
     if (r) newOnes[0].no_criteria_reason = r;
   }
-  // --model <name> and --effort <level>: what the ONE task runs with (lib/modelRouting.js), the same rule as --accept.
-  // The value is checked by validate and stored trimmed below; an empty one is no choice.
-  for (const k of ['model', 'effort']) {
+  // --model <name>, --effort <level> and --type <name>: what the ONE task runs with (lib/modelRouting.js, lib/taskTypes.js),
+  // the same rule as --accept. Model and effort are checked by validate and stored trimmed below; an empty one is no choice.
+  for (const k of ['model', 'effort', 'type']) {
     if (!a.includes(`--${k}`)) continue;
     if (newOnes.length !== 1) die(`--${k} sets the ${k} of one task; with several, put "${k}" in each task`);
     if (newOnes[0]?.[k] != null) die(`--${k} and "${k}" in the task both set it; use one`);
     newOnes[0][k] = require('./lib/queueTaskEdit.js').flagText(val(`--${k}`));
   }
+  // The class comes from the type here, before every check that reads it. The notes go by place, as droppedAt does.
+  const TT = require('./lib/taskTypes.js');
+  const types = newOnes.some((n) => n?.type !== undefined) ? { cfg: CONFIG, queue: read() } : null;
+  const typeNotes = types ? newOnes.map((n) => TT.settleType(n, { ...types, fallback: !LITE })) : [];
   // --issue 12 | owner/name#12 (GH-2, lib/issueLink.js): the ONE task's link to a GitHub issue, the same rule as
   // --description. A bare number takes the repo from the origin remote.
   if (a.includes('--issue')) {
@@ -768,6 +772,8 @@ export function cmdAdd() {
   for (const d of dropped) warned.push(TF.droppedWarning(d.id, d.fields));
   for (const n of newOnes)
     for (const u of TF.unknownFields(n, [...Object.keys(WRONG_NAMES), 'new_files'])) warned.push(TF.unknownFieldWarning(n.id, u));
+  for (const [i, note] of typeNotes.entries()) if (note) warned.push(`WARNING: ${newOnes[i].id}: ${note}.`);
+  if (types) for (const n of newOnes) warned.push(...TT.taskLines(n, types));
   // CX-0a fix round 1 (L4): a client that only runs read-only here, given writing work (class K, D or D+).
   for (const n of newOnes) warned.push(TF.clientWarning(n));
   for (const n of newOnes) warned.push(require('./lib/doneCheck.js').doneWhenWarning(n.id, n.done_when, { root: GIT_ROOT }));

@@ -37,7 +37,7 @@ const MAX_PART = 8000;
 
 /** The task fields the rest carries over as they are: placement, size, priority, checks and the agent setup. */
 const CARRY = Object.freeze([
-  'domain', 'class', 'project', 'feature', 'value', 'content_min', 'migr_tens', 'priority_bonus', 'priority_reason',
+  'domain', 'class', 'type', 'project', 'feature', 'value', 'content_min', 'migr_tens', 'priority_bonus', 'priority_reason',
   'priority_set_by', 'critical', 'deadline', 'roadmap', 'plan', 'labels', 'done_when', 'acceptance', 'focus', 'reads',
   'owner_db', 'shared_patch', 'hotspot_patch', 'model', 'effort', 'client', 'client_routes', 'max_fix_rounds',
 ]);

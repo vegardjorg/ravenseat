@@ -468,6 +468,7 @@ with `ravenseat helpers on|off triage`.
 | `issues.labelMap` | `{}` | Routes `ravenseat issues import` by label (`task`, `plan`, `K`, `U`, `D`, `D+`). Empty = off: every import is a plan in the Inbox; an imported task is still proposed. A wrong shape is a `doctor` WARN with the fix | Advanced |
 | `issues.onPush` | `off` | What `ravenseat issues report --post` does to linked issues after a push: `off`, `comment` or `close`, with a fixed template, after a preview and your yes. Off by default: it posts on GitHub, often in public | Advanced |
 | `resume.saveUncommitted` | `true` | When `resume <id>` ends an attempt whose agent is gone (quiet for `limits.silentMin` and its session ended or replaced: the `GONE` line), it first commits what that agent left uncommitted in its worktree as one WIP commit on the branch (the paths git status lists there, never ignored files) and says how many files. Friction: it changes the branch; on, because otherwise the new agent starts without that work. `false` = the attempt is still ended, the work stays in the old worktree and resume names it | Advanced |
+| `taskTypes` | `{}` | Your own task types, each on top of a class: { "payments": { "base": "D+", "label": "Payments" } }. A task names one in its field type. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+. | Advanced |
 
 <!-- settings-table:internal-project:end -->
 

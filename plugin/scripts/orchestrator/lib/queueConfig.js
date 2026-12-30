@@ -1095,6 +1095,7 @@ const STANDARD = Object.freeze({
   hooks: {}, // HOOKS-1 user hooks: { "<event>": [{ "cmd": [...], "timeoutSec": 30 }] } (lib/userHooks.js, plugin/docs/queue/user-hooks.md)
   plugins: {}, // PLUGIN-FETCH-1, written by `ravenseat plugins add`: { "<name>": { on, may, asked, source, commit, digest } } (lib/pluginFetch.js, plugin/docs/queue/plugins.md)
   clientRoutes: {}, // ROUTE-HELPERS-1, set with `ravenseat route` or by hand: which client runs a reviewer type, `review` (all of them), `triage`, or the tasks that name no client (`build`, `investigate`), such as { "review": "codex" } (lib/clientRoutes.js); it sends code to that client's company
+  taskTypes: {}, // TYPE-DATA-1: your own task types, each on top of a class, such as { "payments": { "base": "D+" } } (lib/taskTypes.js)
   pluginDecides: {}, // PLUGIN-DECIDE-1 and 2, written by hand, one plugin per point: { "order": "<plugin>" }, and slots, model, reviewers, launch (lib/pluginDecide.js, plugin/docs/queue/plugins.md)
   worktree: { copyFiles: [] }, // ECO-3: gitignored local files copied into each new agent worktree (lib/worktreeSetup.js); a setup step is the worktree.created hook
   projectsGlance: { enabled: true }, // PROJECTS-GLANCE-1, set by hand: false = no summary for your other projects and no list of them (lib/projectsGlance.js, plugin/docs/board.md)

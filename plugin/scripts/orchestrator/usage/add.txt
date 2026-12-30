@@ -25,6 +25,8 @@ node scripts/orchestrator/queue.mjs add --json '{"id":"A-1",...}' [--approved] [
      mission tells the track to test it first and stop with PARTIAL if it fails. Locked after the start.
      --model <name> --effort low|medium|high|max (one task only): what it runs with (fields model and effort,
      lib/modelRouting.js). Without them the task type's setting applies, else the default.
+     --type <name> (one task only): one of your own task types (field type, `ravenseat types`). A task without a class
+     gets the class the type builds on. An unknown name is one WARNING line, and the class decides.
 
 node scripts/orchestrator/queue.mjs add --file <task.json> --plan <PL-id>   (links tasks without their own `plan` to
      the plan entry; an unknown or merged entry is refused, the project is taken from the entry when missing, and the entry
