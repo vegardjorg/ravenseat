@@ -1003,12 +1003,14 @@ const ADVISORY_REVIEWERS = ['reviewer-light'];
 // ---- The reviews a task type chose (TYPE-REVIEW-1) -------------------------------------------------------------------
 // `review_steps` on the task has one entry per review round that ran with a type's reviews, written by receive:
 // { round, type, steps, sha?, quiet?, waits?, none? }. `steps` is what the type said when the round started, which a later
-// receive of that round uses again. `sha`: the commit of the task's newest receive (null: not known), only on the entry that
-// receive wrote. `quiet`: the reviewers of the round that do not block. `waits`: those of ADVISORY_REVIEWERS that do, as steps of the type. `none`: the type asked for nobody.
+// receive of that round uses again. `sha`: the commit of the task's newest finished delivery, or of its newest PARTIAL one
+// (`partial`) when none was finished (null: not known). An older entry has none. `quiet`: the reviewers of the round that do not block. `waits`: those of ADVISORY_REVIEWERS that do, as steps of the type. `none`: the type asked for nobody.
 
 const stepRounds = (o) => (Array.isArray(o?.review_steps) ? o.review_steps : []);
 /** The entry of one review round, or null. */
 const stepsOf = (o, round) => stepRounds(o).find((x) => x && Number.isInteger(round) && x.round === round && Array.isArray(x.steps)) ?? null;
+/** The entry with the commit the merge may take, or null when the newest receive had no reviews of a type. */
+const receivedSteps = (o) => stepRounds(o).findLast((x) => x?.sha !== undefined) ?? null;
 /** The reviewers that do not block in one review round. A round nobody noted has none: then each one blocks. */
 const quietIn = (o, round) => {
   const quiet = stepsOf(o, round)?.quiet;
@@ -1018,16 +1020,21 @@ const quietIn = (o, round) => {
 /**
  * Notes what a delivery's reviewers came from (changes `o`): `typed` is reviewersForTask's ({ type, steps }, empty without
  * a type's reviews), `reviewers` the final list and `sha` the commit received. A round whose type sets none any more loses its
- * entry.
+ * entry. `partial`: the delivery is unfinished, so it is no review, and the commit of a finished one before it stays.
  */
-function noteSteps(o, round, typed, reviewers, { sha = null } = {}) {
-  // `none` and `sha` are about the newest delivery only (nobodyLine, mergeGate).
-  const rest = stepRounds(o).filter((x) => x && x.round !== round).map(({ none: _none, sha: _sha, ...x }) => x);
+function noteSteps(o, round, typed, reviewers, { sha = null, partial = false } = {}) {
+  const before = receivedSteps(o);
+  const kept = partial && before && !before.partial;
+  const at = kept ? { sha: before.sha } : { sha: sha || null, ...(partial ? { partial: true } : {}) };
+  // `none`, `sha` and `partial` are about the newest delivery only (nobodyLine, mergeGate).
+  const rest = stepRounds(o)
+    .filter((x) => x && x.round !== round)
+    .map(({ none: _none, sha: was, partial: _partial, ...x }) => (kept && was !== undefined ? { ...x, sha: was } : x));
   const quiet = reviewers.filter((x) => x.blocks === false).map((x) => x.type);
   const waits = reviewers.filter((x) => x.step && x.blocks !== false && ADVISORY_REVIEWERS.includes(x.type)).map((x) => x.type);
   const entry = typed?.type
     ? [{
-        round, type: typed.type, steps: typed.steps, sha: sha || null, ...(quiet.length ? { quiet } : {}),
+        round, type: typed.type, steps: typed.steps, ...at, ...(quiet.length ? { quiet } : {}),
         ...(waits.length ? { waits } : {}), ...(reviewers.length ? {} : { none: true }),
       }]
     : [];
@@ -1234,7 +1241,7 @@ function stillHigh(o, gate, reports) {
  */
 function mergeGate(o, { tip, reports }) {
   const g = reviewGate({ ...gateOf(o), tip: tip ?? null, reports });
-  const steps = stepRounds(o).find((x) => x?.sha !== undefined);
+  const steps = receivedSteps(o);
   if (steps && !g.stale) {
     const sha = steps.sha ?? g.sha;
     if (!tip || tip !== sha) g.stale = { sha, tip: tip || null };

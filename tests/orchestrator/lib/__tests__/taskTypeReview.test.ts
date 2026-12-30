@@ -111,6 +111,27 @@ describe('what the merge asks after a round with the reviews of a type', () => {
     }
   });
 
+  it('no later round takes commits past the newest finished delivery', () => {
+    const NEXT = 'c'.repeat(40);
+    const stale = (o: object, tip: string) => RI.mergeGate(o, { tip, reports: [] }).stale;
+    const typed = { type: 'site', steps: [] };
+    const o = received([]);
+    for (const reasons of [['context'], ['fix', 'fix'], ['fix', 'context']]) {
+      o.resumed = reasons.map((reason, i) => ({ round: i + 2, reason, time: `2026-12-15T1${i + 1}:00:00.000Z` }));
+      expect(stale(o, LATER), reasons.join()).toEqual({ sha: TIP, tip: LATER });
+    }
+    // A PARTIAL delivery is no review: after a finished one its commits stay unread, as for a class that has reviewers.
+    RI.noteSteps(o, 3, typed, [], { sha: LATER, partial: true });
+    expect(stale(o, LATER)).toEqual({ sha: TIP, tip: LATER });
+    RI.noteSteps(o, 3, typed, [], { sha: LATER });
+    expect(stale(o, LATER)).toBeNull();
+    // With only PARTIAL ones, the newest counts.
+    const p: any = { id: 'T-1', class: 'D', resumed: [], review_items: [] }; // eslint-disable-line @typescript-eslint/no-explicit-any
+    for (const sha of [TIP, LATER]) RI.noteSteps(p, 1, typed, [], { sha, partial: true });
+    expect(stale(p, LATER)).toBeNull();
+    expect(stale(p, NEXT)).toEqual({ sha: LATER, tip: NEXT });
+  });
+
   it('a task whose class has no reviewer is as before', () => {
     expect(RI.mergeGate(received([], {}), { tip: LATER, reports: [] }).stale).toBeNull();
   });
