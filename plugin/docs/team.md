@@ -58,7 +58,16 @@ name stops with "you are ola in ... already". Alone, you can join and use the li
 
 5. **Both: show the page.** On the board, open Plugins and tick **Show the page Team in the menu**.
 
-6. **Try it:** one of you adds a task, and the other sets who is responsible for it on the page Team. The lists are exchanged about every 5
+6. **Both, if you like: let tasks that would be stopped wait their turn.** Add this to your `queue.config.json`:
+
+   ```json
+   "pluginDecides": { "order": "team" }
+   ```
+
+   `ravenseat fill` then starts your other tasks first, so fewer agent starts are lost, see [Overlaps](#overlaps). It goes by the last list
+   and leaves the rest of your order as it is. While a plugin decides the order, two tasks of yours that change the same file never run at once.
+
+7. **Try it:** one of you adds a task, and the other sets who is responsible for it on the page Team. The lists are exchanged about every 5
    minutes, so give it that long to show.
 
    ```bash
@@ -73,6 +82,8 @@ name stops with "you are ola in ... already". Alone, you can join and use the li
 | add a task | `ravenseat team add "Login form" --description "With a reset link" --link https://github.com/example/app/issues/7` |
 | set who is responsible, or nobody | `ravenseat team assign t-1a2b3c4d kari`, or `none` as the name |
 | take a task off the list | `ravenseat team drop t-1a2b3c4d`: one that nobody has started, or your own |
+| start a task of yours that was stopped | `ravenseat team allow LOGIN-2`, with the task's id in your own queue |
+| take a task you were given into your queue | `ravenseat team allow t-1a2b3c4d`. With `"may": ["queue"]` it comes by itself |
 
 You can also ask your assistant to do it. The page cannot run commands, so it makes the command for you with a **Copy** button. A link is
 copied too, since a page in this frame cannot open one. A link that is too long for the page is never cut: the task says so, and
@@ -82,6 +93,10 @@ copied too, since a page in this frame cannot open one. A link that is too long 
 - **A started task keeps its responsible person.** The page says who has it. Talk to them.
 - **You both set the responsible person at the same time:** one of you is first. The page shows who it became after the next exchange.
 - **A task you start in your own queue** comes on the list by itself, with you as responsible.
+- **A task you are given** comes into your queue once, as a proposal with the id `TEAM-...`. If you say no to it, it stays on the shared list:
+  give it to someone else with `ravenseat team assign`.
+- **A started task is yours on the list** until its pull request is merged, or its commit is on the shared main. It is let go at once when you
+  cancel or park it, and a parked task is checked again at its next start. `ravenseat team drop` is the way out when neither fits.
 - Delivered tasks leave the page after a week. A long description is cut there.
 
 ## Deliver each task at once
@@ -99,19 +114,34 @@ there is a conflict.
 
 ## Overlaps
 
-When you start a task that touches what a colleague has, the start stops with a line such as "Kari has src/auth/login.ts in Login form since
-10:20". You have three ways on:
+When you start a task that touches what a colleague has, the start stops with a line such as `kari has src/auth/login.ts in "Login form" since
+10:20`. The same goes for a task on the list that a colleague has started or is responsible for. You have three ways on:
 
-- wait: the task is let go when Kari's work is on the shared main or is dropped
+- wait: the task is let go when Kari's work is on the shared main, or is dropped, parked or cancelled. Kari sees that you wait
 - talk to Kari, and agree on who goes first
-- start it anyway: `ravenseat team allow <id>`
+- start it anyway: `ravenseat team allow <id>`. The choice is yours, so it is refused from a task's own worktree
+
+Without `"may": ["queue"]`, `ravenseat team status` says "is free again" with the command that lets the task go.
 
 **A stopped start costs one agent start.** The check runs in the agent's first step, so a small part of your quota is used before it stops.
 
+**These give a line and never a stop:**
+
+- a file in the project's `hotspots`, since many tasks change it
+- a colleague's task when that person has shown no sign of life for a day
+- a file you began to change after the start: it is compared with the last list right before your merge
+- a task on the list that your version cannot read, such as one from a newer Ravenseat. If it had stopped a task of yours, that stop stays
+
+The line of a start is in `ravenseat team status` and in `hooks.log`. The agent does not get it.
+
+**A task you send to another machine is not checked at start.** It comes on the list at the next look, with a line in `ravenseat team status`.
+The same goes for tasks that ran before you joined, and for a parked task that goes on without a new start.
+
 ## Without network
 
-Your own work goes on. A start says "not checked against the team" and is not stopped, so two of you can then start the same thing. It shows
-as an overlap when the network is back. The page keeps the last picture and says when the last exchange was and what went wrong.
+Your own work goes on. After about 10 seconds without an answer a start goes on, with the line "not checked against the team" in
+`ravenseat team status` and `hooks.log`, so two of you can then start the same thing. It shows as an overlap when the network is back. The page
+keeps the last picture and says when the last exchange was and what went wrong.
 
 ## What the others can see
 

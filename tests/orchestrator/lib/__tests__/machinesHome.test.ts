@@ -11,13 +11,14 @@
 // Last: the team's shared list (hooks-examples/team/) between two people and one bare repo, the same kind of proof.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanGitEnv, copyRepo, copyRepoWithOrigin, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
+import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
 const { bringHome, saveReport } = await import('../../../../plugin/docs/queue/hooks-examples/machines/home.mjs');
 
@@ -450,5 +451,51 @@ describe('two people and one list in a bare repo', () => {
     expect(gone).toMatchObject({ status: 1, stdout: '' });
     expect(gone.stderr).toMatch(/^team: the team's repo is gone, or your git may not use it [^\n]*\n$/);
     expect(JSON.parse(start('ola', ['status', '--json']).stdout)).toMatchObject({ joined: true, lastFault: expect.stringContaining('is gone') });
+  }, LONG);
+
+  it('two starts on the same file at the same time: one stops, the other delivers, and the first can start', async () => {
+    const dir = tempDir();
+    const url = path.join(dir, 'list.git');
+    copyRepoWithOrigin(path.join(dir, 'unused'), url, SPEC);
+    type Row = { status: string; blocks?: { to?: string }[] };
+    const people = ['kari', 'ola'].map((name) => {
+      const [root, home, folder, task] = [path.join(dir, name), path.join(dir, `home-${name}`), path.join(dir, `queue-${name}`), `${name.toUpperCase()}-1`];
+      copyRepo(root, SPEC);
+      fs.mkdirSync(home);
+      fs.writeFileSync(path.join(root, 'queue.config.json'), JSON.stringify({ hooks: { 'worktree.created': [{ cmd: ['node', '.ravenseat/hooks/team/index.mjs'], plugin: 'team', may: ['queue'] }] } }));
+      const seed = (state: object) => seedQueue(folder, { tasks: [{ id: task, title: `The page of ${name}`, domain: 'web', class: 'D', mission: 'x', owned_files: ['src/a.ts'], ...state }] });
+      const env = cleanEnvNoGit({ HOME: home, USERPROFILE: home, RAVENSEAT_CLI: CLI, QUEUE_ROOT: root, QUEUE_FOLDER: folder });
+      /** The plugin as the core starts it: a command, or an event with its payload on stdin. */
+      const run = (words: string[], event?: string) =>
+        new Promise<string>((resolve, reject) => {
+          const child = spawn(process.execPath, [TEAM, ...words], { cwd: root, env: { ...env, ...(event ? { RAVENSEAT_HOOK_EVENT: event } : {}) }, windowsHide: true });
+          let [out, err] = ['', ''];
+          child.stdout.on('data', (d) => (out += d));
+          child.stderr.on('data', (d) => (err += d));
+          child.on('error', reject);
+          child.on('close', (code) => (code === 0 && !err ? resolve(out.trim()) : reject(new Error(`exit ${code}: ${err}`))));
+          child.stdin.end(JSON.stringify({ task: { id: task } }));
+        });
+      seed({ status: 'running' });
+      return { name, root, task, seed, run, row: () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0] as Row };
+    });
+    for (const p of people) await p.run(['join', url, '--name', p.name]);
+
+    const said = await Promise.all(people.map((p) => p.run([], 'worktree.created')));
+    const [first, other] = said[0] ? people : [...people].reverse();
+    expect([...said].sort()[0]).toBe(''); // the other one just goes on
+    const { block } = JSON.parse(said.find(Boolean)!);
+    expect(block).toMatch(new RegExp(`^${other.name} has src/a\\.ts in "The page of ${other.name}" since .*: ravenseat team allow ${first.task}$`));
+    first.seed({ status: 'waiting', blocks: [{ code: 'user-hook', from: new Date().toISOString(), note: `blocked by your hook node .ravenseat/hooks/team/index.mjs: "${block}"` }] });
+
+    // Merged on the other's own main is not enough: the first one cannot fetch it from there.
+    other.seed({ status: 'done', merge_commit: git(other.root, ['rev-parse', 'HEAD']) });
+    for (const p of [other, first]) await p.run([], 'events');
+    expect(first.row().blocks![0].to).toBeUndefined();
+    git(other.root, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    await other.run([], 'after.push');
+    await first.run([], 'events');
+    expect(first.row().blocks![0].to).toEqual(expect.any(String));
+    expect(await first.run([], 'worktree.created')).toBe('');
   }, LONG);
 });

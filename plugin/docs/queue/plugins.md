@@ -113,7 +113,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
 | `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
-| `team` | `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
+| `team` | `worktree.created`, `before.merge`, `after.push`, `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
@@ -542,6 +542,8 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 
 - Anyone in the team can add a task (`ravenseat team add "<title>"`) and set who is responsible (`ravenseat team assign <id> <name>`), until
   someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own.
+- A start that touches what a colleague has started is stopped, with who, which file and since when. `ravenseat team allow <id>` starts it
+  anyway, see [Overlaps](../team.md#overlaps).
 - It uses your own git login and stores no key. It refuses a repo that GitHub or GitLab says is public, and the project's own remotes.
 - Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` shows that copy, with the time.
 - Secrets with a known form are masked in the title and description of a task you add, and a link with a login or such a secret is refused.

@@ -6,8 +6,8 @@
   "description": "one list of tasks for the team, with who is responsible, kept in a small private git repo; each person keeps their own queue; start with ravenseat team join; new, and tried by few",
   "category": "other",
   "run": ["node", "index.mjs"],
-  "events": ["task.status-changed"],
-  "needs": ["events.all", "commands", "panels", "pages", "poll"],
+  "events": ["worktree.created", "before.merge", "after.push", "task.status-changed"],
+  "needs": ["events.all", "commands", "panels", "pages", "poll", "decide"],
   "wants": [{ "power": "queue", "why": "to add the tasks you are responsible for as proposals, and to take away its own block when a colleague's task is done" }],
   "board": {
     "panels": [
@@ -25,6 +25,7 @@
     { "name": "add", "run": ["node", "index.mjs", "add"], "help": "\"<title>\" [--description \"...\"] [--responsible <name>] [--link <url>]: adds a shared task" },
     { "name": "assign", "run": ["node", "index.mjs", "assign"], "help": "<id> <name|none>: sets who is responsible, until someone has started it" },
     { "name": "drop", "run": ["node", "index.mjs", "drop"], "help": "<id>: takes away a shared task nobody has started, or your own" },
+    { "name": "allow", "run": ["node", "index.mjs", "allow"], "help": "<id>: starts a stopped task of yours anyway; with a shared id, takes that task into your queue as a proposal" },
     { "name": "leave", "run": ["node", "index.mjs", "leave"], "help": "Hands back your open tasks and removes the list from this computer" }
   ]
 }
