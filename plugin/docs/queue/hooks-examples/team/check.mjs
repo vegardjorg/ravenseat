@@ -128,8 +128,6 @@ export async function start(c, localId, { late = null } = {}) {
           // Mine from before, such as a send that was cut off but did arrive: the others see it, so it goes on.
           const has = old && isStarted(old) && !rows.some((x) => x.own);
           stop = late || has || m.allowed[localId] ? null : stopOf(rows);
-          // One that was parked is kept in here.json. Stopped now, it must be let go by the timer like any other.
-          if (stop && share.here()[m.ids[localId]] === localId) share.notHere(m.ids[localId]);
           if (stop?.own) return null;
           // Dropped before, or another person's: that record is left as it is, and my work gets one of its own.
           if (old && (isEnded(old) || rows.some((x) => x.own))) return AGAIN;
@@ -228,14 +226,14 @@ function propose(c, r) {
 
 // ---- The timer ----
 
-/** Why the timer must say that a running task is mine, or null when its start has done so, or may still. */
+/** Why the timer must say that a running task is mine, or null when its start has done so, or may still. Also one that was parked. */
 function whyLate(c, t, m) {
   if (!['running', 'review'].includes(t.status) || c.ask(t.id)?.local.parked) return null;
   const last = t.attempts?.at(-1);
   if (last?.launched?.machine) return `it was sent to ${last.launched.machine}, so it was not checked against the team at start`;
   if (m.late[t.id]) return m.late[t.id];
   const at = Date.parse(last?.started ?? '');
-  return Number.isFinite(at) && c.now() - at > LATE_MS ? 'it was not checked against the team at start' : null;
+  return Number.isFinite(at) && c.now() - at > LATE_MS ? 'it began, or went on after a pause, without a check against the team' : null;
 }
 
 /** Gets the list, sends what is new in my tasks, lets go what is free again, and takes in what I was given. */
@@ -266,7 +264,7 @@ export async function look(c) {
         const r = list.tasks.find((t) => t.id === m.ids[localId]);
         if (unread || r?.state !== 'ok' || r.status !== 'open' || r.responsible !== share.me() || r.localId !== localId) return [];
         // One that a colleague added stays on the list when I do not do it.
-        const next = stop && m.stops[localId] ? waiting(c, r, stop) : { ...r, waitsFor: null, status: ended && r.addedBy === share.me() ? f.status : r.status };
+        const next = stop && m.stops[localId] ? waiting(c, r, stop) : { ...r, waitsFor: null, status: f.status === 'delivered' || (ended && r.addedBy === share.me()) ? f.status : r.status };
         return JSON.stringify(recordOf(next)) === JSON.stringify(recordOf(r)) ? [] : [next];
       }),
   );

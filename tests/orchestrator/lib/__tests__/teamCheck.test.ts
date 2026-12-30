@@ -285,14 +285,47 @@ describe('when it is free again', () => {
     expect(ola.ran).toEqual([]);
   });
 
-  it('a parked task is mine again when it goes on', async () => {
-    const { kari, of } = await two();
-    kari.queue['LOGIN-1'].parked = { by: 'kari', at: AT.toISOString() };
-    await kari.look();
+  it('a parked task that goes on without a new start is mine again, with a line', async () => {
+    const { clock, kari, of } = await two();
+    Object.assign(kari.queue['LOGIN-1'], { attempts: [{ started: AT.toISOString() }], parked: { by: 'kari', at: AT.toISOString() } });
+    clock.at += HOUR;
+    for (let n = 0; n < 2; n++) await kari.look();
     expect(of('LOGIN-1')).toMatchObject({ status: 'open', startedBy: null, responsible: 'kari' });
     delete kari.queue['LOGIN-1'].parked;
     await kari.look();
-    expect(of('LOGIN-1')).toMatchObject({ status: 'working', startedBy: 'kari' });
+    expect(of('LOGIN-1')).toMatchObject({ status: 'working', startedBy: 'kari', since: new Date(clock.at).toISOString() });
+    expect((await kari.team('status')).out).toContain('LOGIN-1: it began, or went on after a pause, without a check against the team');
+  });
+
+  it('a task I had parked is checked at its next start, also when a look comes before the check', async () => {
+    const { clock, kari, ola, of } = await two();
+    await ola.start('RESET-1', { owned_files: ['b.ts'], attempts: [{ started: AT.toISOString() }] });
+    Object.assign(ola.queue['RESET-1'], { status: 'waiting', parked: { by: 'ola', at: AT.toISOString() } });
+    await ola.look();
+    delete ola.queue['RESET-1'].parked;
+    await kari.start('PAY-1', { owned_files: ['b.ts'] });
+    clock.at += HOUR;
+    ola.queue['RESET-1'].attempts.push({ state: 'reserved' });
+    for (const status of ['picked', 'running']) {
+      ola.queue['RESET-1'].status = status;
+      await ola.look();
+      expect.soft(of('RESET-1')).toMatchObject({ status: 'open', startedBy: null });
+    }
+    expect((await ola.start('RESET-1')).answer?.block).toContain('kari has b.ts in "PAY-1"');
+  });
+
+  it('a task from a colleague that I parked and then finished is delivered', async () => {
+    const { w, kari, ola } = await two();
+    await kari.team('add', 'Search', '--responsible', 'ola');
+    await ola.look();
+    const [id] = Object.keys(ola.queue);
+    await ola.start(id);
+    Object.assign(ola.queue[id], { status: 'review', parked: { by: 'ola', at: AT.toISOString() } });
+    await ola.look();
+    delete ola.queue[id].parked;
+    ola.queue[id].status = 'done';
+    await ola.look();
+    expect(w.tasks().find((t) => t.title === 'Search')!.status).toBe('delivered');
   });
 
   it('a task I had started, parked and could not start again is let go like any other', async () => {

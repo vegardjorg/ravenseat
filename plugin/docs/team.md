@@ -96,7 +96,7 @@ copied too, since a page in this frame cannot open one. A link that is too long 
 - **A task you are given** comes into your queue once, as a proposal with the id `TEAM-...`. If you say no to it, it stays on the shared list:
   give it to someone else with `ravenseat team assign`.
 - **A started task is yours on the list** until its pull request is merged, or its commit is on the shared main. It is let go at once when you
-  cancel or park it. `ravenseat team drop` is the way out when neither fits.
+  cancel or park it, and a parked task is checked again at its next start. `ravenseat team drop` is the way out when neither fits.
 - Delivered tasks leave the page after a week. A long description is cut there.
 
 ## Deliver each task at once
@@ -135,7 +135,7 @@ Without `"may": ["queue"]`, `ravenseat team status` says "is free again" with th
 The line of a start is in `ravenseat team status` and in `hooks.log`. The agent does not get it.
 
 **A task you send to another machine is not checked at start.** It comes on the list at the next look, with a line in `ravenseat team status`.
-The same goes for tasks that ran before you joined.
+The same goes for tasks that ran before you joined, and for a parked task that goes on without a new start.
 
 ## Without network
 

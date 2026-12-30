@@ -345,7 +345,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   const sealed = (r) => recordOf({ ...r, updatedAt: stamp(), mark: randomBytes(5).toString('hex') });
   /** The tasks started on this computer, { shared id: local id }: the same name can be used on two of them. */
   const here = () => readJson('here.json') ?? {};
-  /** This task is not started here after all. Only from a rule inside change(), whose lock guards the file. */
+  /** This task is not started here after all. Only inside an exchange, whose lock guards the file. */
   const notHere = (id) => {
     const { [id]: was, ...rest } = here();
     if (was !== undefined) writeJson('here.json', rest);
@@ -499,7 +499,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
 
   /**
    * The timer's turn: gets the list, and sends what has changed in the tasks started on this computer. A parked one is let go
-   * and kept in here.json, so it is mine again when it goes on.
+   * and leaves here.json: only a check (start() in check.mjs) makes it mine again, since a colleague may have taken its files.
    * @param {(localId: string) => Promise<object|null>} factsOf the task's status, branch, files, db, shared and link now. null:
    *   not known, so the shared task stays as it is
    * @param {(view: object) => object[]} [also] other tasks to send, asked on each newest list
@@ -516,13 +516,11 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
       for (const [id, localId] of Object.entries(here())) {
         const t = view.tasks.find((x) => x.id === id);
         if (t?.state === 'newer' || t?.state === 'unreadable') keep[id] = localId;
-        const letGo = t?.status === 'open' && t.responsible === joined.name;
-        if (t?.state !== 'ok' || !(letGo || (isStarted(t) && t.startedBy === joined.name)) || t.localId !== localId) continue;
+        if (t?.state !== 'ok' || !isStarted(t) || t.startedBy !== joined.name || t.localId !== localId) continue;
         const known = Object.fromEntries(Object.entries(facts[id] ?? {}).filter(([, v]) => v !== null && v !== undefined));
         const next = recordOf({ ...t, ...known });
-        if (!isEnded(next)) next.startedBy = next.status === 'open' ? null : joined.name;
-        if (letGo && next.startedBy) next.since = stamp();
-        if (!isEnded(next)) keep[id] = localId;
+        if (next.status === 'open') next.startedBy = null;
+        if (isStarted(next)) keep[id] = localId;
         if (JSON.stringify(next) !== JSON.stringify(recordOf(t))) files[`tasks/${id}.json`] = sealed(next);
       }
       const me = view.people.find((p) => p.name === joined.name);
@@ -538,6 +536,6 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     me: () => joined?.name ?? null,
     /** The newest list: { people, tasks }. */
     list: async () => (await exchange((view) => ({ value: { people: view.people, tasks: view.tasks } }), { retried: true })).value,
-    here, notHere, memory, newId, draft, change, add, picture, checkRepo, join, leave, tick,
+    here, memory, newId, draft, change, add, picture, checkRepo, join, leave, tick,
   };
 }
