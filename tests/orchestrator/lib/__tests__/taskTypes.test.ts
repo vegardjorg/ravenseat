@@ -153,7 +153,7 @@ describe('ravenseat types', () => {
   it('shows the model a start would use: one the routed client does not take is left out', () => {
     const shown = (build: unknown) => {
       const cfg = { ...cfgOf({}), clientRoutes: { build }, models: { byClass: { K: 'sonnet' } } };
-      return (TT.listLines({ cfg }) as string[]).slice(2, 4);
+      return (TT.listLines({ cfg, hostId: 'claude' }) as string[]).slice(2, 4);
     };
     expect(shown('codex')).toEqual(['    client: codex (clientRoutes.build)', "    model: the client's default (built in)"]);
     expect(shown({ client: 'codex', model: 'gpt-5' })[1]).toBe('    model: gpt-5 (clientRoutes.build)');

@@ -1,0 +1,1 @@
+Added: A task type of your own now decides which client, model and effort build its tasks, and can add text to their mission; what a task says itself still comes first, and `fill`, `start` and `info` say what came from the type.

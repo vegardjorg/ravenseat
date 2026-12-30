@@ -16,8 +16,8 @@
 //   the row is in lib/settingsRegistry.js, the parse and the write in lib/settingsView.js).
 //
 // Resolution order (resolveTaskRouting):
-//   model:          task.model -> models.byClass[task.class] -> null (adapter decides)
-//   explicitEffort: task.effort -> models.effortByClass[task.class] -> models.byClass[task.class].effort -> null
+//   model:          task.model -> the task's own type -> models.byClass[task.class] -> null (adapter decides)
+//   explicitEffort: task.effort -> the task's own type -> models.effortByClass[task.class] -> models.byClass[task.class].effort -> null
 //   effort:         explicitEffort ?? effortFor(task.class)
 //
 // Pure, no I/O. Used by lib/logic/validate.js, lib/settingsRegistry.js, lib/settingsView.js, cli/tasks.mjs,
@@ -137,12 +137,13 @@ function resolveClassEffort(cls, modelsCfg) {
  * so default tasks keep byte-identical dispatch output.
  * @param {{ class?: string, model?: string|null, effort?: string|null }} task
  * @param {Record<string, unknown>|null|undefined} [modelsCfg]
+ * @param {{ model?: string|null, effort?: string|null }|null} [typed] what the task's own type gives this client (lib/routeTable.js modelFor)
  * @returns {{ model: string|null, effort: string, explicitEffort: string|null }}
  */
-function resolveTaskRouting(task, modelsCfg = null) {
+function resolveTaskRouting(task, modelsCfg = null, typed = null) {
   const cls = task?.class;
-  const model = cleanModel(task?.model) ?? resolveClassModel(cls, modelsCfg) ?? null;
-  const explicitEffort = cleanEffort(task?.effort) ?? resolveClassEffort(cls, modelsCfg) ?? null;
+  const model = cleanModel(task?.model) ?? typed?.model ?? resolveClassModel(cls, modelsCfg) ?? null;
+  const explicitEffort = cleanEffort(task?.effort) ?? typed?.effort ?? resolveClassEffort(cls, modelsCfg) ?? null;
   const effort = explicitEffort ?? effortFor(cls);
   return { model, effort, explicitEffort };
 }
