@@ -352,6 +352,32 @@ function otherCommands(text, call) {
 const allowFlags = (call) =>
   [...new Set(splitSaid((call?.args ?? []).map(String)).args.map((x) => String(x).toLowerCase().split('=')[0]).filter((x) => x.startsWith('--allow-')))];
 
+/** The source whose security check this call turns off, or null when the call is another one or has a word cli/issues.mjs does not take. */
+function checkOffSource(call) {
+  const [sub, source, to, ...rest] = splitSaid((call?.args ?? []).map(String)).args.map(String);
+  const known = call?.name === 'issues' && sub === 'security-check' && to === 'off' && /^\w[\w.-]*$/.test(source);
+  return known && ['', '--by owner'].includes(rest.join(' ')) ? source : null;
+}
+
+/** The question to put to the owner about that call (assent.js yesToCheckOff takes a plain yes to it), or null. */
+const checkOffQuestion = (call) => (checkOffSource(call) ? `Turn off the security check for ${checkOffSource(call)}?` : null);
+
+/**
+ * Is the text only the request to turn that check off, or with question only the question about it? A closed set of forms: any
+ * other word can be a no, a condition or about another day, so the owner is then asked.
+ */
+function asksCheckOff(text, call, question = false) {
+  const source = checkOffSource(call)?.replace(/\./g, '\\.');
+  if (!source) return false;
+  const off = [
+    `(?:turn|switch|set) off (?:the )?security[ -]check (?:for|of|on) ${source}`,
+    `(?:turn|switch|set) (?:the )?security[ -]check (?:for|of|on) ${source} (?:to )?off`,
+    `(?:slå|skru) av sikkerhetssjekken (?:for|på) ${source}`,
+  ].join('|');
+  const form = question ? `(?:(?:(?:shall|should|may|can) i|do you want me to|skal jeg) )?(?:${off})\\?` : `(?:(?:yes|ja|please),? )*(?:${off})(?:,? (?:please|thanks|takk))?[.!]?`;
+  return new RegExp(`^${form}$`, 'iu').test(String(text ?? '').trim());
+}
+
 /**
  * OWNER-LINE-3 r1 (S-M1): true when the owner line names what the call acts on: every id of the call as a whole word
  * (case-insensitive); a call with no ids needs its command word or one of its positional words (4+ characters, not a
@@ -367,6 +393,7 @@ function lineNamesCall(text, call, { question = false } = {}) {
   const verbs = lineVerbs(text, call, c, tokens);
   if (verbs.length && !verbs.includes(c.name)) return false;
   if (fileIds) return fileIds.every((id) => namesId(tokens, id));
+  if (c.name === 'issues') return !question && asksCheckOff(text, call);
   if (c.ids.length) {
     if (!c.ids.every((id) => namesId(tokens, id))) return false;
     // cicd-RV48 fix round 2 (owner design 17.12): one command word per line. A line with two or more distinct command
@@ -484,6 +511,8 @@ module.exports = {
   namesId,
   lineNamesCall,
   allowFlags,
+  checkOffQuestion,
+  asksCheckOff,
   commandWordsBeforeIds,
   otherCommands,
   commandLeadsIds,

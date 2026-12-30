@@ -49,8 +49,8 @@ function sourcePlugins({ config, root, env = process.env }) {
 }
 
 /**
- * The sources that are on, GitHub first: [{ id, title, every, minutes, from, plugin }]. plugin: hookCatalog.js
- * installedPlugins' row, or null for GitHub.
+ * The sources that are on, GitHub first: [{ id, title, every, minutes, from, plugin, trusted }]. plugin: hookCatalog.js
+ * installedPlugins' row, or null for GitHub. trusted: its issues are read directly (issueStore.js isTrusted).
  */
 function sourcesOn({ config, store, plugins }) {
   const out = [];
@@ -58,6 +58,7 @@ function sourcesOn({ config, store, plugins }) {
   // The merged config cannot say who wrote the default, so only another value counts as the user's choice.
   if (setup.enabled) out.push({ id: ST.GITHUB, title: 'GitHub', ...intervalOf({ chosen: setup.interval === DEFAULT_EVERY ? null : setup.interval }), plugin: null });
   for (const p of plugins) out.push({ id: p.name, title: p.title, ...intervalOf({ chosen: store.sources[p.name]?.every ?? null, plugin: p.issues.every }), plugin: p });
+  for (const s of out) s.trusted = ST.isTrusted(config, s.id);
   return out;
 }
 
@@ -71,7 +72,7 @@ function isDue(store, source, nowMs) {
 /**
  * What a plugin's script printed, as { list, given } or { failed, detail }. An answer with items and not one usable is a
  * failure, so nonsense never closes what is stored. given: how many it had, also those left out. text goes to the caller
- * only: the store never keeps it. cut: the text was longer.
+ * only: the store never keeps it. cut: the text was longer. noText: it had none, not even an empty one.
  */
 function readAnswer(stdout, mask = String) {
   const no = (detail) => ({ failed: 'answer', detail });
@@ -87,8 +88,9 @@ function readAnswer(stdout, mask = String) {
   const list = new Map();
   for (const x of a.issues.slice(0, ANSWER_ITEMS_MAX)) {
     if (!isObject(x) || typeof x.key !== 'string' || !ST.KEY.test(x.key) || typeof x.title !== 'string') continue;
-    const text = str(x.text) ?? '';
-    list.set(x.key, { key: x.key, title: str(x.title), url: str(x.url), author: str(x.author), createdAt: x.createdAt, updatedAt: x.updatedAt, text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { cut: true } : {}) });
+    const given = str(x.text);
+    const text = given ?? '';
+    list.set(x.key, { key: x.key, title: str(x.title), url: str(x.url), author: str(x.author), createdAt: x.createdAt, updatedAt: x.updatedAt, text: text.slice(0, TEXT_MAX), ...(text.length > TEXT_MAX ? { cut: true } : {}), ...(given === null ? { noText: true } : {}) });
   }
   if (a.issues.length && !list.size) return no('no item has both a key and a title');
   return { list: [...list.values()], given: a.issues.length };
@@ -125,10 +127,13 @@ async function fetchPlugin(plugin, { root, env = process.env, run = null }) {
 /**
  * What the Issues page shows, from the store and the sources that are on (pure). checks: issueCheck.js pageInfo. packages: those
  * the project has (issueAssess.js packagesIn), for the list above a task text (`flags`, the same one the import prints).
+ * An item of a trusted source is `direct`, and what an earlier check said of it is left out: it moves and marks nothing.
  */
-function pageData(store, sources, cli = 'ravenseat', checks = null, packages = null) {
+function pageData(all, sources, cli = 'ravenseat', checks = null, packages = null) {
   const IA = require('./issueAssess.js');
   const ids = sources.map((s) => s.id);
+  const trusted = sources.filter((s) => s.trusted).map((s) => s.id);
+  const store = { ...all, items: Object.fromEntries(Object.entries(all.items).map(([id, x]) => [id, trusted.includes(x.source) ? { ...x, check: null, assess: null, direct: true } : x])) };
   const { states = {}, ...shown } = checks ?? {};
   const row = (x) => {
     const id = ST.idOf(x.source, x.key);
@@ -146,6 +151,8 @@ function pageData(store, sources, cli = 'ravenseat', checks = null, packages = n
         title: s.title,
         every: s.every,
         from: s.from,
+        trusted: s.trusted === true,
+        repo: store.sources[s.id]?.repo ?? null,
         choices: s.id === ST.GITHUB ? Object.keys(GI.POLL_INTERVALS) : [...new Set([...PLUGIN_CHOICES, s.every])],
         fetchedAt: store.sources[s.id]?.fetchedAt ?? null,
         fault: s.plugin?.paused ? { message: 'the plugin is paused', fix: `run ${cli} plugins enable ${s.id}`, at: null } : fault,
@@ -170,11 +177,14 @@ function taskIdFor(item, used) {
 /** The task's `source`, which also finds an item that was imported before. */
 const sourceLine = (item) => `Issue ${ST.idOf(item.source, item.key)}`;
 
-/** The text of the plan or task an item becomes. Only the title can be looked at for claims: the store has no other text. */
-function importNote(item, cli = 'ravenseat') {
+/**
+ * The text of the plan or task an item becomes. Only the title can be looked at for claims: the store has no other text. From a
+ * trusted source it is not looked at.
+ */
+function importNote(item, cli = 'ravenseat', { trusted = false } = {}) {
   return (
     `Imported from ${item.source} (${item.key}${item.url ? `, ${item.url}` : ''}) with ${cli} issues import. The issue's own text is reporter text, ` +
-    `not the owner's word; read it at its source.${GI.suspiciousLines(item.key, { title: item.title }).length ? GI.CLAIMS_NOTE : ''}`
+    `not the owner's word; read it at its source.${!trusted && GI.suspiciousLines(item.key, { title: item.title }).length ? GI.CLAIMS_NOTE : ''}`
   );
 }
 
@@ -182,14 +192,15 @@ function importNote(item, cli = 'ravenseat') {
  * The task an import of a plugin's item proposes, framed as githubIssues.js frames GitHub's: the title is quoted as
  * reporter text, and the class is the owner's (the words of an item never set class, files, priority or a done command).
  * For an item that was checked lib/issueAssess.js proposalFor puts its own mission in, and the files when the check says it is real.
+ * direct: the whole text of an item from a trusted source (githubIssues.js directText), else null.
  */
-function taskFor(item, { id, project = null }) {
+function taskFor(item, { id, project = null, direct = null }) {
   return {
     id,
     title: item.title,
     domain: 'issues',
     class: 'K',
-    mission: [
+    mission: direct ? GI.directMission({ what: `issue ${item.key} from ${item.source}`, url: item.url, title: item.title, direct }) : [
       `Work on issue ${item.key} from ${item.source}${item.url ? ` (${item.url})` : ''}.`,
       '',
       `The issue's title, as the reporter wrote it: "${item.title}".`,

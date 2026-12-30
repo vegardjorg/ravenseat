@@ -274,6 +274,12 @@ describe('every row is complete', () => {
 // value). Data for the surfaces only: no default and no behavior changes with it.
 describe('requires: a row that has an effect only while another one is on (M3)', () => {
   const byKey = new Map(ROWS.map((r) => [r.key, r]));
+
+  it('issues.check.trusted: one more trusted source weakens, one less does not, and the default trusts none', () => {
+    const weakens = (byKey.get('issues.check.trusted') as unknown as { weakens: (v: unknown, std: unknown) => boolean }).weakens;
+    expect([weakens(['github'], []), weakens(['github', 'linear'], ['github']), weakens(['linear'], ['github'])]).toEqual([true, true, true]);
+    expect([weakens([], ['github']), weakens(['github'], ['github']), weakens('github', []), weakens(null, [])]).toEqual([false, false, false, false]);
+  });
   /** "key" or "key=value" as { key, value } (value null: the parent must be on). */
   const parse = (entry: string) => {
     const i = entry.indexOf('=');

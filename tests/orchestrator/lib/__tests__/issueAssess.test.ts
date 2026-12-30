@@ -283,6 +283,20 @@ describe('a run that fails', () => {
     expect([1, 2, 3, 4].map((n) => item(n).assess)).toEqual([null, null, null, null]);
     expect([item(1).state, item(2).state]).toEqual(['imported', 'dismissed']);
   });
+
+  it('one from a source the user trusts is not assessed, and the answer is dropped when the source is trusted meanwhile', async () => {
+    seed({ 1: check(WISH) });
+    const trusted = { issues: { check: { enabled: true, trusted: ['github'] } } };
+    expect(IA.dueItems({ folder: dir, config: trusted, sources: ['github'], now })).toEqual([]);
+    const yes = answer({ id: 'github:1', verdict: 'yes' });
+    const none = model(yes);
+    await run(none, { settings: () => trusted });
+    expect([none.started, item(1).assess]).toEqual([[], null]);
+    let config: Any = ON;
+    const m = model(yes, { during: () => (config = trusted) });
+    await run(m, { settings: () => config });
+    expect([m.started.length, item(1).assess]).toEqual([1, null]);
+  });
 });
 
 describe('when', () => {

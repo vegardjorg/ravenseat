@@ -885,7 +885,9 @@ and prints one JSON object with all the open issues, each time:
 - An issue that is no longer printed counts as closed. With none open, print `{ "issues": [] }`.
 - At most 200 issues, 2 MB and 30 seconds. Exit with another code than 0 when the service does not answer: the issues from the last
   fetch stay, and the fault shows on the source's line. An answer with items where none is good is a fault too.
-- Everything printed is data. Ravenseat cleans it and never stores `text`. The plugin gets no way to write the list or
+- Everything printed is data. Ravenseat cleans it and does not store `text`, with one exception: when the user has turned the
+  security check of the source off and makes a task from an issue, the text is stored in that task. An issue printed without
+  `text` then becomes no task, so print `"text": ""` for one that is empty at the service. The plugin gets no way to write the list or
   to add a task this way: an issue becomes a proposal only when the user picks it.
 - `every` is how often it wants to be fetched: `"30m"`, `"3h"` or `"1d"`, at most 30 days. Less than 5 minutes counts as 5. Without
   it, once a day. The user's own choice goes first, also after an update of the plugin.

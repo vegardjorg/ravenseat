@@ -7,7 +7,7 @@
 
 const NAMES = require('../productNames.js');
 const SC = require('../shellCommands.js');
-const { OWNER_ONLY, flagName, valuesOf, cliValues, byValues, OWNER_ANSWER_COMMANDS, LINE_ONLY } = require('./calls.js');
+const { OWNER_ONLY, flagName, valuesOf, cliValues, byValues, securityCheckTurn, OWNER_ANSWER_COMMANDS, LINE_ONLY } = require('./calls.js');
 const { splitSaid, readingOf } = require('./ownerSaid.js');
 const { callIds, lineTokens, namesId } = require('./ownerLine.js');
 
@@ -90,7 +90,7 @@ const SAME_LINE_SAFE_SUBS = { plan: ['show', 'get'], catalog: ['show', 'check', 
 
 /**
  * LOCK-GUARD-1 r6 (item 3): the calls that change trust settings (surface accept, owner-log accept, helpers approve,
- * unlock --force). They never take the note branch: an unrelated or unmatched owner line keeps the one dialog; only the
+ * unlock --force, issues security-check off). They never take the note branch: an unrelated or unmatched owner line keeps the one dialog; only the
  * owner's own line (it names the call, or a bare assent to the question) passes them, never a --reading (r7, H2).
  */
 function trustCall(call) {
@@ -98,6 +98,7 @@ function trustCall(call) {
   const args = (call?.args ?? []).map(String);
   const sub = args.find((x) => !x.startsWith('-'));
   if (name === 'unlock') return args.some((x) => flagName(x) === '--force');
+  if (name === 'issues') return securityCheckTurn(splitSaid(args).args) === 'off';
   return Object.hasOwn(OWNER_ONLY, name) && OWNER_ONLY[name].includes(sub);
 }
 

@@ -1553,6 +1553,11 @@
               "description": "Check each issue against the code. On: after a fetch, a model reads each new issue against the code and says on the Issues page what it is and where. It can only read, in a copy of the tracked files, at most 20 issues a day. It uses your own Claude quota. Off (the default): no model reads an issue.",
               "default": false,
               "type": "boolean"
+            },
+            "trusted": {
+              "description": "Issue sources read directly. The issue sources (github, or a plugin's name) you turned the security check off for on the Issues page: their issues are not checked or marked, and a task from one gets the issue's whole text. Empty (the default): every source is checked.",
+              "default": [],
+              "type": "array"
             }
           }
         },

@@ -252,6 +252,7 @@ const CHAT_CASES: Record<string, { call: string; line: string }> = {
   'edit-many': { call: 'edit-many --file edits.json --by owner', line: 'edit-many edits.json ok' },
   question: { call: 'question Q-1 --action grants --by owner', line: 'question Q-1 ok' },
   ask: { call: 'ask Q-1 --by owner', line: 'ask Q-1 ok' },
+  issues: { call: 'issues security-check github off --by owner', line: 'turn off the security check for github' },
 };
 
 /** The owner-only commands: the owner-answer commands and the owner-only acceptances (OWNER_ONLY). */
@@ -306,7 +307,7 @@ describe('PHONE-PATH-1 registry: every owner action has a chat-line case', () =>
 
   // LOCK-GUARD-1 (owner 17.12): a line that does not match runs the call with a note, never a deny or a dialog.
   // LOCK-GUARD-1 r6 (item 3): the trust-setting commands keep the one dialog on an unmatched line instead.
-  const TRUST = new Set(['surface', 'owner-log', 'unlock', 'helpers']);
+  const TRUST = new Set(['surface', 'owner-log', 'unlock', 'helpers', 'issues']);
   it('an unmatched owner line runs each with a note, never a deny', () => {
     for (const [name, c] of Object.entries(CHAT_CASES)) {
       const f = AA.overrideFinding(lineOf(c), opts('something else entirely'));

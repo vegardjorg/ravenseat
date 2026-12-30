@@ -15,6 +15,7 @@
   "tidy.minAgeHours": ["cleanup too early","worktree deleted","delete delay","keep new worktrees"],
   "tidy.afterMerge": ["cleanup","delete worktrees","disk space","remove old folders","clean up after done"],
   "issues.labelMap": ["github issues","import issues","bug label","issue tracker"],
+  "issues.check.trusted": ["security check","trust a source","trusted issues","skip the issue check","read issues directly"],
   "issues.onPush": ["close issue","github issue comment","issue tracker","auto close","comment on issue"],
   "limits.maxConcurrent": ["parallel","at once","too many agents","how many agents","simultaneous","agents in parallel","speed up","slots"],
   "limits.dailyBudget": ["money","spend","price","stop spending","max per day","too expensive","spending cap"],

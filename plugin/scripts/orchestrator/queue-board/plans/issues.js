@@ -16,7 +16,7 @@
   const ROWS = 100;
   const TURN_ON = 'ravenseat settings set issues.poll.enabled on';
 
-  const TYPE = Object.freeze({ security: 'Security', bug: 'Bug', wish: 'Wish', question: 'Question', unclear: 'Unclear', suspicious: 'Suspicious', unchecked: 'Not checked yet' });
+  const TYPE = Object.freeze({ security: 'Security', bug: 'Bug', wish: 'Wish', question: 'Question', unclear: 'Unclear', suspicious: 'Suspicious', unchecked: 'Not checked yet', direct: 'Read directly' });
   const STATE = Object.freeze({ new: 'New', later: 'Later', dismissed: 'Dismissed', imported: 'Made into a plan or task' });
   const STATUS = Object.freeze({ real: 'real', 'already-fixed': 'already fixed', unclear: 'unclear', 'not-ours': 'not ours' });
   /** Where an issue stands with the check (lib/issueCheck.js standing), in the order of the counts. */
@@ -27,6 +27,7 @@
     waiting: 'waiting for a check',
     failed: 'not checked, it failed',
     off: 'not checked',
+    direct: 'read directly',
     dismissed: 'dismissed',
     imported: 'made into a plan or task',
   });
@@ -37,17 +38,17 @@
   const VERDICT = Object.freeze({ yes: 'yes', maybe: 'maybe', no: 'no', 'no-direction': 'no project direction to compare with' });
   const FROM = Object.freeze({ you: 'chosen by you', plugin: 'from the plugin', default: 'the default' });
 
-  async function fetchPage() {
-    const res = await fetch('/api/issues', { headers: { 'X-Queue-Key': sessionStorage.getItem(KEY) ?? '' } });
+  async function fetchPage(address) {
+    const res = await fetch(address, { headers: { 'X-Queue-Key': sessionStorage.getItem(KEY) ?? '' } });
     const answer = await res.json().catch(() => null);
     if (!res.ok) throw new Error(answer?.message ?? `HTTP ${res.status}`);
     return answer;
   }
-  const get = (h) => (h.get ? h.get('/api/issues') : fetchPage());
+  const get = (h, query = '') => (h.get ?? fetchPage)(`/api/issues${query}`);
   const post = (h, body) => (h.post ?? window.QueueBoard.write)('/api/action', body);
 
   const allItems = (page) => (page?.groups ?? []).flatMap((g) => g.items);
-  const typeOf = (x) => (!x.check ? 'unchecked' : x.check.suspicious ? 'suspicious' : (x.check.type ?? 'unclear'));
+  const typeOf = (x) => (x.direct ? 'direct' : !x.check ? 'unchecked' : x.check.suspicious ? 'suspicious' : (x.check.type ?? 'unclear'));
 
   /** The chosen source, or 'all' when it is not on any more: the menu has no option for it then. */
   const sourceIn = (page, source) => ((page?.sources ?? []).some((s) => s.id === source) ? source : 'all');
@@ -212,6 +213,42 @@
     return write(h, `every:${s.id}`, { type: 'issues-every', source: s.id, every }, said, `issues-every:${s.id}`);
   }
 
+  /** The one question before the security check of s is turned off. True: the user trusts everyone who can write there. */
+  async function askTrust(h, s) {
+    const el = h.el;
+    const github = s.id === 'github';
+    // Asked while the dialog is open, so the click answers at once. When it cannot be told, nothing is said.
+    const reach = el('p', { role: 'status', text: github ? 'Looking up who can write there …' : '' });
+    if (github)
+      get(h, '?reach=github').then(
+        ({ reach: r } = {}) => {
+          reach.textContent = !r ? '' : r.visibility === 'public' ? `${r.repo} is public: anyone can write an issue there.` : `${r.repo} is private: only people with access can write there.`;
+        },
+        () => {
+          reach.textContent = '';
+        },
+      );
+    const answer = await h.ask({
+      title: `Do you trust everyone who can write in ${s.title}${s.repo ? ` (${s.repo})` : ''}?`,
+      body: [el('p', { text: 'The text of its issues then goes straight to the agent. Nothing looks for hidden instructions in it first.' }), ...(github ? [reach] : [])],
+      buttons: [{ text: 'Yes, turn the check off', value: true, filled: true }],
+    });
+    return answer === true;
+  }
+
+  /** The switch of one source. It shows what is saved, so it goes back at once and moves when the new data says so. */
+  async function setSecurityCheck(h, s, input) {
+    const on = input.checked;
+    input.checked = !s.trusted;
+    if (on === !s.trusted || h.issues().busy) return;
+    if (!on && !(await askTrust(h, s))) return;
+    const said = (answer, page) => {
+      const off = page?.sources.find((y) => y.id === s.id)?.trusted;
+      return off ? `${s.title}: the security check is off. Its issues are read directly.` : `${s.title}: the security check is on.`;
+    };
+    await write(h, `security:${s.id}`, { type: 'issues-security-check', source: s.id, on, ...(on ? {} : { confirm: 'trust' }) }, said, `issues-security:${s.id}`);
+  }
+
   // ---- Drawing ----
 
   const dateOf = (iso, opts) => {
@@ -325,7 +362,7 @@
     const act = (text, how, title, onclick) =>
       button(h, { text, busy: `${how}:${x.id}`, focus: `issues-${how}:${x.id}`, title, label: `${text}: ${name}`, onclick });
     const has = buttonsOf(x);
-    const canCheck = page.checks?.on && !page.checks.why && !x.check?.suspicious && (x.state === 'new' || x.state === 'later');
+    const canCheck = !x.direct && page.checks?.on && !page.checks.why && !x.check?.suspicious && (x.state === 'new' || x.state === 'later');
     return el(
       'li',
       { class: 'plans-issues-row', 'data-issue': x.id },
@@ -379,6 +416,13 @@
         disabled: busy,
         onchange: (v) => setEvery(h, s, v),
       }),
+      el(
+        'label',
+        { class: 'plans-issues-pick' },
+        el('span', { text: 'Security check' }),
+        el('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: !s.trusted, disabled: busy, 'aria-label': `Security check: ${s.title}`, 'data-focus': `issues-security:${s.id}`, onchange: (e) => setSecurityCheck(h, s, e.target) }),
+        s.trusted ? el('span', { text: 'Off: its issues are read directly' }) : null,
+      ),
       el('span', { class: 'plans-issues-hint', text: s.fetchedAt ? `Last fetched ${clock(s.fetchedAt)}` : 'Not fetched yet' }),
       button(h, { text: 'Fetch now', busy: `fetch:${s.id}`, focus: `issues-fetch:${s.id}`, label: `Fetch now: ${s.title}`, onclick: () => fetchNow(h, s) }),
       s.from === 'you'

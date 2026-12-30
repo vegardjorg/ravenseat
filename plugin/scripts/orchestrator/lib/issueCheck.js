@@ -61,6 +61,7 @@ const WHY = Object.freeze({
   author: `the limit of ${AUTHOR_MAX} checks a day for one author is reached`,
   item: 'it was checked in the last 24 hours',
   running: 'it is being checked now',
+  trusted: 'the security check of its source is turned off',
 });
 /** Stopped by a limit: not tried again that day, also not by hand. */
 const STOPPED = new Set(['not-read-only', 'tool', 'calls', 'time']);
@@ -285,7 +286,8 @@ function limitOf(data, item, { now, byHand = false }) {
   const counted = day.filter((r) => r.outcome !== 'no-text');
   if (counted.length >= DAY_MAX) return 'day';
   if (byHand) return null;
-  if (own.length) return 'item';
+  // One whose answer was dropped has no check yet, so it does not wait a day.
+  if (own.some((r) => r.outcome !== 'trusted')) return 'item';
   return counted.filter((r) => r.author === authorOf(item)).length >= AUTHOR_MAX ? 'author' : null;
 }
 
@@ -474,13 +476,16 @@ async function readOnce({ reader, program, model, schema, prompt, cwd, env, tran
  * Checks one issue and stores what holds. Never throws for what the source, the client or the model does.
  * @param {{ folder: string, tree: { dir: string, commit: string, files: Set<string> }, item: object,
  *   fetchText: (item: object) => Promise<{ text: string, title?: string, cut?: boolean }|null>, transport?: Function, now?: () => number,
- *   config?: object, found?: object, byHand?: boolean }} o tree: makeTree's; found: readerFor's answer; byHand: the owner asked for this one
+ *   config?: object, settings?: () => object, found?: object, byHand?: boolean }} o tree: makeTree's; settings: the config as it is when
+ *   asked, since a source can be turned off while a check runs; found: readerFor's answer; byHand: the owner asked for this one
  * @returns {Promise<{ outcome: string, why?: string, check?: object }>} outcome: `checked`, `no-reader`, or a key of WHY
  */
-async function checkItem({ folder, tree, item, fetchText, transport = require('./clientRunner.js').jsonLines, now = Date.now, config = {}, found = readerFor({ config }), byHand = false, runMs = RUN_MS, stopWaitMs = STOP_WAIT_MS }) {
+async function checkItem({ folder, tree, item, fetchText, transport = require('./clientRunner.js').jsonLines, now = Date.now, config = {}, settings = () => config, found = readerFor({ config }), byHand = false, runMs = RUN_MS, stopWaitMs = STOP_WAIT_MS }) {
   if (!found.ok) return { outcome: 'no-reader', why: found.why };
   const id = ST.idOf(item.source, item.key);
   const no = (why) => ({ outcome: why, why: WHY[why] });
+  const trusted = () => trustedNow(settings, item.source);
+  if (trusted()) return no('trusted');
   const limit = limitOf(readRuns(folder), item, { now: now(), byHand });
   if (limit) return no(limit);
   // From before the fetch: a change of the issue while its text comes in is then newer than the check (isChanged).
@@ -491,6 +496,7 @@ async function checkItem({ folder, tree, item, fetchText, transport = require('.
   } catch {
     got = null; // error-ignored: said as no-text
   }
+  if (trusted()) return no('trusted');
   if (typeof got?.text !== 'string') {
     const kept = addRun(folder, item, { now: now(), byHand, outcome: 'no-text' });
     return no(kept.why ?? 'no-text');
@@ -517,15 +523,28 @@ async function checkItem({ folder, tree, item, fetchText, transport = require('.
     if (r.why) return done(r.why, cost);
     check = judged(r.answer, { base: { ...base, commit: tree.commit }, tree });
   }
-  // On the store as it is now: a Dismiss made meanwhile is kept, and suspicious is never taken back.
+  // On the store as it is now: a Dismiss made meanwhile is kept, and suspicious is never taken back. The answer about a source
+  // that was turned off meanwhile is dropped.
+  let dropped = false;
   ST.updateStore(folder, (s) => {
+    dropped = trusted();
+    if (dropped) return null;
     const x = Object.hasOwn(s.items, id) ? s.items[id] : null;
     if (!x) return null;
     if (x.check?.suspicious) check = ST.cleanCheck({ ...check, suspicious: true });
     // An assessment was made from the check before this one.
     return { ...s, items: { ...s.items, [id]: { ...x, check, assess: null } } };
   });
-  return done('checked', cost, check);
+  return dropped ? done('trusted', cost) : done('checked', cost, check);
+}
+
+/** ST.isTrusted on the config as it is now. One that cannot be read trusts no source. */
+function trustedNow(settings, source) {
+  try {
+    return ST.isTrusted(settings(), source);
+  } catch {
+    return false; // error-ignored: an unreadable setting counts as not trusted, so the check stands
+  }
 }
 
 /**
@@ -543,10 +562,10 @@ const toCheck = (store, sources) =>
     .filter((x) => x.open && sources.includes(x.source) && ['new', 'later'].includes(x.state) && (!x.check || (isChanged(x) && !x.check.suspicious)))
     .sort((a, b) => Number(Boolean(a.check)) - Number(Boolean(b.check)) || ST.byDate(a, b));
 
-/** Those of toCheck that no limit holds back now. */
-function due({ folder, sources, now }) {
+/** Those of toCheck that no limit holds back now, from the sources that are checked. */
+function due({ folder, config, sources, now }) {
   const data = readRuns(folder);
-  return toCheck(ST.readStore(folder), sources).filter((x) => !limitOf(data, x, { now }));
+  return toCheck(ST.readStore(folder), ST.checkedSources(config, sources)).filter((x) => !limitOf(data, x, { now }));
 }
 
 /**
@@ -555,7 +574,7 @@ function due({ folder, sources, now }) {
  * @returns {Promise<{ outcome: string, why?: string, ended?: string, results: { id: string, outcome: string, why?: string }[] }>} outcome: done, off,
  *   no-reader, running, no-copy. ended: why the round stopped before its last issue, when that was DOWN_MAX failures in a row
  */
-async function runRound({ folder, config, sources, ids = null, fetchText, makeCopy, transport, runMs, stopWaitMs, now = Date.now, found = readerFor({ config }), pid = process.pid, isAlive = require('./pidIdentity.js').holderAlive }) {
+async function runRound({ folder, config, settings = () => config, sources, ids = null, fetchText, makeCopy, transport, runMs, stopWaitMs, now = Date.now, found = readerFor({ config }), pid = process.pid, isAlive = require('./pidIdentity.js').holderAlive }) {
   if (!isOn(config)) return { outcome: 'off', results: [] };
   if (!found.ok) return { outcome: 'no-reader', why: found.why, results: [] };
   const round = { pid, at: new Date(now()).toISOString() };
@@ -565,7 +584,7 @@ async function runRound({ folder, config, sources, ids = null, fetchText, makeCo
   const results = [];
   try {
     const { items: all } = ST.readStore(folder);
-    const items = ids ? ids.filter((id) => Object.hasOwn(all, id)).map((id) => all[id]) : due({ folder, sources, now: now() });
+    const items = ids ? ids.filter((id) => Object.hasOwn(all, id) && !ST.isTrusted(config, all[id].source)).map((id) => all[id]) : due({ folder, config, sources, now: now() });
     if (items.length) {
       try {
         tree = makeCopy();
@@ -577,12 +596,12 @@ async function runRound({ folder, config, sources, ids = null, fetchText, makeCo
     }
     let inRow = [];
     for (const item of items) {
-      const r = await checkItem({ folder, tree, item, fetchText, transport, runMs, stopWaitMs, now, config, found, byHand: Boolean(ids) });
+      const r = await checkItem({ folder, tree, item, fetchText, transport, runMs, stopWaitMs, now, config, settings, found, byHand: Boolean(ids) });
       results.push({ id: ST.idOf(item.source, item.key), outcome: r.outcome, ...(r.why ? { why: r.why } : {}) });
       if (ENDS_ROUND.has(r.outcome)) break;
       // One that a limit held back says nothing of the source or the client.
       if (DOWN.has(r.outcome)) inRow.push({ outcome: r.outcome, author: authorOf(item) });
-      else if (!['item', 'author', 'running'].includes(r.outcome)) inRow = [];
+      else if (!['item', 'author', 'running', 'trusted'].includes(r.outcome)) inRow = [];
       if (!isDown(inRow) || results.length === items.length) continue;
       changeRuns(folder, (d) => void (d.down = true));
       return { outcome: 'done', ended: `the round ended after ${inRow.length} failures in a row (the last: ${r.why}). Not tried: ${items.length - results.length}`, results };
@@ -603,9 +622,10 @@ async function runRound({ folder, config, sources, ids = null, fetchText, makeCo
 /** The one line about a suspicious issue. No word of the issue is in it. */
 const SUSPICIOUS = 'This issue set off the prompt injection filter. Read it yourself.';
 
-/** The line of each suspicious issue that was not said yet, with its link; each is said once. */
-function suspiciousNews(folder, { sources, lockWaitMs }) {
-  const all = Object.entries(ST.readStore(folder).items).filter(([, x]) => x.open && x.state !== 'dismissed' && sources.includes(x.source) && x.check?.suspicious);
+/** The line of each suspicious issue that was not said yet, with its link; each is said once. None from a trusted source. */
+function suspiciousNews(folder, { config, sources, lockWaitMs }) {
+  const checked = ST.checkedSources(config, sources);
+  const all = Object.entries(ST.readStore(folder).items).filter(([, x]) => x.open && x.state !== 'dismissed' && checked.includes(x.source) && x.check?.suspicious);
   if (!all.length) return [];
   return changeRuns(folder, (data) => {
     const fresh = all.filter(([id]) => !data.told.includes(id));
@@ -614,13 +634,15 @@ function suspiciousNews(folder, { sources, lockWaitMs }) {
   }, { lockWaitMs });
 }
 
-/** Where one open issue stands: { kind, why, changed }. Every issue has exactly one kind, so the counts add up. */
-function standing(x, { data, now, on, why }) {
+/** Where one open issue stands: { kind, why, changed }. Every issue has exactly one kind, so the counts add up. direct: its source is trusted. */
+function standing(x, { data, now, on, why, direct }) {
   if (x.state === 'dismissed' || x.state === 'imported') return { kind: x.state, why: null, changed: false };
+  if (direct) return { kind: 'direct', why: null, changed: false };
   const changed = isChanged(x);
   const last = data ? lastRun(data, ST.idOf(x.source, x.key)) : null;
   if (isRunning(last, now)) return { kind: 'running', why: null, changed };
-  const failed = last && last.outcome !== 'checked' ? (WHY[last.outcome] ?? WHY.gone) : null;
+  // An answer dropped while the source was off is no failure: with the check on again the issue waits for one.
+  const failed = last && !['checked', 'trusted'].includes(last.outcome) ? (WHY[last.outcome] ?? WHY.gone) : null;
   // A check of an older text is still shown, with why there is no newer one.
   if (x.check) return { kind: x.check.suspicious ? 'suspicious' : 'checked', why: changed ? failed : null, changed };
   if (failed) return { kind: 'failed', why: failed, changed };
@@ -658,7 +680,7 @@ function pageInfo({ folder, config, store, sources, now = Date.now(), find, clie
   const states = {};
   for (const [id, x] of Object.entries(store.items)) {
     if (!x.open || !sources.includes(x.source)) continue;
-    states[id] = standing(x, { data, now, on, why });
+    states[id] = standing(x, { data, now, on, why, direct: ST.isTrusted(config, x.source) });
     counts[states[id].kind] = (counts[states[id].kind] ?? 0) + 1;
   }
   return {
@@ -674,4 +696,4 @@ function pageInfo({ folder, config, store, sources, now = Date.now(), find, clie
   };
 }
 
-module.exports = { RUNS_FILE, MODEL, DAY_MAX, AUTHOR_MAX, CALLS_MAX, DAY_MS, RUN_MS, STOP_WAIT_MS, COPY_NAME, AT, WHY, SUSPICIOUS, isOn, readerFor, gitIn, readableFiles, makeTree, dropOldCopies, readRuns, changeRuns, readOnce, preparedText, checkItem, isChanged, due, runRound, suspiciousNews, pageInfo };
+module.exports = { RUNS_FILE, MODEL, DAY_MAX, AUTHOR_MAX, CALLS_MAX, DAY_MS, RUN_MS, STOP_WAIT_MS, COPY_NAME, AT, WHY, SUSPICIOUS, isOn, readerFor, gitIn, readableFiles, makeTree, dropOldCopies, readRuns, changeRuns, readOnce, preparedText, checkItem, trustedNow, isChanged, due, runRound, suspiciousNews, pageInfo };

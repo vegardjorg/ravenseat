@@ -12,7 +12,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
-import { a, BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, MAIN_TREE, require } from './context.mjs';
+import { a, BASE, CLI, CONFIG, die, FOLDER, GIT_ROOT, HERE, KK, MAIN_TREE, require } from './context.mjs';
 import { ghRunner } from './ghRun.mjs';
 import { checkWords } from './issues.mjs';
 
@@ -45,7 +45,7 @@ export function kickCheck(words = []) {
 export function checkAfterFetch(sources) {
   try {
     if (!IC.isOn(CONFIG)) return false;
-    if (!IC.due({ folder: FOLDER, sources, now: Date.now() }).length && !IA.dueItems({ folder: FOLDER, config: CONFIG, sources }).length) return false;
+    if (!IC.due({ folder: FOLDER, config: CONFIG, sources, now: Date.now() }).length && !IA.dueItems({ folder: FOLDER, config: CONFIG, sources }).length) return false;
   } catch {
     return false; // error-ignored: the counts cannot be read, so nothing is started; the page says it
   }
@@ -82,6 +82,8 @@ export async function cmdCheck(ids, { json }) {
   const store = ST.readStore(FOLDER);
   const unknown = (ids ?? []).filter((id) => !Object.hasOwn(store.items, id));
   if (unknown.length) die(`ISSUES: not in the fetched list: ${unknown.map(nameOf).join(', ')} (${CLI} issues review). Nothing checked.`);
+  const direct = (ids ?? []).filter((id) => ST.isTrusted(CONFIG, store.items[id].source));
+  if (direct.length) die(`ISSUES: ${direct.map(nameOf).join(', ')}: the security check of the source is off, so its issues are read directly. Nothing checked.`);
   const found = IC.readerFor({ config: CONFIG });
   if (!found.ok) die(`ISSUES: none was checked: ${found.why}.`);
   if (a.includes('--background')) {
@@ -93,9 +95,12 @@ export async function cmdCheck(ids, { json }) {
   const plugins = IS.sourcePlugins({ config: CONFIG, root: path.resolve(MAIN_TREE) });
   const sources = IS.sourcesOn({ config: CONFIG, store, plugins }).map((x) => x.id);
   IC.dropOldCopies();
+  // Read again at each step: the user can turn a source off while the round runs.
+  const settings = () => KK.config({ fresh: true });
   const r = await IC.runRound({
     folder: FOLDER,
     config: CONFIG,
+    settings,
     sources,
     ids,
     found,
@@ -106,7 +111,7 @@ export async function cmdCheck(ids, { json }) {
   let assessed = null;
   if (!ids && r.outcome === 'done') {
     try {
-      assessed = await IA.assessDue({ folder: FOLDER, tree: path.resolve(MAIN_TREE), config: CONFIG, sources, found });
+      assessed = await IA.assessDue({ folder: FOLDER, tree: path.resolve(MAIN_TREE), config: CONFIG, settings, sources, found });
     } catch {
       assessed = { outcome: 'error', why: 'the assessment could not be stored', assessed: [] }; // error-ignored: the checks stand; said below
     }
@@ -128,5 +133,5 @@ export async function cmdCheck(ids, { json }) {
   if (r.ended) say(`ISSUES: ${r.ended}.`);
   if (assessed?.outcome === 'done') say(`ISSUES: ${assessed.assessed.length} of the checked issues were compared with the project and with each other. The answer is on the board: Plans > Issues.`);
   else if (assessed && assessed.outcome !== 'none') say(`ISSUES: the checked issues were not assessed: ${assessed.why}.`);
-  for (const line of IC.suspiciousNews(FOLDER, { sources })) say(line);
+  for (const line of IC.suspiciousNews(FOLDER, { config: settings(), sources })) say(line);
 }

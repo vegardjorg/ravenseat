@@ -1,6 +1,6 @@
 // =============================================================
 // issues.mjs: the board's issue routes: GET /api/issues (what the sources that are on have fetched) and the actions
-// issues-import, issues-dismiss, issues-later, issues-check, issues-fetch and issues-every.
+// issues-import, issues-dismiss, issues-later, issues-check, issues-fetch, issues-every and issues-security-check.
 //
 // Every action runs the terminal's own `ravenseat issues ...` (cli/issues.mjs): an import only proposes. The board never
 // asks a source itself: when one is due it starts the same detached `issues poll --if-due --quiet` the pulse starts.
@@ -15,6 +15,8 @@ const IA = require('../../lib/issueAssess.js');
 const IC = require('../../lib/issueCheck.js');
 const IS = require('../../lib/issueSources.js');
 const KK = require('../../lib/queueConfig.js');
+const RV = require('../../lib/repoVisibility.js');
+const { originRepo } = require('../../lib/issueLink.js');
 const ST = require('../../lib/issueStore.js');
 
 /** At most this many issues in one action. */
@@ -72,9 +74,16 @@ export function issueAction(type, b, c) {
     const words = b.items === undefined ? [] : issueWords(b);
     return words ? run(['issues', 'check', ...words, '--background'], `issues check ${words.join(' ')}`.trim()) : no('invalid issue numbers');
   }
-  if (type !== 'issues-fetch' && type !== 'issues-every') return undefined;
+  if (type !== 'issues-fetch' && type !== 'issues-every' && type !== 'issues-security-check') return undefined;
   const source = String(b.source ?? '');
   if (!ST.SOURCE.test(source)) return no('invalid source');
+  if (type === 'issues-security-check') {
+    if (typeof b.on !== 'boolean') return no('the security check is turned on or off');
+    if (b.on) return run(['issues', 'security-check', source, 'on'], `issues security-check ${source} on`);
+    // The yes in the page's dialog is the owner's word, as the warning slide is for push.mode (api/settings.mjs).
+    if (b.confirm !== 'trust') return no('turning the security check off needs your yes: do you trust everyone who can write in the source?');
+    return run(['issues', 'security-check', source, 'off', '--by', 'owner', '--owner-said', `said in the board's Issues page that ${source} is trusted`], `issues security-check ${source} off (confirmed)`);
+  }
   if (type === 'issues-fetch') return run(['issues', 'poll', '--source', source], `issues poll ${source}`);
   const every = String(b.every ?? '');
   if (every !== 'default' && !ST.everyMinutes(every)) return no('invalid time between two fetches');
@@ -103,11 +112,28 @@ function kickPoll(ctx) {
 }
 
 /**
- * GET /api/issues: `page` is what the Issues page and the line in Decisions show (lib/issueSources.js pageData). The demo
- * shows none. A store or a setting that cannot be read is an error in the answer, not a crash.
+ * Who can write in the GitHub repo the issues are fetched from: { repo, visibility: 'public' | 'private' }, or null when it
+ * cannot be told. Asked anew each time: a stored answer may be from before the repo was made public.
  */
-export async function getIssues(ctx, req, res) {
+async function githubReach(ctx) {
+  try {
+    const remoteUrl = (ctx.remoteUrlOf ?? RV.remoteUrlOf)(ctx.MAIN_TREE, KK.config({ fresh: true }).remote ?? 'origin');
+    const repo = originRepo(remoteUrl);
+    const { visibility } = repo ? await (ctx.detect ?? RV.detect)({ remoteUrl }) : {};
+    return visibility === 'public' || visibility === 'private' ? { repo, visibility } : null;
+  } catch {
+    return null; // error-ignored: not known, so the page says nothing of it
+  }
+}
+
+/**
+ * GET /api/issues: `page` is what the Issues page and the line in Decisions show (lib/issueSources.js pageData). The demo
+ * shows none. A store or a setting that cannot be read is an error in the answer, not a crash. With ?reach=github only
+ * `reach`, for the question about trust (githubReach).
+ */
+export async function getIssues(ctx, req, res, url) {
   const { json } = ctx;
+  if (url?.searchParams?.get('reach') === ST.GITHUB) return json(res, 200, { ok: true, reach: ctx.demoOn ? null : await githubReach(ctx) });
   if (ctx.demoOn) return json(res, 200, { ok: true, page: IS.pageData(ST.emptyStore(), []) });
   let store;
   let sources;

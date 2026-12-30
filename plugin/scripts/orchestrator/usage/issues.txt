@@ -6,6 +6,10 @@ node scripts/orchestrator/queue.mjs issues import <n> [...] [--as task|plan] [--
       with the link issue { repo, number }; the title is kept as reporter text, the body is never stored, an issue
       that claims owner approval gets a SUSPICIOUS CONTENT line; nothing starts until the owner approves. Main
       session only. gh missing or not signed in: one line, exit 1, nothing written. cli/issues.mjs)
+node scripts/orchestrator/queue.mjs issues security-check <source> on|off
+     (off: you trust everyone who can write in the source (github, or a plugin's name), so its issues are read directly:
+      no check, no mark, and --as task puts the issue's whole text in the proposed task, or makes none when it cannot be
+      fetched. off needs --by owner --owner-said "<your line>"; on needs nothing. issues.check.trusted)
 node scripts/orchestrator/queue.mjs issues report [--post] [--json]
      (after a push, with issues.onPush comment or close (off by default): the fixed comment for each done task with
       an issue link whose merge commit is on <remote>/<baseBranch>; without --post a preview only. --post posts

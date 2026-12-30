@@ -35,6 +35,10 @@
 //        for later (no owner mark needed), so the "You have N new issues" line goes away.
 //   ravenseat issues check [<n...>] [--background] [--quiet] [--json]
 //        a model reads the fetched issues against the code (cli/issueCheck.mjs; issues.check.enabled, off by default).
+//   ravenseat issues security-check <source> on|off
+//        off: the user trusts everyone who can write in the source (issues.check.trusted). Its issues are not checked, assessed
+//        or marked, and --as task puts the whole text, fetched then, in the task; not fetched: no task. Off needs the owner's
+//        line (--by owner --owner-said), on needs nothing.
 // list and import run only on command, never at start. Read only: GitHub on the owner's own gh login, a plugin through its
 // own script. In the main session only: refused on a queue branch (a track's worktree). gh missing or not signed in: one
 // clear line and exit 1, nothing written.
@@ -49,7 +53,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
-import { a, BASE, CLI, CONFIG, die, editLogged, FOLDER, GIT_ROOT, HERE, L, LM, MAIN_TREE, queueBranchId, read, readPlans, require, val } from './context.mjs';
+import { a, BASE, CLI, CONFIG, die, editLogged, FOLDER, GIT_ROOT, HERE, KK, L, LM, MAIN_TREE, queueBranchId, read, readPlans, require, val } from './context.mjs';
 import { editPlans } from './planShared.mjs';
 import { ghRunner } from './ghRun.mjs';
 
@@ -57,6 +61,8 @@ const GI = () => require('./lib/githubIssues.js');
 const IA = () => require('./lib/issueAssess.js');
 const ST = () => require('./lib/issueStore.js');
 const IS = () => require('./lib/issueSources.js');
+/** The setting with the sources whose security check is off. */
+const TRUSTED_KEY = 'issues.check.trusted';
 /** The cap of the queue.mjs add child (LH-T6). */
 const CHILD_TIMEOUT_MS = 120_000;
 const IL = () => require('./lib/issueLink.js');
@@ -72,6 +78,7 @@ const usage = () =>
   `     ${CLI} issues review [--json]   (the fetched issues not handled yet; the new ones are left for later)\n` +
   `     ${CLI} issues dismiss|later <n> [<n> ...]\n` +
   `     ${CLI} issues check [<n> ...] [--background] [--json]   (a model reads them against the code; issues.check.enabled)\n` +
+  `     ${CLI} issues security-check <source> on|off   (off: you trust the source, so its issues are read directly; off needs --by owner --owner-said "<line>")\n` +
   `     <n>: a GitHub issue number, or <source>:<key> for one a plugin fetched`;
 
 /** owner/name of the origin remote, or a stop: the issues live in that repo. */
@@ -253,6 +260,21 @@ function heldBack(id, item, got) {
   return { held: { id, why: stop.why, choose: stop.choose, line } };
 }
 
+/** An issue of a trusted source that no task is made from, in the form of heldBack. There is nothing to choose. */
+const notMade = (id, why) => ({ id, why, choose: false, line: `No task is made from ${nameOf(id)}: ${why}.` });
+
+/**
+ * The whole text of an issue from a trusted source, for its task: { direct } (githubIssues.js directText), or { held } when it
+ * was not fetched, the source gave none, or the secret scan hits. got: what the source gave now, or null. Never a task with only the title.
+ */
+function readDirectly(id, got) {
+  if (typeof got?.text !== 'string') return { held: notMade(id, 'its text could not be fetched from the source') };
+  if (got.noText) return { held: notMade(id, 'the source gave no text for it') };
+  const direct = GI().directText(got.text, { cut: got.cut === true });
+  return direct.rules ? { held: notMade(id, `its text has a secret-looking value (${direct.rules.join(', ')}); take it out at the source first`) } : { direct };
+}
+const cutLine = (id) => `The text of ${nameOf(id)} was cut at 20 KB in its task; the rest is only at the source.`;
+
 /** The list made by code, for each task that was built from a check: the same one as on the board. */
 const lookLines = (added) =>
   added.filter((x) => x.flags).map((x) => `Before the yes to ${x.as ?? x.id}: ${x.flags.length ? x.flags.join('; ') : 'the list made by code found nothing to point out'}. The whole task text is on the board (Plans > Issues) and in the task.`);
@@ -266,7 +288,8 @@ function endHeld(held, json) {
 
 /**
  * The import of a plugin's items: from the store. A plan in the Inbox, or with `--as task` a proposed task of class K; a label or a
- * word of the item never decides either. The plugin is asked again only for a checked item, to compare its text (heldBack).
+ * word of the item never decides either. The plugin is asked again only for a checked item, to compare its text (heldBack), and for
+ * one from a trusted source, whose whole text goes in the task (readDirectly).
  */
 async function importItems(ids, { as, dry, json }) {
   const items = readStore().items;
@@ -283,17 +306,21 @@ async function importItems(ids, { as, dry, json }) {
     else ones.push({ id, x });
   }
   const held = [];
-  if (as === 'task' && ones.some(({ x }) => IA().canPropose(x))) {
+  const trusted = (x) => ST().isTrusted(CONFIG, x.source);
+  const fetched = as === 'task' ? ones.filter(({ x }) => trusted(x) || IA().canPropose(x)) : [];
+  if (fetched.length) {
     const fetchText = (await import('./issueCheck.mjs')).textFetcher(pluginsOn());
-    for (const one of ones.filter(({ x }) => IA().canPropose(x))) {
-      const r = heldBack(one.id, one.x, await fetchText(one.x).catch(() => null)); // error-ignored: said as a text that could not be fetched
+    for (const one of fetched) {
+      const got = await fetchText(one.x).catch(() => null); // error-ignored: said as a text that could not be fetched
+      const r = trusted(one.x) ? readDirectly(one.id, got) : heldBack(one.id, one.x, got);
       if (r.held) held.push(r.held);
+      else if (r.direct) Object.assign(one, { direct: r.direct, x: { ...one.x, title: ST().titleOf(got.title ?? one.x.title) } });
       else one.checked = r;
     }
     for (const h of held) ones.splice(ones.findIndex((one) => one.id === h.id), 1);
   }
-  const suspicious = ones.flatMap(({ id, x }) => GI().suspiciousLines(id, { title: x.title }));
-  const note = (x) => IS().importNote(x, CLI);
+  const suspicious = ones.flatMap(({ id, x }) => (trusted(x) ? [] : GI().suspiciousLines(id, { title: x.title })));
+  const note = (x) => IS().importNote(x, CLI, { trusted: trusted(x) });
   // Another plan with the same title waits in the Inbox. It is not this item's plan, so the item stays in the list.
   const sameTitle = [];
   const plans = [];
@@ -308,9 +335,9 @@ async function importItems(ids, { as, dry, json }) {
     const project = taskProject(dry);
     const used = new Set([...tasks.map((o) => o.id), ...Object.keys(read().archived ?? {})]);
     const packages = IA().packagesIn(MAIN_TREE);
-    const list = ones.map(({ id, x, checked }) => {
+    const list = ones.map(({ id, x, checked, direct = null }) => {
       const as = IS().taskIdFor(x, used);
-      const t = checked ? IA().proposalFor(x, { id: as, project, packages, cli: CLI, anyway: checked.anyway }) : { ...IS().taskFor(x, { id: as, project }), description: note(x) };
+      const t = checked ? IA().proposalFor(x, { id: as, project, packages, cli: CLI, anyway: checked.anyway }) : { ...IS().taskFor(x, { id: as, project, direct }), description: note(x) };
       used.add(t.id);
       added.push({ id, as: t.id, ...(checked ? { flags: IA().flagsOf(x, { packages }) } : {}) });
       return t;
@@ -328,7 +355,7 @@ async function importItems(ids, { as, dry, json }) {
   for (const x of added) console.log(`${pre} ${x.id} as task ${x.as}, class K, with no size set. Nothing starts until the owner approves: ${CLI} approve ${x.as} (or the board).`);
   for (const x of skipped) console.log(`Skipped ${x.id}: already imported as ${linkedName(x.as, tasks)}.`);
   for (const x of sameTitle) console.log(`Not imported ${x.id}: the same title waits in the Inbox as ${x.plan}. The issue stays open in the list.`);
-  for (const l of [...suspicious, ...lookLines(added)]) console.log(l);
+  for (const l of [...suspicious, ...ones.filter((one) => one.direct?.cut).map((one) => cutLine(one.id)), ...lookLines(added)]) console.log(l);
   endHeld(held, json);
 }
 
@@ -350,14 +377,19 @@ async function cmdImport(json) {
   // An issue of this repo that was checked: a task is then built from the check, not from the issue (lib/issueAssess.js).
   const store = readStore();
   const sameRepo = String(store.sources[ST().GITHUB]?.repo ?? '').toLowerCase() === repo.toLowerCase();
+  // Trusted: read directly, so no check is used and no claim is looked for.
+  const trusted = ST().isTrusted(CONFIG, ST().GITHUB);
+  const idOf = (n) => ST().idOf(ST().GITHUB, n);
   const checkedOf = (n) => {
-    const x = sameRepo ? store.items[ST().idOf(ST().GITHUB, n)] : null;
+    const x = sameRepo && !trusted ? store.items[idOf(n)] : null;
     return IA().canPropose(x) ? x : null;
   };
 
   // Read every issue first, so a gh that is not signed in stops before anything is written.
   const read1 = [];
   const failed = [];
+  const held = [];
+  const notRead = (n, why) => (trusted && as === 'task' ? held.push(notMade(idOf(n), `its text could not be fetched: ${why}`)) : failed.push(`#${n}: ${why}`));
   for (const n of numbers) {
     const known = checkedOf(n);
     if (known && GI().routeFor(known, setup, as).as === 'task') {
@@ -369,12 +401,12 @@ async function cmdImport(json) {
     }
     const r = ghCall(run, GI().viewArgs(repo, n), `reading issue #${n}`);
     if (!r.ok) {
-      failed.push(`#${n}: ${r.failure.message}`);
+      notRead(n, r.failure.message);
       continue;
     }
     const x = GI().parseIssue(r.out);
     if (!x || x.number !== n) {
-      failed.push(`#${n}: gh answered something that is not this issue`);
+      notRead(n, 'gh answered something that is not this issue');
       continue;
     }
     read1.push(x);
@@ -383,7 +415,6 @@ async function cmdImport(json) {
   const lines = [];
   const bodyLines = [];
   const skipped = [];
-  const held = [];
   const planOnes = [];
   const taskOnes = [];
   for (const x of read1) {
@@ -393,9 +424,18 @@ async function cmdImport(json) {
       skipped.push({ number: x.number, as: before });
       continue;
     }
-    const suspicious = GI().suspiciousLines(x.number, x);
+    const suspicious = trusted ? [] : GI().suspiciousLines(x.number, x);
     lines.push(...suspicious);
     const route = GI().routeFor(x, setup, as);
+    if (trusted && route.as === 'task') {
+      const r = readDirectly(idOf(x.number), x.noBody ? null : { text: x.body });
+      if (r.held) held.push(r.held);
+      else {
+        taskOnes.push({ x, link, route, body: null, direct: r.direct, note: importNote(x.number, repo, false) });
+        if (r.direct.cut) bodyLines.push(cutLine(idOf(x.number)));
+      }
+      continue;
+    }
     const checked = route.as === 'task' ? checkedOf(x.number) : null;
     if (checked) {
       const r = heldBack(ST().idOf(ST().GITHUB, x.number), checked, x.unread ? null : { title: x.rawTitle, text: x.body });
@@ -442,7 +482,7 @@ async function cmdImport(json) {
         added.push({ number: one.x.number, id, route: one.route, flags: IA().flagsOf(one.checked, { packages }) });
         return IA().proposalFor(one.checked, { id, project, klass: one.route.class ?? 'K', packages, cli: CLI, anyway: one.anyway });
       }
-      const t = GI().taskFor(one.x, { repo, id, project, klass: one.route.class ?? 'K', bodyFile: one.body?.file ?? null });
+      const t = GI().taskFor(one.x, { repo, id, project, klass: one.route.class ?? 'K', bodyFile: one.body?.file ?? null, direct: one.direct ?? null });
       t.description = one.note;
       added.push({ number: one.x.number, id, route: one.route });
       return t;
@@ -458,7 +498,7 @@ async function cmdImport(json) {
   const proposedNow = new Set([...plans, ...added].map((x) => x.number));
   const bodies = [];
   for (const one of [...planOnes, ...taskOnes]) {
-    if (one.checked || !proposedNow.has(one.x.number)) continue;
+    if (one.checked || one.direct || !proposedNow.has(one.x.number)) continue;
     // ISSUE-IMPORT-HINT-1: the description was left out; say so and name the flag, never any of its text.
     if (!withBody && one.x.body.trim())
       bodyLines.push(
@@ -636,7 +676,7 @@ export function issuesPulseLines({ kick = false, now = Date.now() } = {}) {
     const count = ST().countLine(store, ids, CLI);
     if (count) lines.unshift(count);
     try {
-      if (Object.values(store.items).some((x) => x.check?.suspicious)) lines.push(...require('./lib/issueCheck.js').suspiciousNews(FOLDER, { sources: ids, lockWaitMs: PULSE_LOCK_WAIT_MS }));
+      if (Object.values(store.items).some((x) => x.check?.suspicious)) lines.push(...require('./lib/issueCheck.js').suspiciousNews(FOLDER, { config: CONFIG, sources: ids, lockWaitMs: PULSE_LOCK_WAIT_MS }));
     } catch {
       // error-ignored: what was said is not known now, so the next pulse says it; the other lines stand
     }
@@ -759,6 +799,42 @@ function cmdEvery() {
 }
 
 /**
+ * `ravenseat issues security-check <source> on|off`: the switch of one source (issues.check.trusted). Off means that the user
+ * trusts everyone who can write there, so it needs the owner's own line on this call (cli/settings.mjs guardWeakening also
+ * refuses a worktree). On again needs none, also for a source that is not on any more.
+ */
+async function cmdSecurityCheck() {
+  const [source, to] = [a[2], a[3]];
+  // No other word: the guard counts a call with one more word as a new call, so the same line would pass it again.
+  if (!source || !['on', 'off'].includes(to) || !['', '--by owner'].includes(a.slice(4).join(' '))) die(usage(), 2);
+  const before = ST().trustedSources(CONFIG);
+  const known = sourcesOn(ST().emptyStore()).map((x) => x.id);
+  if (!before.includes(source) && !known.includes(source)) die(`ISSUES: ${source} is not an issue source that is on (on now: ${known.join(', ') || 'none'}). Nothing changed.`, 2);
+  const said = require('./lib/approvalAsk.js').ownerSaidSplit(process.argv.slice(2)).said;
+  const byOwner = val('--by') === 'owner' && Boolean(said);
+  const next = to === 'on' ? before.filter((id) => id !== source) : [...new Set([...before, source])];
+  const state = to === 'on' ? `${source}: the security check is on` : `${source}: the security check is off, so its issues are read directly`;
+  if (next.length === before.length) return console.log(`${state} already (nothing changed).`);
+  if (to === 'off' && !byOwner)
+    die(
+      `ISSUES: with the security check off, the text of every issue from ${source} goes straight to the agent, and nothing looks for hidden instructions first. ` +
+        `Nothing changed. Tell the owner that and ask in chat, as the only question: "Turn off the security check for ${source}?" On a yes or ja: ${CLI} issues security-check ${source} off --by owner --owner-said "<their line, word for word>"`,
+    );
+  const { guardWeakening, logWeakened } = await import('./settings.mjs');
+  const w = guardWeakening(TRUSTED_KEY, next, { now: CONFIG.issues?.check?.trusted, confirmed: byOwner });
+  const file = KK.configFile();
+  try {
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    const changed = require('./lib/settingsView.js').setJsonText(text, TRUSTED_KEY.split('.'), next);
+    if (w.weak) logWeakened(w.row, before, next, w.by, said);
+    require('./lib/store/fileBackend.js').writeText(file, changed, { mkdir: false });
+  } catch (e) {
+    die(`ISSUES: the setting could not be saved in ${file} (${e.message}). Nothing changed.`);
+  }
+  console.log(`${state}.`);
+}
+
+/**
  * A check in words from our own lists. An agent often reads this output, and a stranger's issue can steer what the model
  * wrote, so its sentences are only on the board.
  */
@@ -786,12 +862,13 @@ function cmdReview(json) {
     .map((x) => {
       const id = ST().idOf(x.source, x.key);
       const github = x.source === ST().GITHUB;
+      if (ST().isTrusted(CONFIG, x.source)) return { ...x, check: null, assess: null, direct: true, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
       const check = x.check && { at: x.check.at, type: x.check.type, severity: x.check.severity, suspicious: x.check.suspicious, status: x.check.status };
       // As checkWords: the sentence of the assessment is only on the board.
       const assess = x.assess && { at: x.assess.at, verdict: x.assess.verdict, size: x.assess.size, duplicateOf: x.assess.duplicateOf, decision: x.assess.decision };
       return { ...x, check, assess, id, ...(github ? { number: Number(x.key) } : {}), new: fresh.includes(id), would: GI().routeFor(github ? x : null, setup) };
     });
-  const suspicious = rows.flatMap((x) => GI().suspiciousLines(x.number ?? x.id, { title: x.title }));
+  const suspicious = rows.filter((x) => !x.direct).flatMap((x) => GI().suspiciousLines(x.number ?? x.id, { title: x.title }));
   const fetched = sources.filter((x) => store.sources[x.id]?.fetchedAt).map((x) => `${x.id === ST().GITHUB ? store.sources[x.id].repo : x.id} ${store.sources[x.id].fetchedAt}`);
   if (json) {
     console.log(JSON.stringify({ ok: true, sources: sources.map((x) => ({ id: x.id, every: x.every, from: x.from, fetchedAt: store.sources[x.id]?.fetchedAt ?? null })), issues: rows, suspicious }));
@@ -809,7 +886,8 @@ function cmdReview(json) {
   for (const x of rows) {
     const labels = x.labels.length ? `  [${x.labels.join(', ')}]` : '';
     console.log(`  ${x.new ? 'NEW ' : '    '}${nameOf(x.id).padEnd(6)} ${x.title}${labels}\n         by ${x.author ?? '?'}; would be a ${where(x.would)}; ${x.url ?? 'no link'}`);
-    if (x.check?.suspicious) console.log(`         ${require('./lib/issueCheck.js').SUSPICIOUS}`);
+    if (x.direct) console.log('         read directly: the security check of its source is off');
+    else if (x.check?.suspicious) console.log(`         ${require('./lib/issueCheck.js').SUSPICIOUS}`);
     else if (x.check) console.log(`         ${checkWords(x.check)}`);
   }
   for (const l of suspicious) console.log(l);
@@ -850,10 +928,11 @@ export async function cmdIssues() {
   const json = a.includes('--json');
   // GH-3: the report after a push writes to GitHub, so it lives with the other writes (cli/ghWrite.mjs).
   if (sub === 'report') return (await import('./ghWrite.mjs')).cmdIssuesReport();
-  if (!['list', 'import', 'poll', 'review', 'dismiss', 'later', 'every', 'check'].includes(sub)) die(usage(), sub ? 2 : 0);
+  if (!['list', 'import', 'poll', 'review', 'dismiss', 'later', 'every', 'check', 'security-check'].includes(sub)) die(usage(), sub ? 2 : 0);
   const track = queueBranchId();
   if (track) die(`ISSUES: runs in the main session, not on ${track}'s queue branch. Nothing read.`);
   if (sub === 'list') await cmdList(json);
+  else if (sub === 'security-check') await cmdSecurityCheck();
   else if (sub === 'poll') await cmdPoll(json);
   else if (sub === 'every') cmdEvery();
   else if (sub === 'check') await (await import('./issueCheck.mjs')).cmdCheck(checkIds(), { json });

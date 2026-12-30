@@ -81,7 +81,7 @@ export function gateLanesKey(gl) {
 }
 
 /**
- * What the board cache keys on for the fetched issues: GitHub's timer, the hooks that are on (a plugin can be a source),
+ * What the board cache keys on for the fetched issues: GitHub's timer, the sources that are trusted, the hooks that are on (a plugin can be a source),
  * and the stamps (time and size) of the store and of GitHub's old file. No timer and no hook, or demo mode: '' (no file
  * is looked at). A hash, since it goes out in GET /api/state and a hook command can hold a secret.
  * @param {{ FOLDER: string, demoOn?: boolean }} ctx
@@ -99,7 +99,7 @@ export function issuesKeyOf(ctx, cfg) {
   }
   if (!on && !hooks) return '';
   const stamp = (name) => stampOf(path.join(ctx.FOLDER, GI.BODY_DIR, name));
-  const parts = JSON.stringify([on, cfg.issues?.poll?.interval ?? null, hooks, stamp(require('../../lib/issueStore.js').STORE_FILE), stamp(GI.POLL_FILE)]);
+  const parts = JSON.stringify([on, cfg.issues?.poll?.interval ?? null, cfg.issues?.check?.trusted ?? null, hooks, stamp(require('../../lib/issueStore.js').STORE_FILE), stamp(GI.POLL_FILE)]);
   return crypto.createHash('sha256').update(parts).digest('hex');
 }
 

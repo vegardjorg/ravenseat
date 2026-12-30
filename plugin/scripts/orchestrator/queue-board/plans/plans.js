@@ -1126,6 +1126,7 @@
     el,
     cliChip,
     message,
+    ask: (question) => window.pluginDialog(question), // the board's one question dialog (board/hooks.js)
     issues: () => s.issues,
     setIssues: (change, { redraw = true, focus = null } = {}) => {
       Object.assign(s.issues, change);

@@ -132,6 +132,11 @@ describe('the proposed task', () => {
     expect(t.mission).toContain('https://github.com/acme/tool/issues/12');
     expect(t.mission).not.toContain('evil.example');
   });
+  it('says so when the text of an issue from a trusted source was cut at 20 KB', () => {
+    const missionOf = (text: string) => GI.taskFor(issue, { repo: 'acme/tool', id: 'GH-12', direct: GI.directText(text, { scan: () => [] }) }).mission;
+    expect(missionOf('a line\n'.repeat(4_000))).toContain('It was cut at 20 KB');
+    expect(missionOf('a line')).not.toContain('cut at 20 KB');
+  });
   it('picks a free id', () => {
     expect(GI.taskIdFor(12, new Set())).toBe('GH-12');
     expect(GI.taskIdFor(12, new Set(['GH-12', 'GH-12-2']))).toBe('GH-12-3');

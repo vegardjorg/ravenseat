@@ -102,6 +102,20 @@ function ownerFlagOf(args) {
   return null;
 }
 
+/** A word the shell hands on as it stands: no variable, no pattern of names, no brace list. */
+const PLAIN_WORD = /^[\w./:=-]*$/;
+
+/**
+ * What an `issues` call does to the security check of a source: 'on', 'off', or null for another subcommand. words: after the
+ * command, without --owner-said and --reading. Only a plain "on" in the place where the CLI reads it (cli/issues.mjs) is on, so
+ * a last word that is missing, or known only at run time, counts as off.
+ */
+function securityCheckTurn(words) {
+  const [sub = '', source = '', to = ''] = words.map(String);
+  if (sub !== 'security-check' && PLAIN_WORD.test(sub)) return null;
+  return sub === 'security-check' && /^\w/.test(source) && PLAIN_WORD.test(source) && to === 'on' ? 'on' : 'off';
+}
+
 /**
  * What in one queue call (shellCommands queueCall) is an override, or null: { rule, flags }.
  * opts.ownerFlag false (DECIDE-APPLY-NODIALOG-1): the --by owner rule is skipped, for a call whose owner flag the
@@ -122,8 +136,15 @@ function overrideOf(call, { ownerFlag = true } = {}) {
     if (flags.length) return { rule: 'override-flag', flags };
   }
   if (args.some((x) => flagName(x) === '--i-understand')) return { rule: 'override-weaken', flags: ['--i-understand'] };
-  const owner = ownerFlag ? ownerFlagOf(args) : null;
-  if (owner) return { rule: 'override-by-owner', flags: [`${owner.flag} ${owner.value}`] };
+  // Loaded here: ownerSaid.js loads this file.
+  const words = name === 'issues' ? require('./ownerSaid.js').splitSaid(args).args.map(String) : [];
+  const turn = name === 'issues' ? securityCheckTurn(words) : null;
+  // Turning a security check on is nobody's permission to give, so it asks nothing, also with --by owner.
+  const owner = ownerFlag && turn !== 'on' ? ownerFlagOf(args) : null;
+  // The other issues commands are no answer of the owner's, so no chat line is looked for (and none allows them).
+  if (owner) return { rule: name === 'issues' && !turn ? 'override-owner-command' : 'override-by-owner', flags: [`${owner.flag} ${owner.value}`] };
+  // --by owner can come from a word the guard cannot see into.
+  if (turn === 'off' && !words.every((w) => PLAIN_WORD.test(w))) return { rule: 'override-by-owner', flags: ['a word known only at run time'] };
   if (Object.hasOwn(OWNER_ONLY, name) && OWNER_ONLY[name].includes(sub)) return { rule: 'override-owner-command', flags: [] };
   if (name === 'decide' && args.some((x) => flagName(x) === '--apply-recommended'))
     return { rule: 'override-owner-command', flags: ['--apply-recommended'] };
@@ -180,7 +201,9 @@ const LINE_COMMANDS = [
   // git-reversible; no allow rule covers it, so it passes as LINE_ONLY below.
   'cancel',
 ];
-const OWNER_ANSWER_COMMANDS = new Set([...LINE_COMMANDS, 'merge', 'receive', 'edit-many', 'question', 'ask']);
+// issues: for `security-check <source> off` (grants.js trustCall). Not in LINE_COMMANDS: "issues" is an everyday word, and a
+// line with a command word in it covers no other command.
+const OWNER_ANSWER_COMMANDS = new Set([...LINE_COMMANDS, 'merge', 'receive', 'edit-many', 'question', 'ask', 'issues']);
 
 /**
  * PERM-12D: owner-answer commands no allow rule covers; their pass is an explicit allow for a line of nothing else.
@@ -320,6 +343,7 @@ module.exports = {
   byValues,
   idsOf,
   callAt,
+  securityCheckTurn,
   overrideOf,
   ownerFlagOf,
   LINE_COMMANDS,

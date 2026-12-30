@@ -85,6 +85,19 @@ describe('GET /api/issues', () => {
     await getIssues({ demoOn: true, json: (_res: unknown, status: number, body: object) => said.push(status, body) }, null, null);
     expect(said).toEqual([200, expect.objectContaining({ ok: true, page: expect.objectContaining({ on: false, groups: [] }) })]);
   });
+
+  it('?reach=github says public or private when gh can tell, and null when it cannot', async () => {
+    const ask = async (detect: () => Promise<object>, over: object = {}) => {
+      const said: Record<string, unknown>[] = [];
+      const ctx = { MAIN_TREE: dir, detect, remoteUrlOf: () => 'https://github.com/acme/tool.git', json: (_res: unknown, _status: number, body: Record<string, unknown>) => said.push(body), ...over };
+      await getIssues(ctx, null, null, new URL('http://127.0.0.1/api/issues?reach=github'));
+      return said[0].reach;
+    };
+    for (const visibility of ['public', 'private']) expect(await ask(async () => ({ visibility }))).toEqual({ repo: 'acme/tool', visibility });
+    expect(await ask(async () => ({ visibility: 'unknown' }))).toBeNull();
+    expect(await ask(() => Promise.reject(new Error('no gh')))).toBeNull();
+    expect(await ask(async () => ({ visibility: 'private' }), { demoOn: true })).toBeNull();
+  });
 });
 
 describe('the board actions (issues-import, issues-dismiss, issues-later)', () => {
@@ -135,6 +148,15 @@ describe('the board actions (issues-import, issues-dismiss, issues-later)', () =
       { type: 'issues-every', source: 'github', every: '1m' },
       { type: 'issues-every', source: 'linear', every: '--by' },
     ])
+      expect(call(bad), JSON.stringify(bad)).toMatchObject({ r: { status: 400 }, calls: [] });
+  });
+
+  it('turns the security check of a source off only with the yes of the dialog, and on without one', () => {
+    const off = { type: 'issues-security-check', source: 'linear', on: false };
+    expect(call({ ...off, on: true }).calls[0]).toEqual([['issues', 'security-check', 'linear', 'on'], 'issues security-check linear on']);
+    const [args] = call({ ...off, confirm: 'trust' }).calls[0] as string[][];
+    expect(args).toEqual(['issues', 'security-check', 'linear', 'off', '--by', 'owner', '--owner-said', expect.stringContaining('linear is trusted')]);
+    for (const bad of [off, { ...off, confirm: true }, { ...off, on: 'false', confirm: 'trust' }, { ...off, source: '--by', confirm: 'trust' }])
       expect(call(bad), JSON.stringify(bad)).toMatchObject({ r: { status: 400 }, calls: [] });
   });
 
