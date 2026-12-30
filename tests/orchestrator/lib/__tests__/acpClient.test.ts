@@ -102,11 +102,12 @@ describe('acceptance 1: chosen with a model and an effort, the agent gets both',
     expect(prompt).toContain('attempt=a1');
   });
 
-  it('a class, through the setting for the kind of work', () => {
+  it('a class, through the setting for the kind of work', async () => {
     const task = { id: 'T1', class: 'D', status: 'waiting', effort: 'high' };
     const cfg = { clientRoutes: { build: { client: 'opencode', model: 'acme/big' } } };
     expect(TF.clientChoice(task, { cfg, clients })).toMatchObject({ client: 'opencode', by: 'route', problem: null });
-    expect(RT.modelFor(task, { cfg, clients })).toMatchObject({ model: 'acme/big', effort: 'high' });
+    const { model, effort } = RT.modelFor(task, { cfg, clients });
+    expect(asked((await build(both, { class: 'D', model, effort })).child)).toEqual([['model', 'acme/big'], ['effort', 'high']]);
     const d = { task_id: 'T1', class: 'D', client: 'opencode', role: 'track', attempt_id: 'a1', routed: true };
     expect(CLN.plan([d], cfg, { clients }).launch).toMatchObject([{ client: 'opencode' }]);
   });
