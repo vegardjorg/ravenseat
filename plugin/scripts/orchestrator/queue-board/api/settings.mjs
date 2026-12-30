@@ -258,8 +258,8 @@ async function saveType(ctx, name, b, c) {
     if (now !== (b.stamp ?? null)) {
       const message = b.stamp == null
         ? `There is a type ${name} already. Nothing was saved: choose another name, or change that one.`
-        : `${name} was ${now === null ? 'deleted' : 'changed'} since you opened it. Nothing was saved: copy what you want to keep, then open Settings again to see it as it is now.`;
-      return { status: 409, answer: { ok: false, changed: true, ...(b.stamp == null ? { fields: [{ at: 'name', text: message }] } : {}), message } };
+        : `${name} was ${now === null ? 'deleted' : 'changed'} since you opened it. ${spec ? 'Nothing was saved: copy what you want to keep, then choose "Discard changes" to' : 'Nothing was deleted: open Settings again to'} see it as it is now.`;
+      return { status: 409, answer: { ok: false, changed: true, ...(b.stamp == null ? { fields: [{ at: 'name', text: message.replace(/\.$/, '') }] } : {}), message } };
     }
     const next = spec ? SV.setJsonText(text, ['taskTypes', name], spec) : SV.removeJsonText(text, ['taskTypes', name]);
     require('../../lib/store/fileBackend.js').writeText(file, next, { mkdir: false });

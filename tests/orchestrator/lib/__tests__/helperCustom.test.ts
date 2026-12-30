@@ -411,4 +411,15 @@ describe('the board server', () => {
     fs.appendFileSync(file, 'And one more thing.\n');
     expect(reviewers()).toEqual(['reviewer']); // another text needs another approval
   }, 60_000);
+
+  // From the form's own save to the stored task: the class goes through the board and `ravenseat edit` with the type.
+  it('Edit gives a task another type and keeps the class it had when the form names it', async () => {
+    const saved = await post('/api/setting', { key: 'taskTypes.small', value: JSON.stringify({ base: 'K' }), stamp: null });
+    expect(saved.status, saved.body.message).toBe(200);
+    const added = await post('/api/plan-to-task', { plan: null, form: { id: 'HEAVY-1', title: 'Keep it', class: 'D+', domain: 'general', mission: 'Keep it.', files: '' } });
+    expect(added.status, added.body.message).toBe(200);
+    const edited = await post('/api/task-edit', { type: 'edit', id: 'HEAVY-1', form: { type: 'small', class: 'D+' } });
+    expect(edited.status, edited.body.message).toBe(200);
+    expect(queue().tasks.find((x: { id: string }) => x.id === 'HEAVY-1')).toMatchObject({ type: 'small', class: 'D+' });
+  }, 60_000);
 });

@@ -16,13 +16,15 @@ builds on one of them, and you set only what is to be different. Without a type 
    - **Name to show, checks, and when it is chosen:** the commands to run, and the labels and files that give a new task this type.
 5. Save. A value that cannot be used is named at its field, and nothing is saved until it is right.
 
-Then choose the type in **Add task**, or in **Edit** on a task that has not started. The card shows it, and the Filter menu can pick
-the tasks that have it.
+Then choose the type in **Add task**, or in **Edit** on a task that has not started. In Edit the class follows the type's base; you can
+set another one after that, and the class you see is the one that is saved. The card shows the type, and the Filter menu can pick the
+tasks that have it.
 
 - **Turn off** keeps the type, and its tasks run as their class until you turn it on. This is saved in queue.json; the rest is in
   queue.config.json.
 - **Delete** says how many open tasks use the type. They stay in the queue and run as their class.
-- If someone else changed the type after you opened it, your save is refused and says so. What you typed stays in the form.
+- If someone else changed the type after you opened it, your save is refused and says so. What you typed stays in the form
+  until you choose **Discard changes**, which shows the type as it is now.
 - Triggers do nothing yet, and the form does not show them. A save keeps the ones the file has.
 
 ## A reviewer of your own

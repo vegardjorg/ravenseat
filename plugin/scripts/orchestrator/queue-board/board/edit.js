@@ -272,7 +272,11 @@ function editForm(k, f) {
     e.preventDefault();
     const fields = {};
     for (const name of ['value', 'content_min', 'class']) if (v[name] != null) fields[name] = v[name];
-    if (v.type != null && v.type !== (k.type ?? '')) fields.type = v.type;
+    if (v.type != null && v.type !== (k.type ?? '')) {
+      fields.type = v.type;
+      // An edit that names no class gets the one the type is built on, so the class that is shown goes with a new type.
+      if (v.type) fields.class = klass.value;
+    }
     // Only a description the owner changed is sent, so an unchanged one is never rewritten.
     if (loaded && description.value !== startDescription) fields.description = description.value;
     if (run && model.value !== (run.model ?? '')) fields.model = model.value;

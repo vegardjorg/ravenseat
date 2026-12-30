@@ -14,7 +14,7 @@ import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-boa
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
-const [KK, TT, HELP] = ['queueConfig.js', 'taskTypes.js', 'queueHelpers.js'].map((f) => require(path.join(ORCH, 'lib', f)) as any);
+const [KK, TT, HELP, EDIT] = ['queueConfig.js', 'taskTypes.js', 'queueHelpers.js', 'queueTaskEdit.js'].map((f) => require(path.join(ORCH, 'lib', f)) as any);
 /* eslint-enable @typescript-eslint/no-require-imports */
 const source = (f: string) => fs.readFileSync(path.join(ORCH, 'queue-board', 'board', f), 'utf8').replace(/\r\n/g, '\n');
 /** One top-level function of a board script, as text. */
@@ -41,7 +41,7 @@ afterAll(() => {
 class Dom {
   attr: Record<string, string> = {}; kids: (Dom | string)[] = []; on: Record<string, ((e: any) => void)[]> = {};
   parent: Dom | null = null; style = { setProperty: () => {} }; checked = false; open = false; placeholder = '';
-  private typed = '';
+  private typed: string | null = null;
   constructor(readonly tag: string, readonly page: { active: Dom | null }) {}
   get tagName() { return this.tag.toUpperCase(); }
   get disabled() { return 'disabled' in this.attr; }
@@ -49,9 +49,9 @@ class Dom {
   set textContent(v: string) { this.kids = [String(v)]; }
   set className(v: string) { this.attr.class = v; }
   get value(): string {
-    if (this.tag !== 'select') return this.typed;
+    if (this.tag !== 'select') return this.typed ?? '';
     const options = this.all().filter((x) => x.tag === 'option');
-    return (options.find((o) => o.attr.value === this.typed && this.typed) ?? options.find((o) => 'selected' in o.attr) ?? options[0])?.attr.value ?? '';
+    return (options.find((o) => o.attr.value === this.typed) ?? options.find((o) => 'selected' in o.attr) ?? options[0])?.attr.value ?? '';
   }
   set value(v: string) { this.typed = String(v); }
   setAttribute(k: string, v: string) { this.attr[k] = String(v); if (k === 'checked') this.checked = true; }
@@ -60,6 +60,7 @@ class Dom {
   replaceChildren(...kids: Dom[]) { this.kids = []; this.append(...kids); }
   replaceWith(other: Dom) { const at = this.parent!.kids; other.parent = this.parent; at[at.indexOf(this)] = other; this.parent = null; }
   addEventListener(k: string, f: (e: any) => void) { (this.on[k] ??= []).push(f); }
+  dispatchEvent(e: { type: string }) { void this.fire(e.type); }
   fire(k: string) { return Promise.all((this.on[k] ?? []).map((f) => f({ target: this, preventDefault: () => {} }))); }
   click() { if (this.disabled) throw new Error(`${this.textContent} is disabled`); if (this.attr.type === 'checkbox') { this.checked = !this.checked; void this.fire('change'); } return this.fire('click'); }
   focus() { if (!this.disabled) this.page.active = this; }
@@ -210,12 +211,51 @@ describe('criterion 1: a type with two review steps on two providers is made on 
   });
 });
 
+describe('the class in Edit when another type is chosen (board/edit.js, lib/queueTaskEdit.js)', () => {
+  /** The Edit form on this task, saved after `picks`: the form that is sent, and what the server gives to `ravenseat edit`. */
+  function edit(own: object, picks: [string, string][]) {
+    const task = { id: 'A', title: 'A', status: 'waiting', value: 5, content_min: 30, domain: 'x', mission: 'Do it.', owned_files: ['a.js'], ...own };
+    const shown: { active: Dom | null } = { active: null };
+    const sent: any[] = [];
+    const page = {
+      document: { createElement: (tag: string) => new Dom(tag, shown) },
+      t: { data: { taskTypes: [{ name: 'site', label: 'site', base: 'K' }, { name: 'pay', label: 'pay', base: 'D+' }] }, details: new Map() },
+      Event: class { constructor(readonly type: string) {} },
+      TASK_CLASSES: ['K', 'D', 'D+', 'U'], TASK_CLASS_NAMES: {}, escapeCloses: () => {}, closeTaskForm: () => {},
+      clientField: () => ({ field: new Dom('div', shown), explain: () => {}, value: () => '' }),
+      taskWrite: (body: any) => sent.push(body.form),
+    };
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const editForm = new Function(...Object.keys(page), [fnText('core.js', 'el'), source('taskTypes.js'), fnText('edit.js', 'editForm'), 'return editForm;'].join('\n'))(...Object.values(page)) as any;
+    const form: Dom = editForm(task, { values: {} });
+    const at = (id: string) => form.querySelector(`select[id="${id}"]`)!;
+    for (const [id, value] of picks) {
+      at(id).value = value;
+      void at(id).fire('change');
+    }
+    const klass = at('edit-class').value;
+    void form.fire('submit');
+    return { klass, sent: sent[0], plan: EDIT.editPlan({ tasks: [task], projects: {} }, 'A', sent[0]) };
+  }
+
+  it('the class put back to what the task had is sent and kept, not replaced by the base of the type', () => {
+    const r = edit({ class: 'D+' }, [['edit-type', 'site'], ['edit-class', 'D+']]);
+    expect(r).toEqual({ klass: 'D+', sent: { type: 'site', class: 'D+' }, plan: { error: [], field: { type: 'site', class: 'D+' } } });
+  });
+
+  it('the class that is shown is the one that is sent with a new type; without a new type only a changed one is', () => {
+    expect(edit({ class: 'D' }, [['edit-type', 'pay']]).plan.field).toEqual({ type: 'pay', class: 'D+' });
+    expect(edit({ class: 'D', type: 'site' }, [['edit-type', '']]).sent).toEqual({ type: '' });
+    expect(edit({ class: 'D' }, [['edit-class', 'K'], ['edit-class', 'D']]).sent).toEqual({});
+  });
+});
+
 describe('criterion 5: a refused value is shown at its field and nothing is saved', () => {
   it.each([
-    ['type-new-name', 'My Type', /^the name must be 1 to 40 lower case letters/],
-    ['type-new-build.effort', 'enormous', /^build\.effort/],
-    ['type-new-reviews[0].name', 'Second Look', /^(the field )?reviews\[0\]\.name/],
-    ['type-new-reviews[1].role', 'reviewer', /^reviews\[1\]\.role is the same reviewer as step 1/],
+    ['type-new-name', 'My Type', /^The name must be 1 to 40 lower case letters/],
+    ['type-new-build.effort', 'enormous', /^Build\.effort/],
+    ['type-new-reviews[0].name', 'Second Look', /^(The field r|R)eviews\[0\]\.name/],
+    ['type-new-reviews[1].role', 'reviewer', /^Reviews\[1\]\.role is the same reviewer as step 1/],
   ])('%s', async (id, value, why) => {
     const b = await board({ taskTypes: {} });
     const before = b.text();
@@ -248,8 +288,23 @@ describe('two people, and a type that is deleted', () => {
     b.write({ taskTypes: { site: { base: 'K', mission: 'Theirs.' } } });
     await b.submit();
     expect(b.saved().taskTypes.site.mission).toBe('Theirs.');
-    expect(b.byId('type-own-0-said').textContent).toMatch(/^site was changed since you opened it\. Nothing was saved/);
+    expect(b.byId('type-own-0-said').textContent).toMatch(/^site was changed since you opened it\. Nothing was saved: .* choose "Discard changes" /);
     expect(b.byId('type-own-0-mission').value).toBe('Mine.');
+    // What the text says to do works: the form then opens with what is there now, and a save is taken.
+    await b.press('Discard the changes to site');
+    b.press('Change site');
+    expect(b.byId('type-own-0-mission').value).toBe('Theirs.');
+    b.fill('type-own-0-mission', 'Both.');
+    await b.submit();
+    expect(b.saved().taskTypes.site.mission).toBe('Both.');
+  });
+
+  it('a delete of a type that changed is refused too, and says to open Settings again: no form is open then', async () => {
+    const b = await board({ taskTypes: { site: { base: 'K' } } });
+    b.write({ taskTypes: { site: { base: 'K', mission: 'Theirs.' } } });
+    await b.press('Delete site');
+    expect(b.saved().taskTypes.site.mission).toBe('Theirs.');
+    expect(b.panel.querySelector('[data-type="site"]')!.textContent).toMatch(/Nothing was deleted: open Settings again/);
   });
 
   it('a new type never replaces one that is there', async () => {
@@ -257,7 +312,7 @@ describe('two people, and a type that is deleted', () => {
     b.byId('type-make').click();
     b.fill('type-new-name', 'site');
     await b.submit();
-    expect(b.wrongAt('type-new-name')).toMatch(/^There is a type site already/);
+    expect(b.wrongAt('type-new-name')).toMatch(/^There is a type site already.*[^.]\.$/);
     expect(b.saved()).toEqual({ taskTypes: { site: { base: 'K' } } });
   });
 

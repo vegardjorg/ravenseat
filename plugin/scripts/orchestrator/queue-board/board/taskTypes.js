@@ -31,6 +31,8 @@ const STEP_WHEN = [
 ];
 
 const typeWords = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+/** The server's fault as a sentence in a form. */
+const faultText = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const typeKeys = (at) => at.replace(/\[(\d+)\]/g, '.$1').split('.');
 const typeGet = (spec, at) => typeKeys(at).reduce((o, k) => o?.[k], spec);
 /** Sets one value in a draft's entry; undefined takes the key away. */
@@ -180,7 +182,7 @@ const typeClient = (v, id) => v.companies.find((c) => c.id === id) ?? { id, name
 
 /** The parts of a form that is drawn from a draft: a labelled control on one value, with the server's fault at it. */
 function typeFields(at, faults, get, put) {
-  const why = (path) => faults.filter((f) => f.at === path).map((f) => f.text).join('. ');
+  const why = (path) => faults.filter((f) => f.at === path).map((f) => faultText(f.text)).join('. ');
   /** `control(about)` makes the control; `keep` takes its value into the draft. */
   return ({ path, label, help, control, keep, event = 'input' }) => {
     const id = `${at}-${path}`;
@@ -271,7 +273,7 @@ function typeForm(name, draft, v, own = null) {
 
   const shownAt = new Set([...(own ? [] : ['name']), 'base', 'mission', 'label', 'gates', 'match.labels', 'match.paths', 'build.client', 'build.model', 'build.effort',
     ...steps.flatMap((_, i) => ['role', 'name', 'client', 'model', 'effort', 'labels', 'paths', 'mostlyPaths'].map((k) => `reviews[${i}].${k}`))]);
-  const rest = [draft.said, ...faults.filter((f) => !shownAt.has(f.at)).map((f) => `${f.text}.`)].filter(Boolean);
+  const rest = [draft.said, ...faults.filter((f) => !shownAt.has(f.at)).map((f) => `${faultText(f.text)}.`)].filter(Boolean);
   const nameField = own ? null : typeFields(at, faults, () => draft.name, (_, x) => (draft.name = x ?? ''))({
     path: 'name', label: 'Name', help: 'Small letters, digits and dashes. Example: docs-only', control: (a) => el('input', { ...a, type: 'text', spellcheck: 'false' }) });
   return el(

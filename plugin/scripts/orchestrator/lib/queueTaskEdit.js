@@ -229,6 +229,8 @@ function editPlan(queue, id, form) {
   // The client is compared by what the task names (also with the old alias `runner`), as the form shows it.
   const now = { ...o, client: shownClient(namedClient(o)) };
   for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(now[k], v)) field[k] = v;
+  // With another type the class counts also when it is the one the task has: left out, the type would bring its own.
+  if (field.type && r.field.class) field.class = r.field.class;
   if (!Object.keys(field).length) return { error: ['nothing changed'] };
   const fresh = { ...o, ...field };
   if ('client' in field) delete fresh.runner; // as `ravenseat edit`: an edit of the client replaces the alias too
