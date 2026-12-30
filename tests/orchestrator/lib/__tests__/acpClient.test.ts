@@ -53,18 +53,18 @@ function fake(script: object) {
   return { at, transport };
 }
 
-/** One builder run of OpenCode, with the start file as the launcher writes it. */
-async function build(script: object, extra: object = {}) {
+/** One builder run, of OpenCode when no other adapter is given, with the start file as the launcher writes it. */
+async function build(script: object, extra: object = {}, adapter: any = opencode) {
   const dir = temp();
   const report = path.join(dir, 'T1', 'a1', 'track-result.md');
   for (const d of [path.dirname(report), path.join(dir, 'wt')]) fs.mkdirSync(d, { recursive: true });
   const payload = {
-    schema: 'ravenseat.launch.v1', mode: 'local', role: 'track', task_id: 'T1', track_id: 'T1', attempt_id: 'a1', client: 'opencode', class: 'K', delivery: 'code',
+    schema: 'ravenseat.launch.v1', mode: 'local', role: 'track', task_id: 'T1', track_id: 'T1', attempt_id: 'a1', client: adapter.id, class: 'K', delivery: 'code',
     model: null, effort: 'medium', branch: 'queue/T1', base_branch: 'main', root: dir, worktree: path.join(dir, 'wt'), prompt_file: path.join(dir, 'prompt-T1.md'), report_file: report, scratchpad: dir, ...extra,
   };
   fs.writeFileSync(payload.prompt_file, 'THE MISSION TEXT');
   const { at, transport } = fake(script);
-  const record = await CR.runBuilder(payload, { adapter: opencode, program: PROGRAM, transport, limitMs: 60_000, pollMs: 5, commitWork: () => 0, uncommitted: () => false, tipOf: () => 'a'.repeat(40), newCommits: () => 1 });
+  const record = await CR.runBuilder(payload, { adapter, program: PROGRAM, transport, limitMs: 60_000, pollMs: 5, commitWork: () => 0, uncommitted: () => false, tipOf: () => 'a'.repeat(40), newCommits: () => 1 });
   return { record, child: at.child, o: at.o };
 }
 
@@ -84,7 +84,7 @@ async function help(script: object, { role = 'reviewer', review = true, cfg = {}
   if (!file) return { started };
   const { at, transport } = fake(script);
   const state = await RS.runHelper(file, { clients, program: PROGRAM, transport });
-  return { started, state, child: at.child, run: JSON.parse(fs.readFileSync(file, 'utf8')) };
+  return { started, state, child: at.child, o: at.o, run: JSON.parse(fs.readFileSync(file, 'utf8')) };
 }
 
 describe('acceptance 1: chosen with a model and an effort, the agent gets both', () => {
@@ -166,6 +166,63 @@ describe('acceptance 1: chosen with a model and an effort, the agent gets both',
     const update = { sessionUpdate: 'config_option_update', configOptions: [MODEL] };
     const { state } = await help({ config: [MODEL, EFFORT], turn: [{ update }, say('FINDINGS H=0 M=0 L=0')] }, { cfg: { clientRoutes: { review: 'opencode' } } });
     expect(state).toMatchObject({ outcome: 'done', effort: null });
+  });
+});
+
+describe('Grok, a second description', () => {
+  const grok = CL.clientFor('grok');
+  const KEY = { XAI_API_KEY: 'fake-key' };
+  /** Its adapter in an environment of ours, so a key on the machine that runs the tests does not count. */
+  const inEnv = (env: object) => Object.create(grok, { builder: { value: { ...grok.builder, command: (p: object) => grok.builder.command(p, env) } } });
+  const config = [select('model', 'model', 'grok-a', 'grok-a', 'grok-b'), select('reasoning_effort', 'thought_level', 'low', 'low', 'high')];
+  const signIns = (child: any) => child.seen.filter((m: any) => m.method === 'authenticate').map((m: any) => m.params);
+
+  it.each([
+    ['the key when there is one', KEY, 'xai.api_key'],
+    ['the sign-in that is there when there is no key', {}, 'cached_token'],
+    ['the same when the key is empty', { XAI_API_KEY: '' }, 'cached_token'],
+  ])('a task runs with full access, its model and its effort, and signs in with %s', async (_name, env, methodId) => {
+    const task = { id: 'T1', class: 'K', status: 'waiting', client: 'grok', model: 'grok-b', effort: 'high' };
+    const { model, effort } = RT.modelFor(task, { cfg: {}, clients });
+    const { record, child, o } = await build({ needsAuth: true, config, turn: [say(`Done.\n${RESULT}`)] }, { model, effort }, inEnv(env));
+    expect(record).toMatchObject({ outcome: 'done', client: 'grok', model: 'grok-b', effort: 'high' });
+    expect(o.args).toEqual(['--no-auto-update', 'agent', '--always-approve', 'stdio']);
+    expect(signIns(child)).toEqual([{ methodId, _meta: { headless: true } }]);
+    expect(asked(child)).toEqual([['model', 'grok-b'], ['reasoning_effort', 'high']]);
+    expect(JSON.stringify([child.seen, record])).not.toContain(KEY.XAI_API_KEY);
+  });
+
+  it('a review runs without the switch that approves everything, and its edit is refused', async () => {
+    const ask = { toolCall: { toolCallId: 't1', kind: 'edit' }, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] };
+    const { state, child, o } = await help({ needsAuth: true, config, turn: [{ ask }, say('FINDINGS H=0 M=0 L=0')] }, { cfg: { clientRoutes: { review: { client: 'grok', model: 'grok-b' } } } });
+    expect(state).toMatchObject({ outcome: 'done', model: 'grok-b' });
+    expect(o.args).toEqual(['--no-auto-update', 'agent', 'stdio']);
+    expect(signIns(child)).toMatchObject([{ _meta: { headless: true } }]);
+    expect(child.seen.find((m: any) => m.result?.outcome).result.outcome.optionId).toBe('no');
+    const p = { role: 'r', instructions: 'i', input: 't' };
+    expect([grok.helper.command(p, KEY), grok.helper.command(p, {})].map((c) => c.auth.methodId)).toEqual(['xai.api_key', 'cached_token']);
+  });
+
+  it('no sign-in on the machine: the run says so', async () => {
+    const { record } = await build({ needsAuth: true, authenticate: { error: { code: -32603, message: 'no cached token' } } }, {}, inEnv({}));
+    expect(record).toMatchObject({ done: false, outcome: 'not-signed-in' });
+    expect(record.error_tail).toMatch(/the sign-in cached_token failed: no cached token/);
+  });
+
+  it('an npm install on Windows is started with node', () => {
+    const dir = temp();
+    const file = path.join(dir, 'node_modules', '@xai-official', 'grok', 'bin', 'grok');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    for (const f of [file, path.join(dir, 'grok.cmd')]) fs.writeFileSync(f, '');
+    expect(AR.findProgram('grok', { script: grok.builder.script, platform: 'win32', env: { PATH: dir } })).toEqual({ command: process.execPath, pre: [file] });
+  });
+
+  it('acceptance 3: its folder stops a merge and is not given to a reader of issues', () => {
+    expect(load('mergeGuard.js').AGENT_STEER).toContain('.grok/');
+    expect(load('queueConfig.js').STANDARD.protectedPaths).toContain('.grok/');
+    const row = (f: string) => `100644 blob ${'b'.repeat(40)} ${'10'.padStart(7)}\t${f}\0`;
+    expect(load('issueCheck.js').readableFiles(['src/a.js', '.grok/config.toml'].map(row).join(''), {})).toEqual(['src/a.js']);
+    expect(grok.builder.settings).toEqual(['.grok']);
   });
 });
 
@@ -311,11 +368,11 @@ describe('the line for a hand run is a ravenseat command', () => {
 });
 
 describe('the description', () => {
-  it('acceptance 2: the OpenCode folder is one file with one call', () => {
-    const dir = path.join(LIB, 'clients', 'opencode');
+  it.each(['opencode', 'grok'])('acceptance 2: the folder of %s is one file with one call', (id) => {
+    const dir = path.join(LIB, 'clients', id);
     expect(fs.readdirSync(dir)).toEqual(['index.js']);
     const code = fs.readFileSync(path.join(dir, 'index.js'), 'utf8').replace(/^\/\/.*$/gm, '').trim();
-    expect(code).toMatch(/^'use strict';\s+module\.exports = require\('\.\.\/acp\/adapter\.js'\)\.acpClient\(\{[^{}]*\}\);$/);
+    expect(code).toMatch(/^'use strict';\s+module\.exports = require\('\.\.\/acp\/adapter\.js'\)\.acpClient\(\{[^()]*\}\);$/);
   });
 
   it('a sign-in is sent only when the description names one', () => {

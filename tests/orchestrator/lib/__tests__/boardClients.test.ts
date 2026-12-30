@@ -26,7 +26,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'board-clients-'));
 afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
 const task = (id: string, own: object = {}) => ({ id, title: `Task ${id}`, class: 'K', status: 'waiting', ...own });
 const queueWith = (tasks: object[]) => ({ limits: {}, tasks, projects: {} });
-const states = (codex: string, antigravity: string) => ({ codex: { state: codex, dir: null }, antigravity: { state: antigravity, dir: null }, opencode: { state: 'missing', dir: null } });
+const states = (codex: string, antigravity: string) => ({ codex: { state: codex, dir: null }, antigravity: { state: antigravity, dir: null }, opencode: { state: 'missing', dir: null }, grok: { state: 'missing', dir: null } });
 
 /** The parts of board/clients.js that keep the list, with a stand-in for the server and for a Settings page that is closed. */
 function keeper(api: () => Promise<unknown>) {
@@ -118,7 +118,7 @@ describe('GET /api/settings and its part clients', () => {
     expect(a.status).toBe(200);
     expect(a.body.clients.pending).toBe(true);
     expect(a.body.clients).not.toHaveProperty('error');
-    expect(a.body.clients.list.map((r: any) => [r.id, r.state, r.openTasks])).toEqual([['codex', null, 1], ['antigravity', null, 0], ['opencode', null, 0]]);
+    expect(a.body.clients.list.map((r: any) => [r.id, r.state, r.openTasks])).toEqual([['codex', null, 1], ['antigravity', null, 0], ['opencode', null, 0], ['grok', null, 0]]);
     expect(looked).not.toHaveBeenCalled();
   });
 
@@ -149,7 +149,7 @@ describe('GET /api/settings and its part clients', () => {
     const demo = { demoOn: true, DEMO_PATHS: DEMO.paths(home) };
     const part = await get(looked, demo);
     expect(part.status).toBe(200);
-    expect(part.body.clients.list.map((r: any) => [r.id, r.state, r.dir, r.hooks])).toEqual([['codex', 'installed', null, false], ['antigravity', 'missing', null, false], ['opencode', 'missing', null, false]]);
+    expect(part.body.clients.list.map((r: any) => [r.id, r.state, r.dir, r.hooks])).toEqual([['codex', 'installed', null, false], ['antigravity', 'missing', null, false], ['opencode', 'missing', null, false], ['grok', 'missing', null, false]]);
     const whole = await get(looked, demo, '');
     for (const r of [...part.body.clients.list, ...whole.body.clients.list]) expect(r.configFile).toBe(demo.DEMO_PATHS.config);
     expect(looked).not.toHaveBeenCalled();
@@ -158,7 +158,7 @@ describe('GET /api/settings and its part clients', () => {
   it('sends the rows with their state, and a failed look is a 503 with its reason', async () => {
     const a = await get(async () => states('installed', 'unknown'));
     expect(a.status).toBe(200);
-    expect(a.body.clients.list.map((r: any) => [r.id, r.state, r.openTasks])).toEqual([['codex', 'installed', 1], ['antigravity', 'unknown', 0], ['opencode', 'missing', 0]]);
+    expect(a.body.clients.list.map((r: any) => [r.id, r.state, r.openTasks])).toEqual([['codex', 'installed', 1], ['antigravity', 'unknown', 0], ['opencode', 'missing', 0], ['grok', 'missing', 0]]);
     expect(await get(() => Promise.reject(new Error('no reg')))).toMatchObject({ status: 503, body: { ok: false } });
   });
 });

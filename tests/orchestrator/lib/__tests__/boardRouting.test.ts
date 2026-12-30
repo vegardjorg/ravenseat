@@ -48,7 +48,7 @@ describe('the server of the Routing tab', () => {
   });
 
   it('GET /api/routing says why a client cannot be chosen', async () => {
-    const deps = { host: 'claude', states: async () => ({ codex: { state: 'installed' }, antigravity: { state: 'missing' }, opencode: { state: 'missing' } }), find: () => ({ command: 'codex', pre: [] }), signedIn: async () => false };
+    const deps = { host: 'claude', states: async () => ({ codex: { state: 'installed' }, antigravity: { state: 'missing' }, opencode: { state: 'missing' }, grok: { state: 'missing' } }), find: () => ({ command: 'codex', pre: [] }), signedIn: async () => false };
     let sent: any;
     await actionRoutes({ routingDeps: deps, json: (_res: unknown, status: number, body: object) => (sent = { status, ...body }) }).getRouting({}, {});
     expect(sent).toMatchObject({ status: 200, ok: true, refusals: { review: { codex: 'it is not signed in' } }, out: ['codex'] });
