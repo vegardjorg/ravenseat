@@ -339,7 +339,7 @@ the orchestrator session with the tools its frontmatter gives it, so it is revie
    read the whole file, gives the owner a short report with a recommendation, and asks. On yes:
    `ravenseat helpers approve <name> --by "<owner>" --sha256 <hash from the scan>`. It stores `approved_sha256`,
    `approved_path`, `approved_by`, `approved_at` and the scan result in `queue.json`; `--sha256` refuses when the
-   file is not the one that was read. The board never approves, and an approval written into `queue.config.json` is
+   file is not the one that was read. The board approves one only in the add or update dialog of the plugin that brings it, and an approval written into `queue.config.json` is
    ignored, so a branch cannot approve its own helper.
 4. **On:** `ravenseat helpers on <name>` (or the board's switch) only works while the file's sha256 equals the approved
    one. When the file changes, `ravenseat helpers` and `receive` turn it off in `queue.json` and show "Changed since
