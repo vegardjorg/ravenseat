@@ -5,12 +5,18 @@
 // A task names one in `type` and keeps its class, so code that reads the class is not touched. A fault never stops
 // anything: a wrong value is left out, and a type that cannot be used leaves the task to its class. Each gives one line.
 //
-// Pure. Used by cli/tasks.mjs, cli/taskEdit.mjs, cli/types.mjs, cli/view.mjs and cli/doctor.mjs. Tested in
-// lib/__tests__/taskTypes.test.ts.
+// Pure, except that a caller with only a task gets the override read from queue.json (savedQueue). What a start takes from
+// a type: lib/taskFields.js clientChoice and lib/routeTable.js modelFor. Also used by cli/tasks.mjs, cli/taskEdit.mjs,
+// cli/types.mjs, cli/view.mjs, cli/doctor.mjs, cli/ciWatch.mjs and lib/githubIssues.js. Tested in lib/__tests__/
+// taskTypes.test.ts, taskTypeBuild.test.ts and taskTypeMatch.test.ts.
 // =============================================================
 'use strict';
 
 const BASES = Object.freeze(['K', 'U', 'D', 'D+']);
+/** The classes that change files, by how much they are checked. U hands in a report, so it is neither above nor below. */
+const RANK = Object.freeze({ K: 1, D: 2, 'D+': 3 });
+/** What a person writes for "no type, and choose none for me". */
+const NONE = 'none';
 const TRIGGERS = Object.freeze(['merge', 'schedule', 'red-ci', 'issue']);
 /** What the override in queue.json can change; `off` comes on top. */
 const OVERRIDES = Object.freeze(['client', 'model', 'effort']);
@@ -151,6 +157,7 @@ function typesOf({ cfg, queue = null }) {
     const bad = (t) => void problems.push({ name, text: `${t}, so it is left out` });
     const row = { type: null, base: null, off: false, broken: null, from: {} };
     if (shippedName(name)) row.broken = 'the name is one of the built-in types';
+    else if (name.trim().toLowerCase() === NONE) row.broken = 'the name none means a task without a type';
     else if (!NAME.test(name)) row.broken = 'the name must be 1 to 40 lower case letters, digits and dashes';
     else if (!isObject(raw)) row.broken = 'it must be an object with a base';
     else {
@@ -191,14 +198,52 @@ function override(own, types, problems) {
 const typeName = (task) => (typeof task?.type === 'string' && task.type.trim() ? task.type.trim().toLowerCase() : null);
 
 /**
- * The checked type of a task, or null: it names none, or one that is unknown, turned off or cannot be used. The class
- * then decides alone. Pass the queue too, or the override in queue.json does not count.
+ * The project's queue.json, for callers that have only the task: they must all see the same override. A config without a
+ * root has no such file. One that cannot be read counts as no override; the command that reads the queue says it is broken.
  */
-function typeOf(task, { cfg = require('./queueConfig.js').config(), queue = null } = {}) {
+function savedQueue(cfg) {
+  if (!cfg?.root) return null;
+  const path = require('node:path');
+  const folder = process.env.QUEUE_FOLDER ?? path.join(cfg.root, cfg.dataFolder ?? '');
+  try {
+    return require('./store/fileBackend.js').readJson(path.join(folder, 'queue.json'), { onCorrupt: 'empty', cache: true });
+  } catch {
+    return null; // error-ignored: said by every command that reads the queue
+  }
+}
+
+/** The row of the type a task names (typesOf), or null for a task without one; nothing is read then. */
+function rowOf(task, { cfg = require('./queueConfig.js').config(), queue } = {}) {
   const name = typeName(task);
-  if (!name) return null;
-  const row = typesOf({ cfg, queue }).types.get(name);
+  return name ? (typesOf({ cfg, queue: queue === undefined ? savedQueue(cfg) : queue }).types.get(name) ?? null) : null;
+}
+
+/**
+ * The checked type of a task, or null: it names none, or one that is unknown, turned off or cannot be used. The class
+ * then decides alone. Without `queue` the override is read from the project's queue.json.
+ */
+function typeOf(task, o) {
+  const row = rowOf(task, o);
   return row?.type && !row.off ? row.type : null;
+}
+
+/** What a start takes from the type and saves on the attempt: its name, and the client, model and effort it gives. Null: no type. */
+function buildOf(task, o) {
+  const type = typeOf(task, o);
+  return type && { type: type.name, ...type.build };
+}
+
+/** The type's text for the mission, or null. A task that started with the type keeps the text when the type is turned off. */
+function missionOf(task, o) {
+  const row = rowOf(task, o);
+  const kept = row?.off && task.attempts?.at?.(-1)?.typed?.type === row.type?.name;
+  return (row?.off && !kept ? null : row?.type?.mission) ?? null;
+}
+
+/** Does a type in use name a client? Then a task that names the leading client says something (lib/clientRoutes.js choosesTasks). */
+function namesClient(cfg) {
+  if (!isObject(cfg?.taskTypes)) return false;
+  return [...typesOf({ cfg, queue: savedQueue(cfg) }).types.values()].some((row) => !row.off && row.type?.build?.client);
 }
 
 const nameText = (name) => (NAME.test(name) ? name : quote(name));
@@ -221,7 +266,7 @@ function settleType(task, { cfg, queue = null, fallback = true }) {
   if (!isObject(task) || !Object.hasOwn(task, 'type')) return null;
   const given = task.type;
   const name = typeName(task);
-  if (!name) {
+  if (!name || name === NONE) {
     delete task.type;
     return given == null || given === '' || typeof given === 'string' ? null : `type must be text, so it is left out`;
   }
@@ -254,9 +299,102 @@ function taskLines(task, { cfg, queue = null }) {
     .map((p) => `WARNING: ${task.id}: ${p.name === null ? p.text : `in type ${name}, ${p.text}`}.`);
 }
 
+const above = (base, cls) => RANK[base] > RANK[cls];
+
+/** Why a match may not put this type on the task, or null: it never lowers the class, and never makes the add refused. */
+function matchStop(task, { name, base }, cli) {
+  if (task.batched === true && base === 'D+') return 'the task is in the batch queue, which takes no D+';
+  if (task.class == null || task.class === base || above(base, task.class)) return null;
+  return `it builds on ${base} and the task is class ${task.class}. To set it: ${cli} edit ${task.id} --type ${name}`;
+}
+
+const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : []);
+const shown = (v) => oneLine(v).slice(0, 80);
+
+/** Every type whose `match` fits the task, as { name, base, why }: those a label chose first, then those a file chose. */
+function fitting(task, usable) {
+  const { matchesAny } = require('./queueHelpers.js');
+  const labels = new Set(strings(task.labels).map((x) => x.toLowerCase()));
+  const files = strings(task.owned_files).map((x) => x.replace(/\s*\((?:new|ny)\)$/i, ''));
+  const byLabel = [];
+  const byFile = [];
+  for (const { name, base, match } of usable) {
+    const label = match.labels?.find((x) => labels.has(x.toLowerCase()));
+    const file = label || !match.paths ? null : files.find((x) => matchesAny(x, match.paths));
+    if (label) byLabel.push({ name, base, why: `label ${shown(label)}` });
+    else if (file) byFile.push({ name, base, why: `file ${shown(file)}` });
+  }
+  return [...byLabel, ...byFile];
+}
+
+/**
+ * Gives each new task the first type that fits, by label and then by file (sets `type` and `class`). `byHand[i]` true: the
+ * person chose for task i, so it is not touched. Nothing without `taskTypes`. Call it on the expanded files, before the
+ * class is read.
+ * @returns {string[]} one line per task that a type fits or that has no files to go by, and one per fault in a `match`
+ */
+function matchNew(tasks, { cfg, queue = null, byHand = [], cli = 'ravenseat' }) {
+  if (!isObject(cfg?.taskTypes) || !Object.keys(cfg.taskTypes).length) return [];
+  const { types, problems } = typesOf({ cfg, queue });
+  const usable = [...types.values()].filter((row) => row.type?.match && !row.off).map((row) => row.type);
+  const lines = [];
+  let looked = false;
+  for (const [i, task] of tasks.entries()) {
+    // A class that is none of the four is refused by validate; a type must not hide it.
+    if (!isObject(task) || byHand[i] || (task.class != null && !BASES.includes(task.class))) continue;
+    looked = true;
+    const id = task.id ?? '(without id)';
+    const [first, ...others] = fitting(task, usable);
+    if (!first) {
+      if (!strings(task.owned_files).length && usable.some((t) => t.match.paths)) lines.push(`${id}: no type chosen; it names no files to go by.`);
+      continue;
+    }
+    const also = others.length ? ` Also fits: ${others.map((x) => x.name).join(', ')}.` : '';
+    const stop = matchStop(task, first, cli);
+    if (stop) {
+      lines.push(`${id}: type ${first.name} fits (${first.why}) but is not set: ${stop}.${also}`);
+      continue;
+    }
+    const raised = task.class != null && task.class !== first.base ? `, class ${first.base} instead of ${task.class}` : '';
+    task.type = first.name;
+    task.class = first.base;
+    lines.push(`${id}: type ${first.name}, chosen by ${first.why}${raised}. Another: --type <name>, or none.${also}`);
+  }
+  // A type that a task got says all its faults through taskLines.
+  const used = new Set(tasks.map(typeName));
+  if (looked) lines.push(...problems.filter((p) => p.text.startsWith('match') && !used.has(p.name)).map(problemLine));
+  return lines;
+}
+
+/**
+ * A type as another setting names it: { name, base }, where one of the four has no name of its own. { why } when it cannot
+ * be used, and null when none is named.
+ */
+function namedType(value, { cfg, queue = null }) {
+  if (value == null || value === '') return null;
+  const name = typeName({ type: value });
+  if (!name) return { why: 'is not the name of a type' };
+  if (name === NONE) return null;
+  if (shippedName(name)) return { name: null, base: shippedName(name) };
+  const row = typesOf({ cfg, queue }).types.get(name);
+  const why = whyNot(row);
+  return why ? { why } : { name, base: row.base };
+}
+
+/**
+ * What the fix task of a red CI run gets from `push.ciFixType`: { type, klass, problem }. Never below K, and K for a type
+ * on U, since the task has to change files.
+ */
+function ciFixType({ cfg, queue = null }) {
+  const t = namedType(cfg?.push?.ciFixType, { cfg, queue });
+  const problem = t?.why ? `push.ciFixType is ${quote(cfg.push.ciFixType)}, which ${t.why}, so a CI fix task has no type and is class K.` : null;
+  return { type: t?.name ?? null, klass: above(t?.base, 'K') ? t.base : 'K', problem };
+}
+
 /** The lines show and doctor say: every fault in the setting and the override, and the open tasks with an unknown type. */
 function setupLines({ cfg, queue = null }) {
   const { types, problems } = typesOf({ cfg, queue });
+  const ci = ciFixType({ cfg, queue }).problem;
   const unknown = new Map();
   for (const o of queue?.tasks ?? []) {
     const name = ['done', 'cancelled'].includes(o?.status) ? null : typeName(o);
@@ -264,6 +402,7 @@ function setupLines({ cfg, queue = null }) {
   }
   return [
     ...problems.map(problemLine),
+    ...(ci ? [ci] : []),
     ...[...unknown].map(([name, ids]) => `${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` and ${ids.length - 5} more` : ''}: type ${nameText(name)} ${whyNot()}, so the class decides.`),
   ];
 }
@@ -274,26 +413,29 @@ function showLines(o, cli = 'ravenseat') {
   return lines.length > 3 ? [...lines.slice(0, 3), `${lines.length - 3} more about task types: ${cli} types`] : lines;
 }
 
-/** The type as `info` shows it, or null for a task without one. */
-function infoLine(task, { cfg, queue = null }) {
+/** The type as `info` shows it, with what the task takes from it, or null for a task without one. */
+function infoLine(task, { cfg, queue = null, hostId = null }) {
   const name = typeName(task);
   if (!name) return null;
   const row = typesOf({ cfg, queue }).types.get(name);
   const why = whyNot(row);
-  return why ? `type: ${nameText(name)} (${why}, so class ${task.class} decides)` : `type: ${name} (base ${row.base})`;
+  const started = task.attempts?.at?.(-1)?.typed?.type === name;
+  const head = why ? `type: ${nameText(name)} (${why}, ${started ? 'but this task started with it' : `so class ${task.class} decides`})` : `type: ${name} (base ${row.base})`;
+  const { gives, notes } = require('./routeTable.js').typeUse(task, { cfg, hostId });
+  return [head, ...(gives.length ? [`from it: ${gives.join(', ')}`] : []), ...notes].join('; ');
 }
 
 const valueText = (v) => oneLine(typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 160);
 const listed = (rows) => rows.map(([key, value, from]) => `    ${key}: ${value} (${from})`);
 
 /** One of the four, with the values of today's settings; they are not copied into taskTypes. */
-function shippedLines(base, cfg) {
+function shippedLines(base, cfg, hostId) {
   const { STANDARD } = require('./queueConfig.js');
   const task = { class: base, status: 'waiting' };
-  const choice = require('./taskFields.js').clientChoice(task, { cfg });
+  const choice = require('./taskFields.js').clientChoice(task, { cfg, hostId });
   const kind = base === 'U' ? 'investigate' : 'build';
   // The same function a start uses, so a model the client does not take is not shown.
-  const { model, effort, explicitEffort, from: modelFrom } = require('./routeTable.js').modelFor(task, { cfg });
+  const { model, effort, explicitEffort, from: modelFrom, effortFrom } = require('./routeTable.js').modelFor(task, { cfg, hostId });
   const from = (set, key) => (set ? key : 'built in');
   const reviewers = Array.isArray(cfg?.reviewers?.[base]) ? cfg.reviewers[base] : [];
   const changed = JSON.stringify(reviewers) !== JSON.stringify(STANDARD.reviewers[base]);
@@ -302,16 +444,16 @@ function shippedLines(base, cfg) {
     ...listed([
       ['client', choice.client ?? 'the one that leads the queue', from(choice.client, `clientRoutes.${kind}`)],
       ['model', model ?? "the client's default", from(model, modelFrom === 'Routing' ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
-      ['effort', effort, from(explicitEffort, 'models')],
+      ['effort', effort, from(explicitEffort, effortFrom ? `clientRoutes.${kind}` : 'models')],
       ['reviews', reviewers.map(valueText).join(', ') || 'none', from(changed, `reviewers.${base}`)],
     ]),
   ];
 }
 
-/** What `ravenseat types` prints: the four, then the project's own, each value with where it comes from. */
-function listLines({ cfg, queue = null }) {
+/** What `ravenseat types` prints: the four, then the project's own, each value with where it comes from. `hostId`: who leads. */
+function listLines({ cfg, queue = null, hostId = null }) {
   const { types } = typesOf({ cfg, queue });
-  const out = ['Task types:', ...BASES.flatMap((b) => shippedLines(b, cfg))];
+  const out = ['Task types:', ...BASES.flatMap((b) => shippedLines(b, cfg, hostId))];
   for (const [name, row] of types) {
     if (!row.type) {
       out.push(`  ${nameText(name)}: not in use`);
@@ -359,4 +501,4 @@ function changeOverride(queue, { cfg, action, name, field = null, value = null }
   return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
 }
 
-module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, settleType, taskLines, setupLines, showLines, infoLine, listLines, changeOverride };
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };

@@ -687,7 +687,7 @@ describe('resume writes the common protocol per client', () => {
 // clientRoutes.build and .investigate through the real fill, start and resume, with a launcher or a codex program that is a
 // stand-in. The rules themselves are tested without a process in lib/__tests__/clientRoutes.test.ts and routeCommand.test.ts.
 describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () => {
-  type Attempt = { client: string; routed?: { model: string | null } };
+  type Attempt = { client: string; routed?: { model: string | null; effort?: string } };
   type Task = { id: string; status: string; client?: string; attempts: Attempt[] };
   const LAUNCHER = [process.execPath, '-e', "console.log(JSON.stringify({sessionId:'cx-1'}))"];
   /** Codex with a launcher of the user's own, so nothing asks if codex is installed on this machine. */
@@ -749,12 +749,18 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
   }, 120_000);
 
   // e2e-ok: start and resume are two commands that share the attempt in queue.json
-  it('start follows the choice with its model, and a later round stays with that client when the choice is taken away', () => {
-    const p = routedQueue({ ...WITH_LAUNCHER, clientRoutes: { investigate: { client: 'codex', model: 'gpt-5' } } }, [{ id: 'ASK', class: 'U' }]);
+  it('start follows the choice with its model and effort, and a later round stays with that client when the choice is taken away', () => {
+    const p = routedQueue({ ...WITH_LAUNCHER, clientRoutes: { investigate: { client: 'codex', model: 'gpt-5', effort: 'low' }, build: { client: 'claude', effort: 'low' } } }, [{ id: 'ASK', class: 'U' }, { id: 'HERE', class: 'D' }]);
     const r = p.run('start', 'ASK', '--scratchpad', p.scratch);
     expect(r.code, r.all).toBe(0);
     expect(r.out).toMatch(/^LAUNCHED ASK \(/m);
-    expect(JSON.parse(p.launchOf('ASK'))).toMatchObject({ client: 'codex', model: 'gpt-5' });
+    expect(JSON.parse(p.launchOf('ASK'))).toMatchObject({ client: 'codex', model: 'gpt-5', effort: 'low', explicit_effort: 'low' });
+
+    // The client that leads, with only an effort: a plain start prints its agent line.
+    const here = p.run('start', 'HERE');
+    expect(here.code, here.all).toBe(0);
+    expect(p.taskOf('HERE').attempts[0]).toMatchObject({ client: 'claude', routed: { model: null, effort: 'low' } });
+    expect(here.out).toMatch(/effort=low/);
 
     p.configure({ clientRoutes: {} });
     expect(p.run('attempt', 'close', 'ASK', '--outcome', 'interrupted').code).toBe(0);
@@ -763,9 +769,62 @@ describe('a client chosen for Build and Investigate (ROUTE-BUILD-CLIENT-1)', () 
     const again = p.run('resume', 'ASK', '--reason', 'context', '--scratchpad', p.scratch);
     expect(again.code, again.all).toBe(0);
     expect(again.out).toMatch(/^LAUNCHED ASK-r1 \(/m);
-    expect(JSON.parse(p.launchOf('ASK-r1'))).toMatchObject({ client: 'codex', model: 'gpt-5' });
-    expect(p.taskOf('ASK').attempts.at(-1)).toMatchObject({ client: 'codex', routed: { model: 'gpt-5' } });
+    expect(JSON.parse(p.launchOf('ASK-r1'))).toMatchObject({ client: 'codex', model: 'gpt-5', effort: 'low' });
+    expect(p.taskOf('ASK').attempts.at(-1)).toMatchObject({ client: 'codex', routed: { model: 'gpt-5', effort: 'low' } });
   }, 120_000);
+
+  // e2e-ok: what a type gives is stored by fill and read by resume, two commands that share the attempt in queue.json
+  it('TYPE-BUILD-1: fill starts a task with the client, model, effort and text of its type, and a later round keeps them when the type changes', () => {
+    const payments = { base: 'K', mission: 'Never log card data.', build: { client: 'codex', model: 'gpt-5', effort: 'low' } };
+    const p = routedQueue({ ...WITH_LAUNCHER, taskTypes: { payments } }, [{ id: 'PAY', type: 'payments' }, { id: 'MINE', type: 'payments', client: 'claude', model: 'opus' }]);
+    const r = p.run('fill', '--scratchpad', p.scratch);
+    expect(r.code, r.all).toBe(0);
+    expect(r.out).toMatch(/^PAY: from your type payments: client Codex, model gpt-5, effort low, text in the mission\.$/m);
+    expect(r.out).toMatch(/^MINE: from your type payments: effort low, text in the mission\.$/m);
+    expect(JSON.parse(p.launchOf('PAY'))).toMatchObject({ client: 'codex', model: 'gpt-5', effort: 'low' });
+    expect(p.taskOf('PAY').attempts).toMatchObject([{ client: 'codex', typed: { type: 'payments', ...payments.build } }]);
+    expect(r.out).toMatch(/model=opus · effort=low · message: You are track MINE /);
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-PAY.md'), 'utf8')).toContain('**For every task of the type payments:**\nNever log card data.');
+
+    // Both ways a type can change: the config file, and `types off` in queue.json.
+    p.configure({ taskTypes: { payments: { ...payments, build: { client: 'claude', model: 'haiku' } } } });
+    expect(p.run('types', 'off', 'payments').code).toBe(0);
+    expect(p.run('attempt', 'close', 'PAY', '--outcome', 'interrupted').code).toBe(0);
+    const branch = spawnSync('git', ['-C', p.repo, 'branch', 'queue/PAY'], { encoding: 'utf8', env: cleanGitEnv(), windowsHide: true });
+    expect(branch.status, branch.stderr).toBe(0);
+    const again = p.run('resume', 'PAY', '--reason', 'context', '--scratchpad', p.scratch);
+    expect(again.code, again.all).toBe(0);
+    expect(JSON.parse(p.launchOf('PAY-r1'))).toMatchObject({ client: 'codex', model: 'gpt-5', effort: 'low' });
+    expect(fs.readFileSync(path.join(p.scratch, 'prompt-PAY-r1.md'), 'utf8')).toContain('Never log card data.');
+    expect(p.taskOf('PAY').attempts.at(-1)).toMatchObject({ client: 'codex', typed: { type: 'payments', ...payments.build } });
+  }, 120_000);
+
+  it('TYPE-BUILD-1: a change of a type in queue.json counts for a caller that has only the task, at once', () => {
+    const lib = (name: string) => require(path.join(ROOT, 'scripts', 'orchestrator', 'lib', name)); // eslint-disable-line @typescript-eslint/no-require-imports
+    const QC = lib('queueConfig.js');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'type-override-'));
+    temporary.push(root);
+    const cfg = { ...QC.merge(QC.STANDARD, { taskTypes: { payments: { base: 'K', mission: 'Never log card data.', build: { client: 'codex', model: 'gpt-5' } } } }), root, dataFolder: '' };
+    const pay = { id: 'PAY', class: 'K', type: 'payments', status: 'waiting' };
+    const model = () => lib('routeTable.js').modelFor(pay, { cfg, hostId: 'claude' }).model;
+    const text = (task: object) => lib('taskTypes.js').missionOf(task, { cfg });
+    const was = process.env.QUEUE_FOLDER;
+    try {
+      delete process.env.QUEUE_FOLDER;
+      expect(model()).toBe('gpt-5'); // no file yet
+      seedQueue(root, { extra: { taskTypes: { payments: { model: 'gpt-55' } } } });
+      expect(model()).toBe('gpt-55');
+      seedQueue(root, { extra: { taskTypes: { payments: { off: true } } } });
+      expect(lib('taskFields.js').clientChoice(pay, { cfg, hostId: 'claude' })).toEqual({ client: null, by: null, model: null, problem: null, away: null });
+      expect(lib('taskTypes.js').namesClient(cfg)).toBe(false);
+      expect(text(pay)).toBeFalsy();
+      expect(text({ ...pay, attempts: [{ id: 'a1', typed: { type: 'payments' } }] })).toBe('Never log card data.');
+      fs.writeFileSync(path.join(root, 'queue.json'), '{ broken');
+      expect(model()).toBe('gpt-5');
+    } finally {
+      if (was !== undefined) process.env.QUEUE_FOLDER = was;
+    }
+  });
 
   // e2e-ok: fill looks for the program on the real PATH before it takes the queue lock
   it('acceptance 4: Codex is not here: fill leaves the task to the client that leads, with one line saying why', () => {

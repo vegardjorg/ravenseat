@@ -189,7 +189,7 @@ describe('push-check --watch-ci', () => {
 
   it('the fix task names an earlier commit with the same failure; none the first time or with an unreadable time log', () => {
     const gates = { quick: ['npm run q'], full: ['npm run all'] };
-    const p = project({ push: { ciWatch: 'github' }, gates });
+    const p = project({ push: { ciWatch: 'github', ciFixType: 'pipeline' }, taskTypes: { pipeline: { base: 'D' } }, gates });
     p.setGh({ lists: [[run()]], log: 'test\tRun tests\tFAIL src/a.test.ts', jobs: [{ name: 'test', conclusion: 'failure', steps: [{ name: 'Run tests', conclusion: 'failure' }] }] });
     const missionAt = (sha: string) => {
       expect(p.watch(sha).code).toBe(9);
@@ -197,6 +197,7 @@ describe('push-check --watch-ci', () => {
     };
     const first = p.tip();
     const mission = missionAt(first);
+    expect(p.queue().tasks[0]).toMatchObject({ type: 'pipeline', class: 'D' }); // push.ciFixType
     expect(mission).not.toMatch(/failed the same way|local gates were green/);
     expect(mission).toContain('ravenseat merge goes on'); // push.ciRedBlocksMerge is off by default
     const second = p.commit('b.txt');

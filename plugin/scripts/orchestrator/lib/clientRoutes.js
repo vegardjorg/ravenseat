@@ -29,8 +29,8 @@ const ROLE = /^[a-z0-9][a-z0-9-]{0,79}$/;
 /** The names that decide which client builds a task, in the setting only: one task names its own in `client`. */
 const TASK_KINDS = ['build', 'investigate', 'spare'];
 
-/** Is a client chosen for Build, Investigate or Spare? Then a task that names the leading client says something, and that name is kept. */
-const choosesTasks = (cfg) => isObject(cfg?.clientRoutes) && TASK_KINDS.some((k) => Object.hasOwn(cfg.clientRoutes, k));
+/** Is a client chosen for Build, Investigate or Spare, or by a task type? Then a task that names the leading client says something, and that name is kept. */
+const choosesTasks = (cfg) => (isObject(cfg?.clientRoutes) && TASK_KINDS.some((k) => Object.hasOwn(cfg.clientRoutes, k))) || require('./taskTypes.js').namesClient(cfg);
 
 /**
  * One value of a map: { client, model, problem }, with `effort` when it names one. With a problem there is no client. A wrong

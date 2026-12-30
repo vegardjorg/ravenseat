@@ -7,7 +7,7 @@
 //   build, investigate       clientRoutes.build and .investigate, for tasks that name no client (lib/taskFields.js clientChoice,
 //                            ROUTE-BUILD-CLIENT-1), and models.byClass.<class>: the model of the client that leads. An
 //                            effort for that client stands in the choice, as { client, effort }
-//   spare                   clientRoutes.spare (startLook, SPARE-CLIENT-1); the only row that is empty without a choice
+//   spare                    clientRoutes.spare (startLook, SPARE-CLIENT-1); the only row that is empty without a choice
 //   adversarial              adversarialReview.agents (lib/advReview.js): one or two agents, and no model.
 //                            clientRoutes.adversarial, written by hand, comes before it, so a change takes it away
 //   findings                 clientRoutes.findings (lib/advVerify.js, ADV-VERIFY-1)
@@ -71,7 +71,7 @@ function takesModel(client, model, meant, clients) {
   return !clients.clientIds().some((id) => modelsOf(id).includes(name));
 }
 
-/** Clients that get an effort only when the choice on the Routing tab has one: a task's or a class's never reached them. */
+/** Clients that get an effort only when the choice on the Routing tab or the task's own type has one: a task's or a class's never reached them. */
 const EFFORT_BY_CHOICE = ['antigravity'];
 
 /** The kind of a task in the setting, as lib/taskFields.js kindOf. */
@@ -95,36 +95,86 @@ function routedOf(task, choice, o) {
   return { model: choice.model, ...(effort ? { effort } : {}) };
 }
 
-/** The effort for the agent line of a plain `start`, which names no other: { effort, explicitEffort }, or {} without one from the choice. */
-function startEffort(task, o) {
-  const { effort, explicitEffort, effortFrom } = modelFor(task, o);
-  return effortFrom ? { effort, explicitEffort } : {};
+/** Clients whose agents take only the names in their own list. */
+const LISTED_ONLY = ['claude'];
+
+/** How a type of the project's own is named beside "task type", which is the class (K, U, D, D+). */
+const typeText = (type) => `your type ${type}`;
+
+/**
+ * What the task's own type gives this start, of what it says (`choice.typed`): only what the task does not set itself (a
+ * model the client does not take counts as not set) and the client takes. `notes` has one text for each value that is left out. Nothing is said of a model written for a client that did
+ * not get the task when the start has a line about that already (standInLine, spareLine).
+ */
+function fromType(task, choice, { cfg, clients, host }) {
+  const { typed } = choice;
+  if (!typed) return null;
+  const client = choice.client ?? host;
+  const own = MR.resolveTaskRouting(task);
+  const its = !typed.client || typed.client === client;
+  const use = { type: typed.type, client: choice.by !== 'task' && typed.client === client ? client : null, notes: [] };
+  if (choice.problem && typed.client) use.notes.push(`its client is not used: ${choice.problem}`);
+  // A launch command of the project's own (tracks.launch) gets any name, as it does without a type.
+  const anyName = () => client === host && its && require('./trackLauncher.js').isEnabled(cfg);
+  const takes = (model) => anyName() || (LISTED_ONLY.includes(client) ? modelsOf(client).includes(model) : takesModel(client, model, typed.client ? its : client === host, clients));
+  // A model of the task that this client is never given (modelFor) does not stand in the way of the type's.
+  const dropped = own.model && client !== host && !takesModel(client, own.model, choice.by === 'task', clients);
+  if (typed.model && (!own.model || dropped)) {
+    if (takes(typed.model)) use.model = typed.model;
+    else if (its || choice.by === 'task') use.notes.push(`${nameOf(client)} does not take its model ${typed.model}, so that is not used`);
+  }
+  if (dropped && (use.client || use.model)) use.notes.push(`${nameOf(client)} does not take the task's own model ${own.model}, so that is not used`);
+  if (typed.effort && !own.explicitEffort) use.effort = typed.effort;
+  return use;
 }
 
 /**
  * The model and effort a task starts with (ROUTE-BUILD-CLIENT-1): resolveTaskRouting for the client that builds it
- * (lib/taskFields.js clientChoice). The task's own model comes first, then the choice's, then the task class's; one that the
- * client does not know is left out, and with none it uses its own default (null). The client that leads gets all as before.
- * The effort has the same order. `effortFrom`: only there when the choice has an effort, also when the task's own comes before it.
+ * (lib/taskFields.js clientChoice). The task's own model comes first, then its own type's, then the choice's, then the task
+ * class's; one that the client does not know is left out, and with none it uses its own default (null). The client that leads
+ * gets all as before. The effort has the same order.
  * @param {object} task
  * @param {{ cfg: object, clients?: object, hostId?: string|null }} o
- * @returns {{ model: string|null, effort: string, explicitEffort: string|null, from: string, effortFrom?: 'task'|'Routing' }} from: where the model comes from
+ * @returns {{ model: string|null, effort: string, explicitEffort: string|null, from: string, effortFrom?: string, ownType?: object }}
+ *   from: where the model comes from. effortFrom: the same for the effort, only when the type or the choice has one. ownType: what
+ *   the task's own type gives (fromType), only for a task with one
  */
 function modelFor(task, { cfg, clients = registry(), hostId = null }) {
   const choice = require('./taskFields.js').clientChoice(task, { cfg, clients, hostId });
   const host = hostId || clients.currentHost();
   const client = choice.client ?? host;
+  const ownType = fromType(task, choice, { cfg, clients, host });
   const names = [
     [MR.resolveTaskRouting({ model: task?.model }).model, choice.by === 'task', 'task'],
+    [ownType?.model, true, typeText(ownType?.type)],
     [choice.model, true, 'Routing'],
     [MR.resolveClassModel(task?.class, cfg?.models), false, 'task type'],
   ];
   const [model, , from] = names.find(([name, meant]) => name && (client === host || takesModel(client, name, meant, clients))) ?? [null, null, 'default'];
-  const routing = MR.resolveTaskRouting(task, cfg?.models);
-  const chosen = effortOfChoice(task, choice, { cfg, clients });
-  if (!chosen) return { ...routing, ...(EFFORT_BY_CHOICE.includes(client) ? { explicitEffort: null } : {}), model, from };
+  const routing = { ...MR.resolveTaskRouting(task, cfg?.models), model, from, ...(ownType ? { ownType } : {}) };
+  const ofType = choice.typed?.effort;
+  const chosen = ofType ?? effortOfChoice(task, choice, { cfg, clients });
+  if (!chosen) return { ...routing, ...(EFFORT_BY_CHOICE.includes(client) ? { explicitEffort: null } : {}) };
   const own = MR.resolveTaskRouting(task).explicitEffort;
-  return { ...routing, effort: own ?? chosen, explicitEffort: own ?? chosen, model, from, effortFrom: own ? 'task' : 'Routing' };
+  return { ...routing, effort: own ?? chosen, explicitEffort: own ?? chosen, effortFrom: own ? 'task' : ofType ? typeText(choice.typed.type) : 'Routing' };
+}
+
+/** What a task takes from its own type, in words: { type, gives, notes }, the lists empty for a task without one. */
+function typeUse(task, { cfg, clients = registry(), hostId = null }) {
+  const { ownType: t } = modelFor(task, { cfg, clients, hostId });
+  const text = require('./taskTypes.js').missionOf(task, { cfg });
+  return {
+    type: t?.type ?? task.type,
+    gives: [t?.client && `client ${nameOf(t.client)}`, t?.model && `model ${t.model}`, t?.effort && `effort ${t.effort}`, text && 'text in the mission'].filter(Boolean),
+    notes: t?.notes ?? [],
+  };
+}
+
+/** The line of a start for what a task takes from its own type, and what is left out of it; null when there is neither. */
+function typeLine(task, o) {
+  const { type, gives, notes } = typeUse(task, o);
+  if (!gives.length && !notes.length) return null;
+  return `${task.id}: from ${typeText(type)}: ${[gives.join(', '), ...notes].filter(Boolean).join('; ')}.`;
 }
 
 // ---- Can a client be used now --------------------------------------------------------------------------------------------
@@ -326,7 +376,10 @@ const wrongEffort = (name, problem) => `The effort chosen for ${name} is wrong, 
 function standInLine(id, choice, host) {
   const doer = nameOf(choice.client ?? host);
   if (!choice.problem) return choice.effortProblem ? `${id}: ${wrongEffort(doer, choice.effortProblem)}` : null;
-  if (choice.away) return `${id}: ${nameOf(choice.away)} cannot do this now: ${choice.problem}. ${doer} does it.`;
+  // The choice was the type's own client, not the Routing tab's.
+  const type = choice.typed?.client ? typeText(choice.typed.type) : null;
+  if (choice.away) return `${id}: ${nameOf(choice.away)}${type ? `, the client of ${type},` : ''} cannot do this now: ${choice.problem}. ${doer} does it.`;
+  if (type) return `${id}: the client of ${type} cannot be used, so ${doer} does it: ${choice.problem}.`;
   return `${id}: the choice on the Routing tab is wrong, so ${doer} does it: ${choice.problem}.`;
 }
 
@@ -611,4 +664,4 @@ function rowLines(row, refusals, host, out = [], looks = {}) {
 /** Every client with the company its work is sent to: { id, name, company }. */
 const companies = (clients = registry()) => clients.clientIds().map((id) => ({ id, name: nameOf(id), company: companyOf(id) }));
 
-module.exports = { KINDS, STANDARD, ONE_CLIENT, OTHER_PROVIDER, companies, modelFor, routedOf, startEffort, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf };
+module.exports = { KINDS, STANDARD, ONE_CLIENT, OTHER_PROVIDER, companies, modelFor, routedOf, typeUse, typeLine, askSignedIn, clientLooks, chosenFor, awayNow, spareOf, startLook, pastLeaderCap, spareLine, withinCaps, standInLine, outOf, refusalsOf, notesOf, rowNotes, rowsOf, othersOf, waitingWhy, withoutAdvRoute, changeText, resetText, rowLines, restartLine, nameOf, companyOf };

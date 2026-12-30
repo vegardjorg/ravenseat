@@ -944,7 +944,8 @@ export function findGone(queue, tasks = queue?.tasks ?? [], rows = null, { faile
  * the attempt its own report path, <scratch>/<id>/a<N>/track-result.md (lib/logic/attempt.js reserve).
  * `work_root` on the attempt is the root its mission names: a round resumed with another scratchpad than the task's saved
  * one, or a work root with a random name, is recorded nowhere else (draft-result holds a track's --scratchpad against it).
- * `routed` on it: the owner's choice for the kind of work sent the task to this client (lib/taskFields.js clientChoice). `away`:
+ * `routed` on it: the owner's choice for the kind of work, or the task's own type, sent the task to this client
+ * (lib/taskFields.js clientChoice). `typed`: the type's name with the client, model and effort it gave at the start. `away`:
  * the chosen clients that cannot run now (lib/routeTable.js awayNow), so the attempt is the leader's.
  */
 export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows = [], fresh = false, attemptFolder = false, away } = {}) {
@@ -964,8 +965,12 @@ export function reserveAttempt(o, { round = 0, head = null, scratch = null, rows
     attemptFolder,
   });
   if (r.blocked) die(at().blockMessage(o.id, r.blocked, CLI));
-  // A later round reads the client and the model of the choice here, so a changed setting moves no task that has started.
-  if (r.created && (choice.by === 'route' || choice.by === 'start')) r.attempt.routed = { model: choice.model };
+  // A later round reads the client, the model and the effort of the choice here, so a changed setting moves no task that has started.
+  if (r.created && (choice.by === 'route' || choice.by === 'start')) r.attempt.routed = require('./lib/routeTable.js').routedOf(o, choice, { cfg: CONFIG });
+  // The same for what the task's own type gives. A pick is a new start, also of a task that has an earlier attempt.
+  const typed = fresh ? require('./lib/taskTypes.js').buildOf(o, { cfg: CONFIG }) : choice.typed;
+  if (typed) r.attempt.typed = typed;
+  else delete r.attempt.typed;
   if (scratch) r.attempt.work_root = path.resolve(workRootFor(scratch));
   o.attempts = r.attempts;
   return r.attempt;

@@ -455,6 +455,8 @@ function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = 
         ? (require('../briefs.js').forTask(o, { register: queue?.projects ?? null })?.lines ?? [])
         : []
       : briefs || [];
+  // The text of the task's own type (lib/taskTypes.js), also in a fix round's short mission.
+  const typeText = require('../taskTypes.js').missionOf(o);
   return [
     `## TRACK ${o.id} (${o.title}; source: ${o.source ?? 'see the mission'}; class ${o.class}, estimate ${estimate(o)} min)`,
     '',
@@ -480,6 +482,7 @@ function trackBlock(o, queue, { text, warning = null, cloud = false, addendum = 
     ...riskLines(o, riskFirst),
     ...(warning ? [warning, ''] : []),
     ...(answer ? [answer, ''] : []),
+    ...(typeText ? [`**For every task of the type ${o.type}:**`, typeText, ''] : []),
     String(text ?? '').trim(),
     // `queue.mjs edit <id> --bonus "…"` (instead of node -e against queue.json).
     ...(bonus ? ['', bonus] : []),

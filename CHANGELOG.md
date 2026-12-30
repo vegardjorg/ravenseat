@@ -48,6 +48,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The `linear` plugin also lists your open Linear issues on the Issues page, once a day and with no label needed. An issue never becomes two tasks, whether you label it or pick it on the page first. If you have the plugin on already, the guide says how to update your copy.
 - You can give tasks types of your own, each on top of K, U, D or D+ (`taskTypes`, `ravenseat types`, `--type` on `add` and `edit`). For now a type is stored, checked and shown and gives a new task its class; a mistake in one is a single line and never stops the queue.
 - The core can follow an agent that speaks the open Agent Client Protocol (ACP) as a builder or a reviewer, with its model and effort set before the prompt and a later change said when it ends; no client uses it yet.
+- A task type of your own now decides which client, model and effort build its tasks, and can add text to their mission; what a task says itself still comes first, and `fill`, `start` and `info` say what came from the type.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

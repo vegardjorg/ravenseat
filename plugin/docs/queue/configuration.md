@@ -270,7 +270,7 @@ leads the queue:
 - **Effort:** `low`, `medium`, `high` or `max`, set with `ravenseat route <kind> <client> [model] --effort <level>`, on the Routing tab
   or in the file. Without one, the client uses its usual effort. A word that is no level keeps the client: one line says so, and it uses
   its usual effort. The client that leads the queue can be named with only an effort. For Antigravity it is not checked which levels
-  it takes, so it gets one only from a choice like this. The external review (`adversarial`) and the issue check have none to choose.
+  it takes, so it gets one only from a choice like this or from [your own task type](#your-own-task-types). The external review (`adversarial`) and the issue check have none to choose.
 - `adversarial` is the external review ([External review of the base branch](checks-and-gates.md#external-review-of-the-base-branch)):
   its client comes before the list `adversarialReview.agents`. A new choice of reviewer takes it away, wherever it is made: `ravenseat route`, the Routing tab, Settings on the board or `ravenseat settings set adversarialReview.agents`. It is read from this setting only, and `review` does not cover it:
   that review sends the base branch, plans and reports, not one task's diff.
@@ -294,13 +294,13 @@ leads the queue:
 "clientRoutes": { "build": "codex", "investigate": { "client": "codex", "model": "<model>" } }
 ```
 
-- **Order:** `client` on the task, then this choice, then the client that leads the queue. It is read when a task starts and not
+- **Order:** `client` on the task, then the one of [its own type](#your-own-task-types), then this choice, then the client that leads the queue. It is read when a task starts and not
   written on the task, so a changed setting moves the tasks that wait, never one that has started.
 - The choice is the yes to start that client: `clients.<id>.autoLaunch` is not needed for these tasks. It runs by itself, with full
   access to your machine. Tried with Codex and with Antigravity in a small project on Windows (28 December 2026).
-- **Model:** the task's own, then the one in this choice, then `models.byClass` when that client knows the name, else the client's own
+- **Model:** the task's own, then the one of its own type, then the one in this choice, then `models.byClass` when that client knows the name, else the client's own
   default. A Claude model name is never sent to another client.
-- **Effort:** the task's own, then the one in this choice, then `models.effortByClass`, else the standard of the class. A task that has
+- **Effort:** the task's own, then the one of its own type, then the one in this choice, then `models.effortByClass`, else the standard of the class. A task that has
   started keeps the one its choice gave.
 - When that client is not installed, not signed in or cannot build, the client that leads the queue does the task, and `fill` and
   `start` say why in one line.
@@ -324,8 +324,8 @@ leads the queue:
 #### Your own task types
 
 `taskTypes` (default `{}`, written in queue.config.json by hand) gives names of your own to kinds of tasks, each on top of one of the
-four classes. **So far a type is stored, checked and shown, and it gives a new task its class. Its client, model, reviewers, gates
-and triggers do not change a run yet, and it is not yet on the board.**
+four classes. A type gives a new task its class, and the agent that builds the task its client, model, effort and extra mission text.
+It can be chosen for you by label or file. **Its reviewers, gates and triggers do not change a run yet, and it is not yet on the board.**
 
 ```json
 "taskTypes": { "payments": { "base": "D+", "label": "Payments", "build": { "model": "opus", "effort": "high" } } }
@@ -335,6 +335,22 @@ and triggers do not change a run yet, and it is not yet on the board.**
   `label`, `mission`, `build`, `reviews`, `gates`, `match` and `triggers`; the JSON schema of the config file describes each one.
 - A task names its type in the [field](tasks.md#a-task) `type`: `ravenseat add … --type payments` or `ravenseat edit <id> --type payments`.
   The task keeps a class of its own, and one without a class gets the base. Without a type nothing is different.
+- **Order:** what the task says itself, then `build` of its type (`client`, `model`, `effort`), then your other settings, value by
+  value. A client named here is started as one [chosen for `build`](#tasks-on-another-client) is: by itself, with full access to your
+  machine, and the mission and the code go to the company behind it.
+- `mission` is put in the mission of every task of the type, before the task's own text, also in a fix round.
+- A task that has started keeps its client, model and effort in later rounds, also when you change the type or turn it off.
+- `fill`, `start` and `ravenseat info <id>` say what comes from the type. When its client cannot be used, the client that leads the
+  queue does the task. A model that client does not know is left out. The line names the type.
+  The same goes for a model on the task itself that the client of the type does not take: the model of the type is used then.
+- **A type can be chosen for you.** With `"match": { "labels": ["billing"], "paths": ["src/pay/**"] }` in a type, a new task without a
+  type gets it when one of its labels or files fits. Labels come before files, and among several the first in the file wins. `add` says
+  in one line which type and why, and names the others that fit. A type you choose always wins, and `--type none` means no type.
+  - The class can go up to the base of the type, never down. A type that builds on a lower class is only named in a hint. The same
+    holds between `U` and the other classes, since a `U` task hands in a report, and for a `D+` type on a task in the batch queue.
+  - Only new tasks are matched. An invalid `match`, or a task without files when a type goes by files, is one line.
+- A label in `issues.labelMap` can name a type: `"bug": "payments"` makes an imported issue a proposed task of that type and its class.
+- `push.ciFixType` names the type of the fix task that the CI watch makes. Its class is the base of the type, never below `K`.
 - `ravenseat types` lists the four built-in types and yours, each value with where it comes from. `types off|on <name>` and
   `types set <name> client|model|effort <value>` change yours in queue.json, and `types reset <name>` takes the changes away.
 - queue.json is normally outside git, so such a change is only for you. With `share.queueData` on it is shared with the queue.
@@ -343,6 +359,8 @@ and triggers do not change a run yet, and it is not yet on the board.**
   - An unknown field or a wrong value: that value is left out, and the rest of the type holds.
   - A review or trigger that is wrong is left out alone. When all the reviews are wrong, the reviewers of the base apply, never none.
   - A damaged change in queue.json: the type is as queue.config.json has it.
+  - A label in `issues.labelMap` whose type is gone or turned off: the label counts as not mapped, said by the import and `doctor`.
+  - A `push.ciFixType` that is gone or turned off: the fix task has no type and is class `K`.
 
 ### Board and advice
 
@@ -495,10 +513,10 @@ with `ravenseat helpers on|off triage`.
 | `sessionLog.warnMb` | `200` | When the orchestrator session's own log passes this many MB, the pulse or the after-compact brief shows one line, at most once a day, on what that costs (the file: disk space and reading time; what each compaction carries over: tokens on every turn) and what a new session clears. Advice only, never a stop. `0` = off | Advanced |
 | `tidy.minAgeHours` | `3` | `ravenseat tidy` keeps a worktree changed more recently than this (a new worktree with no commits looks merged). `0` = no minimum | Advanced |
 | `tidy.afterMerge` | `false` | After a merge, the task's worktrees anywhere on disk go too, by the tidy rules. Off because a delete cannot be undone, even when the branch is merged | Advanced |
-| `issues.labelMap` | `{}` | Routes `ravenseat issues import` by label (`task`, `plan`, `K`, `U`, `D`, `D+`). Empty = off: every import is a plan in the Inbox; an imported task is still proposed. A wrong shape is a `doctor` WARN with the fix | Advanced |
+| `issues.labelMap` | `{}` | Routes `ravenseat issues import` by label (`task`, `plan`, `K`, `U`, `D`, `D+`, or one of [your own task types](#your-own-task-types)). Empty = off: every import is a plan in the Inbox; an imported task is still proposed. A wrong shape is a `doctor` WARN with the fix | Advanced |
 | `issues.onPush` | `off` | What `ravenseat issues report --post` does to linked issues after a push: `off`, `comment` or `close`, with a fixed template, after a preview and your yes. Off by default: it posts on GitHub, often in public | Advanced |
 | `resume.saveUncommitted` | `true` | When `resume <id>` ends an attempt whose agent is gone (quiet for `limits.silentMin` and its session ended or replaced: the `GONE` line), it first commits what that agent left uncommitted in its worktree as one WIP commit on the branch (the paths git status lists there, never ignored files) and says how many files. Friction: it changes the branch; on, because otherwise the new agent starts without that work. `false` = the attempt is still ended, the work stays in the old worktree and resume names it | Advanced |
-| `taskTypes` | `{}` | Your own task types, each on top of a class: { "payments": { "base": "D+", "label": "Payments" } }. A task names one in its field type. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+. | Advanced |
+| `taskTypes` | `{}` | Your own task types, each on top of a class: { "payments": { "base": "D+", "label": "Payments" } }. A task names one in its field type, or gets the first whose `match` fits when it is added. `ravenseat types` lists them. Not yet on the board. Empty = only K, U, D and D+. | Advanced |
 
 <!-- settings-table:internal-project:end -->
 
@@ -751,6 +769,7 @@ the rows only so far: nothing reads them yet, and no rule is written (the rule g
 | `merge.strategy` | `merge` | `"merge"`: one merge commit per task. `"squash"`: one commit per task with one parent (a linear history), with Queue-Task and Queue-Tip trailers | Advanced |
 | `git.commitStyle` | `plain` | Merge commit subjects. `"plain"`: the queue subject. `"conventional"`: `<type>(<area>): <title> (<id>)`, accepted by commitlint config-conventional | Advanced |
 | `push.ciWatchIntervalSec`, `push.ciWatchTimeoutMin` | `60`, `90` | How often the CI watch (`push.ciWatch` `github`) asks GitHub how the runs are going, and after how many minutes it stops with a timeout (exit 10, no fix task) | Advanced |
+| `push.ciFixType` | `null` | The one of [your own task types](#your-own-task-types) that the fix task of the CI watch gets, with the class the type builds on, never below `K`. Empty = no type, class `K` | Advanced |
 | `push.minTasks` | `10` | Batch push threshold, counted in merged tasks since the last push. With `push.mode` `threshold` the push guard asks before a plain push of the base branch below `minTasks` (0 = off); with `owner` your word decides and the count is only shown, and `per-merge` has no batch. From 50 merged tasks a batch is LARGE (fixed). `threshold` with 10 for projects with expensive CI (see orchestration.md, Batch push) | Advanced |
 | `push.proofNoteCommits` | `100` | `ravenseat push-check` and the pulse print one `PROOF NOTE` line when more than this many unpushed commits on the base branch have had no green full run and no recorded CI proof. The line names the ways to a proof that are set up: `ravenseat gates --full`, and with `push.ciProof` on and a workflow in `push.ciProofWorkflows` also a CI proof. It never blocks, asks or changes an exit code. `0` = off | Advanced |
 | `push.allowBranches` | `[]` | Branches the main session may push besides the base, for pull request flows: `["feat/*"]`, where `*` is any text. Edit the list by hand in `queue.config.json`; the one entry a command adds is the batch branch of `ravenseat pr`: `ravenseat settings set push.allowBranches 'ravenseat/batch-*'`, which keeps the others. A forced push of such a branch asks first. Queue agents never push, a forced push of the base or a delete stays denied, and the secret scan runs on these too. Without it, you can also point `baseBranch` at an integration branch and open the pull request from that | Advanced |
