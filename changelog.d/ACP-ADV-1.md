@@ -1,0 +1,1 @@
+Added: OpenCode and Grok can do the external review when you name them, and one agent for it can have a model and an effort of its own (Routing tab, or `ravenseat route adversarial <client> [model] [--effort <level>]`). The company of OpenCode is read from the model's name, and the result says when it cannot be told. Not yet tried with the real programs.

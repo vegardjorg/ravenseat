@@ -391,7 +391,9 @@ OpenCode before you choose it:
 
 - one task: `"client": "opencode"`, with `"model": "provider/model"` and an effort if you like;
 - a kind of work, all reviews, the security review or triage: the Routing tab on the board, or `ravenseat route`;
-- its own tasks started by `fill`: `clients.opencode.autoLaunch`.
+- its own tasks started by `fill`: `clients.opencode.autoLaunch`;
+- the [external review](queue/checks-and-gates.md#external-review-of-the-base-branch): on the Routing tab, or
+  `ravenseat route adversarial opencode provider/model --effort high`. It is only used there when you name it.
 
 **What works:** it builds, reviews and does triage as a run of its own. The model and effort are set before the mission is sent. A model it
 does not have ends the run with a reason that names the ones it offers. An effort is used only when the model has a choice of it.
@@ -400,7 +402,9 @@ that leads the queue, and a task waits for you.
 
 **What differs from Codex and Antigravity:**
 
-- It cannot lead the queue, and it cannot do the external review (`ravenseat xreview`).
+- It cannot lead the queue.
+- In the external review its company is the provider in the model's name (`anthropic/claude-x` is Anthropic). When that cannot be told, the
+  result says so.
 - No count of tokens. The cost is there only when the agent tells it.
 - A reviewer has no sandbox. It is told to change nothing, and Ravenseat refuses an edit it asks to make, but nothing stops it from
   writing without asking. OpenCode allows every tool by itself unless your own OpenCode settings say otherwise.

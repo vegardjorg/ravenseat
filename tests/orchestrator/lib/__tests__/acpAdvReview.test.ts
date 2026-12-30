@@ -67,7 +67,8 @@ function world({ config = {}, builders, host = 'claude', there = ['opencode'], l
     sessionAnswer: () => null,
     alive: () => true,
     append: (input: object) => ({ ...FLOG.makeRow(input), id: 'F-1' }),
-    resolve: (bin: string) => (there.includes(bin) ? { command: bin, pre: [] } : null),
+    // Antigravity's can be a whole path.
+    resolve: (bin: string) => (there.includes(path.basename(bin, '.exe')) ? { command: bin, pre: [] } : null),
     ...(builders ? { builders: () => builders } : {}),
   };
   /** The review as `xreview now` starts it from the settings, its run with this script, and the tick that joins the answers. */
@@ -102,12 +103,19 @@ describe('acceptance 1: a review by an ACP agent, with the chosen model and effo
     expect(at.o).toMatchObject({ command: 'opencode', args: ['acp'], cwd: path.join(w.folder, 'adv-review', 'AR-1') });
     expect(at.child.seen.find((m: any) => m.method === 'session/new').params.cwd).toBe(at.o.cwd);
     expect(at.o.env).toMatchObject({ [load('ownerWait.js').HELPER_RUN_ENV]: '1', VITEST: process.env.VITEST });
-    expect(at.asked.timeoutMs).toBe(AR.ANSWER_MIN * 60_000);
+    expect(at.asked.timeoutMs).toBe(30 * 60_000);
     expect(at.child.seen.find((m: any) => m.result?.outcome).result.outcome).toEqual({ outcome: 'selected', optionId: 'no' });
     const [{ text }] = at.child.seen.find((m: any) => m.method === 'session/prompt').params.prompt;
     expect(text).toMatch(/assignment-[a-z]+\.md and follow it.*read-only/s);
     expect(text).toContain('change no file');
     expect(w.run.state).toBe('answered');
+  });
+
+  it('Grok signs in with a key only when the agent is given that variable, and never runs with its full access here', () => {
+    const run = CL.clientFor('grok').reviewRun({ prompt: 'p', model: 'grok-x', effort: 'high' });
+    expect(run.args).not.toContain('--always-approve');
+    expect(run.talk.session({ XAI_API_KEY: 'fake-key' })).toMatchObject({ model: 'grok-x', effort: 'high', access: 'read-only', auth: { methodId: 'xai.api_key' } });
+    expect(run.talk.session({}).auth.methodId).toBe('cached_token');
   });
 
   it('another model or effort than the chosen one is said with the result, and a name that is a sentence is not repeated', async () => {
@@ -155,6 +163,7 @@ describe('acceptance 2: the company is the provider in provider/model', () => {
     ['anthropic/claude-x', 'Anthropic'],
     ['OpenAI/gpt-x', 'OpenAI'],
     ['google/gemini-x', 'Google'],
+    ['xai/grok-x', 'xAI'],
     ['openrouter/anthropic/claude-x', null], // a gateway: its first word is no company here, and nothing is guessed from the rest
     ['acme/big', null],
     ['big', null],
@@ -220,7 +229,10 @@ describe('acceptance 3: off by default, and never picked by itself', () => {
     expect(w.launched).toEqual([]);
     // A refusal names another agent that can do it: never this one.
     expect(AR.start(w.d, { by: 'command', agents: ['antigravity'], from: C(0) }).reason).toBe('antigravity is not installed');
-    expect(AR.chooseAgents(['opencode'], w.d.clients)).toMatchObject({ agents: ['opencode'], refused: [] });
+    // Grok is of one company, and an ACP agent as well: named only.
+    const grok = world({ config: on, host: 'codex', there: ['grok'] });
+    expect(AR.whoReads(grok.d).recommended).toBeNull();
+    expect(AR.chooseAgents(['opencode', 'grok'], w.d.clients)).toMatchObject({ agents: ['opencode', 'grok'], refused: [] });
     expect(AR.start(w.d, { by: 'command', agents: ['opencode'], from: C(0) }).ok).toBe(true);
     expect(w.launched).toEqual(['AR-1 opencode']);
   });
@@ -251,7 +263,7 @@ describe('a run with no answer is a missing one, with one plain reason', () => {
     ['it goes on when asked to stop, and is not waited for', { turn: [{ hang: true }], ignoresCancel: true, ignoresEof: true }],
   ])('the time limit: %s', async (_what, script) => {
     const w = await world({ config: route(), limit: 40 }).review(script);
-    expect(w.run).toMatchObject({ state: 'missing', reason: `no answer within ${AR.ANSWER_MIN} minutes` });
+    expect(w.run).toMatchObject({ state: 'missing', reason: 'no answer within 30 minutes' });
   });
 
   it('an answer in another form is kept as text for the one who judges', async () => {

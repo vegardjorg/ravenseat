@@ -110,10 +110,10 @@ const ROWS = Object.freeze([
   row('adversarialReview.everyCommits', 'review', 'integer', 'Commits between external reviews',
     'How many new commits on the base branch, merges included, start a review: 1 to 500. A lower number costs more agent runs.', { range: [1, 500] }),
   row('adversarialReview.agents', 'review', 'list', 'Agents for the external review',
-    'One or two of claude, codex, antigravity and opencode. With none chosen it is one of another provider than the one that built the code, and turning the review on says which; opencode is only used when you name it. With codex the code is sent to OpenAI, with antigravity to Google, with opencode to the provider of its model; ' +
+    'One or two of claude, codex and antigravity. With none chosen it is one of another provider than the one that built the code, and turning the review on says which. With codex the code is sent to OpenAI, with antigravity to Google; ' +
     'claude stays with the provider of this session when it leads the queue, else the code is sent to Anthropic. Files under privatePaths are left out of the package and secrets are ' +
     'masked, but the codex read-only sandbox can also read other files on this machine, .env files and privatePaths too. ' +
-    'antigravity and opencode run with full access and are told to change nothing: an instruction, not a block. `adversarial` in clientRoutes, where one agent can have a model and an effort, comes before this list.'),
+    'antigravity runs with full access and is told to change nothing: an instruction, not a block. `adversarial` in clientRoutes comes before this list.'),
   // The two below stand under More on the board: the three above are what to know first.
   // ADV-TRIGGERS-1. Friction: one or two agent runs per start and one wake-up with the list. Empty by default: it costs tokens.
   row('adversarialReview.starts', 'review', 'list', 'Other starts of an external review',

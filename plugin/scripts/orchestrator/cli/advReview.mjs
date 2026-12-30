@@ -132,7 +132,7 @@ export async function talk(command, args, { cwd, timeoutMs, envPass, talk: t, tr
     Object.assign(read, { text: e.text ?? '', failure: e.failure ?? null });
   };
   const env = { ...t.envDefaults, ...agentEnv([...envPass, ...(Array.isArray(pass) ? pass : [])]) };
-  const run = transport({ command, args, cwd, env, onEvent, session: t.session });
+  const run = transport({ command, args, cwd, env, onEvent, session: t.session(env) });
   const result = (code, tail) => ({ code, tail: String(tail ?? '').slice(-TAIL), timedOut, read, used, prompted });
   const timers = [setTimeout(() => {
     timedOut = !finished; // an answer that is whole counts, also when the agent is slow to end

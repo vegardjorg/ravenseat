@@ -222,9 +222,19 @@ describe('the effort of a choice on the Routing tab', () => {
     expect(row('build')).toContain('Not checked which effort levels Antigravity takes.');
     expect(row('review')).toContain('The effort chosen for Codex is wrong, so it uses its usual one');
     expect(row('issues')).toContain('Always medium.');
-    expect(row('adversarial')).toContain('No effort can be chosen for this review.');
-    for (const kind of ['issues', 'adversarial']) expect(p.byId(`routing-effort-${kind}`), kind).toBeNull();
-    expect(p.byId('routing-effort-findings').disabled).toBe(true); // no client chosen yet
+    expect(p.byId('routing-effort-issues')).toBeNull();
+    for (const kind of ['findings', 'adversarial']) expect(p.byId(`routing-effort-${kind}`).disabled, kind).toBe(true); // no client chosen yet
+  });
+
+  it('the external review: one agent takes a model and an effort, two take neither and the row says why', async () => {
+    const p = tab({ adversarialReview: { agents: ['codex'] } });
+    await choose(p, 'routing-effort-adversarial', 'high');
+    expect(JSON.parse(p.s.file)).toEqual({ clientRoutes: { adversarial: { client: 'codex', effort: 'high' } } });
+    expect(shown(p, 'adversarial')).toBe('high');
+    const two = tab({ adversarialReview: { agents: ['claude', 'codex'] } });
+    for (const what of ['model', 'effort']) expect(two.byId(`routing-${what}-adversarial`), what).toBeNull();
+    const row = two.main.all().find((n: El) => n.tagName === 'tr' && n['data-kind'] === 'adversarial')!.textContent;
+    expect(row).toContain('Choose one agent to set a model and an effort.');
   });
 });
 
