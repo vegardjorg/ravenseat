@@ -127,9 +127,9 @@ function reviewIdleItems(queue, { now = Date.now(), idleMin = 60, cli = 'ravense
       continue;
     }
     // HOLD-ANSWER-1: an answer that holds the merge ("Change it") gives its own next step in place of the merge. A fix
-    // round is the orchestrator's step, so its line stays an item; the owner's word is not.
+    // round, or an answer to read, is the orchestrator's step, so its line stays an item; the owner's word is not.
     const holds = C.mergeWaits(o, queue);
-    const fixFirst = holds.some((w) => w.why === 'change');
+    const fixFirst = holds.some((w) => w.why === 'change' || w.why === 'read');
     const heldText = holds.map((w) => C.mergeWaitText(w, o, queue, { cli })).join('; ');
     const since = idle == null ? '' : ` (untouched ${idle >= 120 ? `${Math.round(idle / 60)} h` : `${idle} min`})`;
     // An owner-question block (fix-round cap or plateau, a gate that could not run) asked before the next fix round or

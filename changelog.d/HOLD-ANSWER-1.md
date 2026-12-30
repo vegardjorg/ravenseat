@@ -1,1 +1,1 @@
-Fixed: a task whose merge waits on a "Merge it / Change it" question is no longer merged after the answer "Change it"; it waits for a fix round with a new commit, or for the owner to say merge.
+Fixed: a task whose merge waits on a "Merge it / Change it" question is merged automatically only after a clear yes; after "Change it" or any other answer it waits for a fix round with a new commit, or for "Merge it" as the answer.

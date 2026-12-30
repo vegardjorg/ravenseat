@@ -82,44 +82,57 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
 
     // The owner's words typed as the answer instead of picked: why it holds, or null when it merges.
     it.each([
+      ['1', null],
+      ['merge it', null],
+      ['Merge it.', null],
       ['2', 'change'],
-      ['2. Change it', 'change'],
-      ['2, make it blue', 'change'],
-      ['2 blue', 'change'],
-      ['(2) blue', 'change'],
-      ['option 2', 'change'],
-      ['change it, the button is wrong', 'change'],
-      ['"Change it" please', 'change'],
-      ['Change the button', 'change'],
-      ['fix the button first', 'change'],
-      ['3 blue', 'unreadable'],
-      ['-1', 'unreadable'],
-      ['1.5 px wider', 'unreadable'],
-      ['1. Change it', 'unreadable'],
-      ['1, after the button is blue', 'no'],
-      ['Merge it once the button is blue', 'no'],
-      ['1. Merge it', null],
-      ['1, thanks', null],
-      ['merge it, fix the rest later', null],
-      ['looks good, 2 small things for later', null],
+      ['change it', 'change'],
+      ['2. Change it', 'read'],
+      ['yes, change it', 'read'],
+      ['please change the button', 'read'],
+      ['I would go for 2', 'read'],
+      ['3', 'read'],
+      ['Merge it, but change the label first', 'read'],
+      ['1, but make the button blue first', 'read'],
+      ['Merge it when Kari has seen it', 'read'],
+      ['Merge it\nnot yet', 'read'],
+      ['fine by me', 'read'],
+      ['yes', 'read'],
+      ['som anbefalt', 'read'],
     ])('typed %j: %s', (answer, why) => {
       const q = answered({ answer });
       expect(C.mergeWaits(q.tasks[0], q).map((w: { why: string }) => w.why)).toEqual(why ? [why] : []);
+      // A fix round after the answer that has delivered another commit ends each of them.
+      expect(merges(round(q, T2))).toBe(true);
     });
 
-    it('the longest choice that fits is read, and only a condition makes a picked merge wait', () => {
-      const longer = ['Merge', 'Merge after a change', 'Change it'];
-      expect(merges(answered({ answer: 'merge after a change, please' }, longer))).toBe(false);
-      expect(merges(answered({ answer: 'merge, please' }, longer))).toBe(true);
+    it('a short plain yes merges only when the merge is what was recommended', () => {
+      const yes = (answer: string, recommendation: string) => {
+        const q = answered({ answer });
+        Object.assign(q.question.Q, { recommendation });
+        return merges(q);
+      };
+      for (const a of ['yes', 'Ja', 'som anbefalt', 'as recommended', 'ja, som anbefalt']) {
+        expect(yes(a, 'Merge it'), a).toBe(true);
+        expect(yes(a, 'Change it'), a).toBe(false);
+      }
+      for (const a of ['yes, change it', 'ja, men gjør den blå', 'yes (note: change it)']) expect(yes(a, 'Merge it'), a).toBe(false);
+    });
+
+    it('a picked choice that says more than merge waits; one that only leaves a fix for later does not', () => {
       expect(merges(answered({ choice: '1' }, ['Merge now, fix later', 'Change it']))).toBe(true);
-      for (const c of ['Merge after the fix', 'Merge once it is blue', 'Merge later', 'Do not merge until Friday'])
-        expect(merges(answered({ choice: '1' }, [c, 'Merge it']))).toBe(false);
+      expect(merges(answered({ choice: '1' }, ['Merge it, fix the rest later', 'Change it']))).toBe(true);
+      for (const c of ['Merge, but change the label first', 'Merge after the fix', 'Merge later', 'Do not merge until Friday'])
+        expect(merges(answered({ choice: '1' }, [c, 'Merge it'])), c).toBe(false);
     });
 
-    it('an answer without such choices merges as today: free text, and a question that offers neither', () => {
-      expect(merges(answered({ answer: 'fine by me' }))).toBe(true);
+    it('a question that offers no merge and no change takes any answer; one with a change takes a pick of another choice', () => {
       expect(merges(answered({ choice: '2' }, ['Approve', 'Hold']))).toBe(true);
+      expect(merges(answered({ answer: 'fine by me' }, ['Approve', 'Hold']))).toBe(true);
       expect(merges(answered({ answer: 'yes' }, null))).toBe(true);
+      expect(merges(answered({ choice: '1' }, ['Approve', 'Change it']))).toBe(true);
+      expect(merges(answered({ answer: 'Merge it' }, ['Approve', 'Change it']))).toBe(true); // what the hold line says to type
+      for (const answer of ['2', '2. Change it', 'blue']) expect(merges(answered({ answer }, ['Approve', 'Change it'])), answer).toBe(false);
     });
 
     it('a new tip from a round for a fresh context does not end the hold; the fix round after it does, once it has delivered', () => {
@@ -188,6 +201,9 @@ describe('merge_waiting_on pure rules (SEAM-2)', () => {
       const { taskHolds } = await import('../../../../plugin/scripts/orchestrator/cli/runOnce.mjs');
       const [held] = taskHolds(answered({ choice: '2' }), ['T']);
       expect(held.reason).toMatch(/"Change it".* resume T --reason fix .* resolve Q --choice 1 .*skipped by auto-merge/);
+      const words = answered({ answer: 'yes, change it' });
+      expect(stops(words)).toEqual([{ id: 'T', reason: 'held by owner question(s) Q (answered "yes, change it": read the answer)' }]);
+      expect(taskHolds(words, ['T'])[0].reason).toMatch(/read the answer to Q: "yes, change it".* resume T --reason fix .* resolve Q --choice 1 .*skipped by auto-merge/);
     });
 
     it('the board and the review hold show the hold, not an answered question', () => {
@@ -336,6 +352,7 @@ describe('ravenseat merge honours merge_waiting_on and waiting_on end-to-end (SE
       tasks: queue.tasks,
       after: (q) => {
         q.tasks[0].attempts = [{ id: 'a1', state: 'ended', delivered_sha: tip }];
+        q.tasks[0].gate_check = { tip, ok: true }; // so only the question keeps it out of a batch plan
       },
     });
     const configFile = path.join(folder, 'queue.config.json');

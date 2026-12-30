@@ -65,6 +65,7 @@ describe('HF-FLOW-A: merge hold and re-entry conflicts', () => {
     expect(line('Change it', { blocks: [{ code: 'gate-red', from: OLD }] }).items[0]).toMatch(/^STUCK A .*It is held from merging: .*"Change it"/);
     expect(line('Change it', { blocks: [qBlock(['Q'])] }).items[0]).toMatch(/^RESUME A .*resume A --reason fix/);
     expect(line('Do not merge')).toEqual({ items: [], display: [expect.stringMatching(/^IDLE A .*held from merging: .*"Do not merge"/)] });
+    expect(line('looks good, but make it blue')).toEqual({ items: [expect.stringMatching(/^IDLE A .*read the answer to Q: "looks good, but make it blue".* resume A --reason fix /)], display: [] });
     expect(line('Merge it').items[0]).toMatch(/^IDLE A .*nothing open on it.*ravenseat merge A/);
   });
 

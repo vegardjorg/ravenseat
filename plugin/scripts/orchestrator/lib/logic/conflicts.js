@@ -527,46 +527,12 @@ function blockers(o, tasks, resolved = []) {
 // HOLD-ANSWER-1: whoever asks writes the choices of a merge question, so what a label means is read here and nowhere else.
 /** Has the question a choice about merging at all? */
 const MERGE_WORD = /^merge\b/i;
-/** It says merge now: "Merge it", "Merge now, fix later". With a condition ("Merge after a change", "Merge later") it does not. */
-const SAYS_MERGE = /^merge\b(?!(?: it)? later\b)(?!.*\b(?:after|once|until|when|if|unless|not (?:yet|now))\b)/is;
+/** The whole text says merge and nothing more: "Merge it", "Merge now, fix later". A list of what passes: any other word holds. */
+const PLAIN_MERGE = /^merge(?: it)?(?: now)?(?:,? (?:and )?fix (?:it |the rest )?later)?[.!]?$/i;
 /** Has the question a choice that asks for a change ("Change it", "Fix it first")? */
 const CHANGE_CHOICE = /^(?:change|fix)(?: it\b|$)/i;
-/** The answer to such a question asks for a change. */
+/** The picked choice of such a question asks for a change. */
 const ASKS_CHANGE = /^(?:change|fix)\b/i;
-/** What may stand before the first word of a typed answer: `"Change it"`, `(2)`, `#2`. */
-const OPENING = /^[\s"'`“”„‘’«»([{#*]+/;
-const LEADING_NUMBER = /^(?:(?:option|choice|number|nr)\.?\s*#?)?(-?\d+)/i;
-
-/** The longest choice that `text` starts with, as whole words, or null. */
-function leadingChoice(choices, text) {
-  const t = text.toLowerCase();
-  const hits = choices.filter((c) => c && t.startsWith(c.toLowerCase()) && !/^[\p{L}\p{N}]/u.test(text.slice(c.length)));
-  return hits.sort((x, y) => y.length - x.length)[0] ?? null;
-}
-
-/**
- * What an answer says to a question with choices; the first row that fits:
- *   a choice's number or text alone     that choice
- *   a choice's text, then more words    that choice (the longest one that fits)
- *   a number, then more words           that choice ("2. blue", "option 2"); no such choice, or another one named: unreadable
- *   change, fix or merge as first word  the answer itself
- *   anything else                       null: free text
- * @returns {{ choice: string|null, all: string }|null} all: the choice with the words after it; choice null: unreadable
- */
-function readAnswer(choices, said) {
-  const picked = require('./questions.js').pickChoice({ choices }, said).choice;
-  if (picked) return { choice: picked, all: picked };
-  const text = said.replace(OPENING, '');
-  const label = leadingChoice(choices, text);
-  if (label) return { choice: label, all: text };
-  const m = LEADING_NUMBER.exec(text);
-  if (!m) return ASKS_CHANGE.test(text) || MERGE_WORD.test(text) ? { choice: text, all: text } : null;
-  const choice = choices[Number(m[1]) - 1];
-  const rest = text.slice(m[0].length);
-  const other = leadingChoice(choices, rest.replace(/^[^\p{L}\p{N}]+/u, ''));
-  if (!choice || /^(?:[.,/-]\d|\p{L})/u.test(rest) || (other && other !== choice)) return { choice: null, all: said };
-  return { choice, all: choice + rest };
-}
 
 /**
  * Has a fix round that started after `at` delivered? Its entry or its agent's start is later than `at`, and the received
@@ -582,11 +548,11 @@ function fixedSince(o, at, now) {
 }
 
 /**
- * Why an answered question still holds the merge, or null when the answer lets it through. Free text, and a question
- * with neither choice, let it through. "Change it" holds until a fix round that started after the answer has delivered
- * another commit than the one the answer was given for (`tips`, written by questions.js resolve); any other choice beside
- * a merge choice holds until the owner says merge. What cannot be read holds.
- * @returns {{ why: 'change'|'no'|'unreadable', choice: string|null }|null}
+ * Why an answered question still holds the merge, or null. A question with neither a merge nor a change choice takes any
+ * answer. Else only a clear yes passes: the picked or typed plain merge, or a short plain yes when that is recommended.
+ * Every other answer holds until a fix round begun after it has delivered another commit than the one it was given for
+ * (`tips`, from questions.js resolve); a picked refusal ("Do not merge") holds until the owner says merge.
+ * @returns {{ why: 'change'|'read'|'no'|'unreadable', choice: string|null }|null} choice: the pick, or the words to read
  */
 function answerHold(o, sp, queue, tip) {
   // Work from another machine has its own stop (lib/machineHold.js mergeStop), which no new tip ends.
@@ -596,20 +562,24 @@ function answerHold(o, sp, queue, tip) {
   const asksMerge = choices.some((c) => MERGE_WORD.test(c));
   if (q && !asksMerge && !choices.some((c) => CHANGE_CHOICE.test(c))) return null;
   const r = queue?.resolutions?.[sp];
-  const said = typeof r?.answer === 'string' ? r.answer.trim().replace(/ \(note: .*\)$/s, '') : '';
-  if (!q) return SAYS_MERGE.test(said) ? null : { why: 'unreadable', choice: null };
+  const said = typeof r?.answer === 'string' ? r.answer.trim() : '';
+  // The form a pick with a note is stored in (questions.js choiceAnswer): the pick decides.
+  const main = said.replace(/ \(note: .*\)$/s, '');
+  if (!q) return PLAIN_MERGE.test(main) ? null : { why: 'unreadable', choice: null };
   if (!said) return { why: 'unreadable', choice: null };
-  const read = readAnswer(choices, said);
-  if (!read || SAYS_MERGE.test(read.all)) return null;
-  if (read.choice == null) return { why: 'unreadable', choice: null };
-  // A merge choice held by the words after it is shown with them; an answer in the owner's own words is cut to one line.
-  const choice = cutText(SAYS_MERGE.test(read.choice) ? read.all : read.choice, 80).replace(/\s+/g, ' ');
-  if (!ASKS_CHANGE.test(read.choice)) return asksMerge ? { why: 'no', choice } : null;
+  const { pickChoice, isRecommendedChoice } = require('./questions.js');
+  const picked = pickChoice({ choices }, main).choice;
+  const meant = picked ?? (require('../doneCheck.js').plainYes(said) ? choices.find((c) => isRecommendedChoice(q, c)) : null) ?? main;
+  if (PLAIN_MERGE.test(meant)) return null;
+  if (!asksMerge && choices.includes(meant) && !ASKS_CHANGE.test(meant)) return null;
+  const choice = cutText((picked ?? said).replace(/\s+/g, ' '), 80);
+  if (picked && !MERGE_WORD.test(picked) && !ASKS_CHANGE.test(picked)) return { why: 'no', choice };
   const asked = r.tips?.[o.id];
   const at = msOf(r.time);
   if (typeof asked !== 'string' || !asked || !Number.isFinite(at)) return { why: 'unreadable', choice };
   const now = require('../batchMerge.js').receivedTip(o);
-  return now && now !== asked && tip !== asked && fixedSince(o, at, now) ? null : { why: 'change', choice };
+  if (now && now !== asked && tip !== asked && fixedSince(o, at, now)) return null;
+  return { why: picked && ASKS_CHANGE.test(picked) ? 'change' : 'read', choice };
 }
 
 /**
@@ -618,7 +588,7 @@ function answerHold(o, sp, queue, tip) {
  * decision 08.12). Takes the queue, not its `resolved` ids: an id does not say what was answered, so ids alone hold.
  * @param {object} o the task @param {{ question?: object, resolved?: string[], resolutions?: object }} queue
  * @param {{ tip?: string|null }} [x] the commit about to be merged, when the caller has it
- * @returns {{ id: string, why: 'open'|'change'|'no'|'unreadable', choice: string|null }[]}
+ * @returns {{ id: string, why: 'open'|'change'|'read'|'no'|'unreadable', choice: string|null }[]}
  */
 function mergeWaits(o, queue, { tip = null } = {}) {
   const resolved = new Set(Array.isArray(queue) || queue instanceof Set ? queue : (queue?.resolved ?? []));
@@ -639,19 +609,22 @@ function mergeWaitingOn(o, queue, x) {
 function mergeWaitName(w) {
   if (w.why === 'open') return w.id;
   if (w.why === 'unreadable') return `${w.id} (its answer, or the commit it was for, cannot be read)`;
-  return `${w.id} (answered "${w.choice}"${w.why === 'change' ? ': a fix round first' : ''})`;
+  return `${w.id} (answered "${w.choice}"${{ change: ': a fix round first', read: ': read the answer' }[w.why] ?? ''})`;
 }
 
 /** One of mergeWaits as a sentence part with the commands that end it. `queue` gives the number of the merge choice. */
 function mergeWaitText(w, o, queue, { cli = 'ravenseat' } = {}) {
   if (w.why === 'open') return `owner question ${w.id} is open (${cli} resolve ${w.id} --answer "<answer>")`;
   const choices = queue?.question?.[w.id]?.choices;
-  const n = Array.isArray(choices) ? choices.findIndex((c) => SAYS_MERGE.test(c)) + 1 : 0;
-  const yes = `the owner says merge (${cli} resolve ${w.id} ${n ? `--choice ${n}` : '--answer "Merge it"'} --by owner ${require('../ownedFilesAdd.js').OWNER_SAID})`;
-  if (w.why === 'unreadable') return `the answer to ${w.id}, or the commit it was given for, cannot be read, so it waits until ${yes}`;
+  const n = Array.isArray(choices) ? choices.findIndex((c) => PLAIN_MERGE.test(c)) + 1 : 0;
+  const record = `${cli} resolve ${w.id} ${n ? `--choice ${n}` : '--answer "Merge it"'} --by owner ${require('../ownedFilesAdd.js').OWNER_SAID}`;
+  const yes = `the owner says merge (${record})`;
+  if (w.why === 'unreadable') return `the answer to ${w.id}${w.choice ? ` ("${w.choice}")` : ''}, or the commit it was given for, cannot be read, so it waits until ${yes}`;
   const said = `the owner answered "${w.choice}" to ${w.id}, so it waits until`;
   if (w.why === 'no') return `${said} ${yes}`;
-  return `${said} a fix round has delivered a new commit (${cli} resume ${o.id} --reason fix --answer "<what to change>") or ${yes}`;
+  const fix = `a fix round has delivered a new commit (${cli} resume ${o.id} --reason fix --answer "<what to change>")`;
+  if (w.why === 'read') return `read the answer to ${w.id}: "${w.choice}" is no plain yes to the merge, so it waits until ${fix} or, when it means merge, until that is recorded (${record})`;
+  return `${said} ${fix} or ${yes}`;
 }
 
 /** id → task (from the index when it applies; otherwise a new map). */

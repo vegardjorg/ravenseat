@@ -13,7 +13,7 @@
 //   - Never uses --force, --allow-partial or --by owner. merge.autoAgreed (lib/autoAgreed.js) changes nothing here:
 //     its partial-auto merge is for an attended merge only.
 //   - Never merges tasks with delivered_partial, open blockers, unresolved waiting_on / merge_waiting_on, or an answer
-//     that asks for a change (logic/conflicts.js mergeWaits).
+//     that is no clear yes to the merge (logic/conflicts.js mergeWaits).
 //   - Single-tick lock uses lib/queueLock.js (token with pid + nonce, created with wx; pidIdentity.holderAlive), so dead
 //     holders are taken over by exactly one tick, and a release never removes another tick's lock (RACE-2).
 //   - Every step runs through lib/treeRun.js runBounded with a limit derived from the gate budget, so a step over its

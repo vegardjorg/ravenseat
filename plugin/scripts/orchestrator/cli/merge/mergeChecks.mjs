@@ -984,7 +984,7 @@ export async function mergeChecks() {
     // count any answer: "Do not merge", or an answer that is not the owner's, closes the question and must still stop.
     const machine = require('./lib/machineHold.js').mergeStop(o, read(), { cli: CLI });
     if (machine) die(`STOP: ${machine}. Nothing was done.`);
-    // SEAM-2: hold the merge on a merge_waiting_on question that is open or whose answer asks for a change (plain
+    // SEAM-2: hold the merge on a merge_waiting_on question that is open or whose answer is no clear yes (plain
     // waiting_on holds starts only).
     const waits = mergeWaitsText(o, trackTip);
     if (waits) die(`STOP: ${id} is held from merging: ${waits}. Then ${CLI} merge ${id}. Nothing was done.`);

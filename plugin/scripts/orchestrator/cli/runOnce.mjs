@@ -91,7 +91,7 @@ function blockStep(queue, o, block, open) {
  * Why a tick leaves one task alone, or null: the owner's hold (pulse-check --hold), a park, also one the queue made itself
  * (FAULT-HOLD-1), `pause --merges --task` (MERGE-HOLD-TASK-1, cli/projects.mjs taskMergeHold), a partial delivery, an open
  * blocker, work from another machine without the owner's yes (MACH-MERGE-1), an open owner question or an answer that
- * asks for a change (HOLD-ANSWER-1). The first that applies. Every task lib/supervisor.js findReadyToMerge leaves out
+ * is no clear yes (HOLD-ANSWER-1). The first that applies. Every task lib/supervisor.js findReadyToMerge leaves out
  * has a reason here (tested), so none is skipped without a line.
  */
 function holdReason(queue, o) {
