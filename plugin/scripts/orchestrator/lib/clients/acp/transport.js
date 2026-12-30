@@ -4,8 +4,9 @@
 //
 // An adapter names acpLines as `builder.transport` and `helper.transport`, and ./events.js readEvent as its reader. The rules
 // come from what other clients ran into: a deadline on every step before the prompt, an answer to every request, allow once
-// and never always, and no run on another model than the one asked for. Reviews have no sandbox here: an agent can act
-// without asking, so a refused edit is a second line and not a wall.
+// and never always, no sign-in chosen for the user, and no prompt to another model than the one asked for. An agent that goes
+// over to another model or effort during the prompt keeps its work, and the change is told on (`changed`). Reviews have no
+// sandbox here: an agent can act without asking, so a refused edit is a second line and not a wall.
 // Protocol: https://agentclientprotocol.com/protocol/v1/ (read 2026-12-30). Tested in lib/__tests__/acpTransport.test.ts (no
 // process) and __tests__/clientRunner.e2e.test.ts, with a fake agent. No real agent has been run through it yet.
 // =============================================================
@@ -28,6 +29,8 @@ const CLOSE_MS = 3000;
 const KILL_MS = 10_000;
 /** How many of the values an agent offers are named in a reason. */
 const NAMED = 8;
+/** How many changes of model and effort during one prompt are kept. The model and effort that are recorded are always the latest. */
+const MAX_CHANGES = 10;
 
 const STOPS = Object.freeze({
   max_tokens: 'the agent stopped at its token limit',
@@ -38,6 +41,9 @@ const STOPS = Object.freeze({
 
 /** A name or value from the agent in one of our reasons: on one line and short. */
 const plain = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+
+/** What an agent offers, in a reason: the first ones by name. */
+const offered = (list) => `It offers: ${list.slice(0, NAMED).map(plain).join(', ') || 'nothing'}${list.length > NAMED ? ` and ${list.length - NAMED} more` : ''}`;
 
 /** An error with a reason for the user and, when it has one, a word of lib/clientRunner.js FAILURES. */
 const refused = (text, failure = 'unfinished') => Object.assign(new Error(text), { failure });
@@ -61,12 +67,13 @@ const valuesOf = (option) => (Array.isArray(option.options) ? option.options : [
 
 /**
  * The answer to a permission request: { outcome } for the agent and { allow, item, option } for the log. A review refuses a
- * call that changes files. Only the "once" options are used: "always" would change the user's own settings. No such option,
+ * call that changes files, by its kind or because it shows a diff. Only the "once" options are used: "always" would change the user's own settings. No such option,
  * or a run that is ending: cancelled.
  */
 function decide({ toolCall, options }, { access, kindOf, ending }) {
   const kinds = [toolCall?.kind, kindOf(toolCall?.toolCallId)];
-  const allow = access === 'full' || !kinds.some((k) => E.EDITS.has(k));
+  const edits = kinds.some((k) => E.EDITS.has(k)) || [toolCall?.content].flat().some((c) => c?.type === 'diff');
+  const allow = access === 'full' || !edits;
   const want = allow ? 'allow_once' : 'reject_once';
   const option = ending ? null : (Array.isArray(options) ? options : []).find((o) => o?.kind === want && o.optionId != null);
   const item = String(kinds.find((k) => typeof k === 'string') ?? 'unknown').slice(0, 40);
@@ -95,6 +102,8 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
   let lastId = 0;
   let sessionId = null;
   let options = [];
+  let using = {}; // the model and effort the agent said last during the prompt
+  const changed = [];
   let prompting = false;
   let stopping = false;
   let over = false; // the end event was given
@@ -134,8 +143,28 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
     drop(p.timer);
     p.done(error, result);
   };
-  /** A step before the prompt: it has a deadline. */
-  const step = (method, params) => new Promise((resolve, reject) => request(method, params, (e, r) => (e ? reject(e) : resolve(r)), stepMs));
+  /** A step before the prompt: it has a deadline. `take` gets the answer at once, before a message that lies right behind it. */
+  const step = (method, params, take = () => {}) =>
+    new Promise((resolve, reject) =>
+      request(method, params, (e, r) => {
+        if (e) return reject(e);
+        take(r);
+        return resolve(r);
+      }, stepMs));
+
+  const valuesNow = () => ({ model: E.valueIn(options, 'model', modelOption), effort: E.valueIn(options, 'effort', effortOption) });
+  /** What the runners record: the model and effort in use, and what changed during the prompt when something did. */
+  const inUse = () => ({ ...valuesNow(), ...(changed.length ? { changed: [...changed] } : {}) });
+  /** Notes a model or effort that is another one than before. The first one an agent ever says is no change. */
+  const noteChange = () => {
+    for (const [what, to] of Object.entries(valuesNow())) {
+      const from = using[what];
+      if (to === from) continue;
+      using[what] = to;
+      const known = from !== null || changed.some((c) => c.what === what);
+      if (known && changed.length < MAX_CHANGES) changed.push({ what, from: from && plain(from), to: to && plain(to) });
+    }
+  };
 
   /** Gives the end event, once. */
   const conclude = (e) => {
@@ -179,11 +208,15 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
       if (isNew) said.toolStarted();
       if (kind === 'agent_message_chunk') said.say(u);
     }
-    if (kind === 'config_option_update' && Array.isArray(u.configOptions)) options = u.configOptions;
+    const isConfig = kind === 'config_option_update' && Array.isArray(u.configOptions);
+    if (isConfig) {
+      options = u.configOptions;
+      if (prompting && !over) noteChange();
+    }
     // A text comes in very many pieces, and the event log needs only the first of a row. The cost can come after the answer.
     const again = kind === lastKind && /_chunk$/.test(String(kind));
     lastKind = kind;
-    if (!again && (!over || kind === 'usage_update')) onEvent({ type: 'update', update: u });
+    if (!again && (!over || kind === 'usage_update')) onEvent({ type: 'update', update: u, ...(isConfig ? { inUse: inUse() } : {}) });
   };
 
   const run = lineProcess({
@@ -219,17 +252,12 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
     if (!option) throw refused(`the agent offers no choice of ${what}, so ${plain(value)} cannot be set`);
     if (option.currentValue === value) return;
     const offers = valuesOf(option);
-    if (!offers.includes(value)) {
-      const list = offers.slice(0, NAMED).map(plain).join(', ');
-      throw refused(`the agent does not offer the ${what} ${plain(value)}. It offers: ${list || 'nothing'}${offers.length > NAMED ? ` and ${offers.length - NAMED} more` : ''}`);
-    }
-    let r;
+    if (!offers.includes(value)) throw refused(`the agent does not offer the ${what} ${plain(value)}. ${offered(offers)}`);
     try {
-      r = await step('session/set_config_option', { sessionId, configId: option.id, value });
+      await step('session/set_config_option', { sessionId, configId: option.id, value }, (r) => (options = Array.isArray(r?.configOptions) ? r.configOptions : []));
     } catch (e) {
       throw refused(`the ${what} ${plain(value)} could not be set: ${e.message}`, e.failure);
     }
-    options = Array.isArray(r?.configOptions) ? r.configOptions : [];
   };
   const check = (what, value, id) => {
     const now = E.optionOf(options, what, id)?.currentValue;
@@ -254,30 +282,31 @@ function acpLines({ session = {}, onEvent, stepMs = STEP_MS, cancelMs = CANCEL_M
       if (listed && !canUse(listed)) throw refused(`the sign-in ${plain(auth.methodId)} needs a person`, 'not-signed-in');
       await signIn(auth.methodId, auth._meta);
     }
-    const open = () => step('session/new', { cwd: o.cwd, mcpServers: [], ...(meta ? { _meta: meta } : {}) });
-    let opened;
     try {
-      opened = await open();
+      await step('session/new', { cwd: o.cwd, mcpServers: [], ...(meta ? { _meta: meta } : {}) }, (r) => {
+        sessionId = typeof r?.sessionId === 'string' && r.sessionId ? r.sessionId : null;
+        options = Array.isArray(r?.configOptions) ? r.configOptions : [];
+      });
     } catch (e) {
-      const method = e.failure === 'not-signed-in' && !auth?.methodId ? methods.find(canUse) : null;
-      if (!method) throw refused(`the agent opened no session: ${e.message}`, e.failure);
-      await signIn(method.id);
-      opened = await open();
+      // Which account or key is used is the user's choice, and a sign-in can open a browser: none is ever picked here.
+      if (e.failure === 'not-signed-in' && !auth?.methodId) {
+        throw refused(`the agent needs a sign-in, and Ravenseat chooses none for you. ${offered(methods.map((m) => (canUse(m) ? m.id : `${plain(m.id)} (in a ${plain(m.type)})`)))}`, 'not-signed-in');
+      }
+      throw refused(`the agent opened no session: ${e.message}`, e.failure);
     }
-    if (typeof opened?.sessionId !== 'string' || !opened.sessionId) throw refused('the agent opened a session without an id');
-    sessionId = opened.sessionId;
-    options = Array.isArray(opened.configOptions) ? opened.configOptions : [];
-    onEvent({ type: 'session', sessionId, model: E.modelIn(options, modelOption) });
+    if (!sessionId) throw refused('the agent opened a session without an id');
+    onEvent({ type: 'session', sessionId, inUse: inUse() });
 
     // The model first: it can change which efforts there are. Both are read back last, since one can change the other.
     if (model) await choose('model', model, modelOption);
     if (effort) await choose('effort', effort, effortOption);
     if (model) check('model', model, modelOption);
     if (effort) check('effort', effort, effortOption);
-    if (model || effort) onEvent({ type: 'config', model: E.modelIn(options, modelOption) });
+    if (model || effort) onEvent({ type: 'config', inUse: inUse() });
 
     if (stopping || over) return;
     prompting = true;
+    using = valuesNow();
     lastKind = null;
     request('session/prompt', { sessionId, prompt: [{ type: 'text', text: input }] }, (e, r) => {
       if (over) return;

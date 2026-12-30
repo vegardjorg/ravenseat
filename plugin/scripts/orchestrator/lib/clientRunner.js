@@ -50,7 +50,8 @@
 // gives what the line that the builder was launched says about them; `placed` (path -> exact text) names the files settingsWhy
 // lets through there though the main checkout has none (AGY-HOST-SETUP-1). `envDefaults` (optional; a `helper` can have it too): variables
 // the client gets when they are not set here (COMPACT-CLIENTS-1). `transport` (optional; a `helper` can have it too): the function
-// used in place of jsonLines. What command() gives besides args and input reaches it as `session`.
+// used in place of jsonLines. What command() gives besides args and input reaches it as `session`. Its readEvent may also give
+// `effort` and `changed` (which model or effort the agent went over to during the work: changesText).
 //
 // A client that cannot commit (its sandbox keeps .git closed) leaves its work in the worktree: after a clean end with no new
 // commit commitWork commits the task's own files, so receive finds a commit. The runner never commits after a run that failed.
@@ -522,6 +523,38 @@ function errorTail(texts) {
   }
 }
 
+/** A model or effort as an agent names one: a single word. Anything else could be a sentence meant for whoever reads the line. */
+const VALUE_NAME = /^[A-Za-z0-9][\w.:/@+[\]-]{0,79}$/;
+const CHANGES_SAID = 3;
+
+/**
+ * What the `changed` of a finish or state file says, for a wake line, or null for no change: which model or effort the agent
+ * went over to while it worked (clients/acp/transport.js). The names are the agent's own, so one that is no plain name, or
+ * looks like a secret, is left out of the line and `file` is named.
+ * @param {any} list { what: 'model'|'effort', from: string|null, to: string|null }[]
+ * @param {string} file the file it was read from
+ */
+function changesText(list, file) {
+  let hidden = false;
+  const name = (v) => {
+    if (v == null) return 'an unknown one';
+    try {
+      if (typeof v === 'string' && VALUE_NAME.test(v) && require('./askBundle.js').redact(v).text === v) return v;
+    } catch {
+      /* error-ignored: a name that could not be checked for a secret is not printed */
+    }
+    hidden = true;
+    return 'a name only the file has';
+  };
+  const parts = ['model', 'effort'].flatMap((what) => {
+    const rows = [list].flat().filter((c) => c?.what === what);
+    if (!rows.length) return [];
+    const more = rows.length - CHANGES_SAID;
+    return [`its ${what} from ${name(rows[0].from)} to ${rows.slice(0, CHANGES_SAID).map((c) => name(c.to)).join(' to ')}${more > 0 ? ` and ${more} more` : ''}`];
+  });
+  return parts.length ? `the agent changed ${parts.join(' and ')} during the work${hidden ? `, see changed in ${file}` : ''}` : null;
+}
+
 // ---- One run -------------------------------------------------------------------------------------------------------------
 
 /** The reasons a client may give itself for a run that failed (`failure`), in our own words. Any other word is not used. */
@@ -652,7 +685,7 @@ async function runBuilder(p, { adapter, program, transport = adapter.builder.tra
     }
   };
 
-  const seen = { client: null, model: null, session: null, cost: null, usage: null, denials: null, success: false, failure: null, error: null, text: null, shown: false };
+  const seen = { client: null, model: null, effort: null, changed: null, session: null, cost: null, usage: null, denials: null, success: false, failure: null, error: null, text: null, shown: false };
   let ended = null;
   let startError = false;
   let runnerError = false;
@@ -681,7 +714,7 @@ async function runBuilder(p, { adapter, program, transport = adapter.builder.tra
     }
     log('client_event', e.log, false);
     if (e.prompted) log('prompt_sent', prompt);
-    for (const k of ['model', 'session', 'cost', 'usage', 'denials', 'error']) if (e[k] != null) seen[k] = e[k];
+    for (const k of ['model', 'effort', 'changed', 'session', 'cost', 'usage', 'denials', 'error']) if (e[k] != null) seen[k] = e[k];
     if (e.permission) log('permission', line.permission(e.permission));
     // Fails closed: the session must have given its client's proofs before its first own turn, and before any success.
     if (proves.every((x) => e[x] === true)) seen.shown = true;
@@ -773,6 +806,8 @@ async function runBuilder(p, { adapter, program, transport = adapter.builder.tra
     client: adapter.id,
     provider: null, // which service answered is not in the output
     model: seen.model,
+    ...(adapter.builder.transport ? { effort: seen.effort } : {}), // only such a client says which effort it used
+    ...(seen.changed ? { changed: seen.changed } : {}),
     cost_usd: seen.cost,
     cost_includes_subagents: null, // not said by the client
     usage: seen.usage,
@@ -918,7 +953,9 @@ function readFinish(file, taskId, attemptId) {
   const fits =
     r?.schema === RUN_SCHEMA && r.task_id === taskId && r.attempt_id === attemptId && Object.hasOwn(OUTCOMES, String(r.outcome)) && r.done === (r.outcome === 'done');
   if (!fits) return { done: false, outcome: 'unreadable', code: null, commits: null, at: stampOf(file) };
+  const changed = changesText(r.changed, file);
   return {
+    ...(changed ? { changed } : {}),
     done: r.done, outcome: r.outcome, code: Number.isInteger(r.exit_code) ? r.exit_code : null, commits: num(r.commits), at: str(r.finished_at),
     ahead: num(r.ahead), uncommitted: r.uncommitted === true, wrote: str(r.report_status) !== null, says: str(r.error_tail) !== null, // only that there is a text, never the text
     ...(r.outcome === 'quota' && str(r.limit_until) ? { limitUntil: r.limit_until } : {}), // judged as a time only (usageLimit.js waitsUntil)
@@ -998,6 +1035,7 @@ function endText(r, now = Date.now()) {
     r.outcome === 'crashed' && r.code !== null ? `exit code ${r.code}` : null,
     r.commits > 0 ? `${r.commits} new commit${r.commits === 1 ? '' : 's'}` : null,
     r.uncommitted ? 'uncommitted work in its worktree' : null,
+    r.changed ?? null,
     r.says ? `its error text: error_tail in ${r.file}` : null,
   ].filter(Boolean);
   return `${OUTCOMES[r.outcome]}${more.length ? ` (${more.join(', ')})` : ''}`;
@@ -1090,6 +1128,7 @@ module.exports = {
   lineProcess,
   jsonLines,
   errorTail,
+  changesText,
   verdict,
   runBuilder,
   launchRun,

@@ -5,7 +5,7 @@
 //
 // The script: `initialize`, `authenticate`, `session`, `set` say how a step is answered: 'silent', 'die', { error } or fields
 // for the result. `needsAuth`: no session before a sign-in. `config`: the session's options; `keeps`: ids of options that stay as
-// they are when set. `turn`: the steps of the prompt (see turn below), then `promptError` or `stop` (end_turn when left out).
+// they are when set; `afterSet`: the options an update names right behind the answer to a set. `turn`: the steps of the prompt (see turn below), then `promptError` or `stop` (end_turn when left out).
 // `ignoresCancel`, `ignoresEof`: it goes on. `note`: a file that gets the pid.
 // =============================================================
 'use strict';
@@ -79,7 +79,9 @@ function agent(s, { out, exit }) {
       const option = config.find((o) => o.id === configId);
       if (!s.set && !(s.keeps ?? []).includes(configId)) option.currentValue = value;
       if (s.effortsOf?.[value]) config.find((o) => o.id === 'effort').options = s.effortsOf[value].map((v) => ({ value: v, name: v }));
-      answer(id, s.set, { configOptions: config });
+      if (!s.afterSet) return answer(id, s.set, { configOptions: config });
+      // Both in one piece, so the reader has them in the same turn.
+      return out([{ id, result: { configOptions: config } }, { method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate: 'config_option_update', configOptions: s.afterSet } } }].map((m) => `${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`).join(''));
     },
     'session/prompt'(id) {
       promptId = id;

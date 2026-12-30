@@ -50,9 +50,9 @@ function collect() {
   };
 }
 
-/** The model an agent says it uses: the current value of its model option, or null. */
-function modelIn(options, id = null) {
-  const o = optionOf(options, 'model', id);
+/** The model or the effort an agent says it uses: the current value of that option, or null. */
+function valueIn(options, what, id = null) {
+  const o = optionOf(options, what, id);
   return typeof o?.currentValue === 'string' && o.currentValue ? o.currentValue : null;
 }
 
@@ -77,7 +77,8 @@ function costOf(cost) {
   return cost?.currency === 'USD' && Number.isFinite(cost.amount) && cost.amount >= 0 ? cost.amount : null;
 }
 
-function readUpdate(u) {
+/** `inUse`: what ./transport.js says of the options, since only it knows the ids the adapter names and what was in use before. */
+function readUpdate(u, inUse) {
   const log = { kind: word(u?.sessionUpdate) };
   switch (u?.sessionUpdate) {
     case 'agent_message_chunk':
@@ -92,7 +93,7 @@ function readUpdate(u) {
       return { log: { ...log, used: count(u.used), size: count(u.size) }, cost: costOf(u.cost) };
     }
     case 'config_option_update':
-      return { log, model: modelIn(u.configOptions) };
+      return { log, ...inUse };
     default:
       return { log };
   }
@@ -106,15 +107,15 @@ function readUpdate(u) {
 function readEvent(raw) {
   switch (raw?.type) {
     case 'session':
-      return { log: { kind: 'session' }, session: raw.sessionId, model: raw.model };
+      return { log: { kind: 'session' }, session: raw.sessionId, ...raw.inUse };
     case 'config':
-      return { log: { kind: 'config' }, model: raw.model };
+      return { log: { kind: 'config' }, ...raw.inUse };
     case 'prompt':
       return { log: { kind: 'prompt' }, prompted: true };
     case 'permission':
       return { log: { kind: 'permission' }, permission: raw.answer };
     case 'update':
-      return readUpdate(raw.update);
+      return readUpdate(raw.update, raw.inUse);
     case 'end': {
       const ended = raw.stopReason === 'end_turn';
       const success = ended && Boolean(raw.text?.trim());
@@ -133,4 +134,4 @@ function readEvent(raw) {
   }
 }
 
-module.exports = { EDITS, collect, optionOf, modelIn, readEvent };
+module.exports = { EDITS, collect, optionOf, valueIn, readEvent };

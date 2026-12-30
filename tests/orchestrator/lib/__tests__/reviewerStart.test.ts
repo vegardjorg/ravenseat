@@ -1018,9 +1018,9 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
     const config = [{ id: 'model', type: 'select', category: 'model', currentValue: 'a/small', options: [{ value: 'a/small' }, { value: 'a/big' }] }];
 
     /** One review with Codex leading, on the client "claude" of these tests, which speaks ACP here. */
-    async function acp(script: object, session: object = {}, more: object = {}) {
+    async function acp(script: object | (() => object), session: object = {}, more: object = {}) {
       let child: any;
-      const transport = (o: any) => acpLines({ ...o, platform: 'linux', closeMs: 5, spawn: () => (child = fakeChild(script)), killTree: () => child.die(null, 'SIGKILL') });
+      const transport = (o: any) => acpLines({ ...o, platform: 'linux', closeMs: 5, spawn: () => (child = fakeChild(typeof script === 'function' ? script() : script)), killTree: () => child.die(null, 'SIGKILL') });
       const agent = { ...other, helper: { ...other.helper, transport, readEvent, command: (p: any) => ({ args: ['acp'], input: p.input, ...session }), ...more } };
       const clients = { ...codexLeads, adapters: [agent, codex], clientFor: (x: unknown) => (x === 'codex' ? codex : agent) };
       const r = await receive(clients, { types: ['reviewer'], setting: { review: 'claude' } });
@@ -1043,6 +1043,25 @@ describe('ROUTE-HELPERS-1: a review or triage can run on another client than the
       const [line] = wait(r.folder, clients);
       expect(line).toContain(`${RS.OUTCOMES.unfinished} (its error text: error_tail in ${r.prompts[0].file.replace(/\.md$/, '.state.json')})`);
       expect(line).not.toContain('a/none');
+    });
+
+    it('the agent changes its model or effort in the middle: the review counts, and the state file and the wait line say so', async () => {
+      const both = [...config, { id: 'effort', type: 'select', category: 'thought_level', currentValue: 'low', options: [{ value: 'low' }, { value: 'high' }] }];
+      const update = { sessionUpdate: 'config_option_update', configOptions: [both[0], both[1]] };
+      const { r, clients, state } = await acp({ config: both, turn: [{ update }, say('FINDINGS H=0 M=0 L=0')] }, { model: 'a/big', effort: 'high' });
+      expect(state).toMatchObject({ outcome: 'done', model: 'a/small', effort: 'low', changed: [{ what: 'model', from: 'a/big', to: 'a/small' }, { what: 'effort', from: 'high', to: 'low' }] });
+      expect(wait(r.folder, clients)[0]).toMatch(/^REVIEWER DONE T1 reviewer: .*\(the agent changed its model from a\/big to a\/small and its effort from high to low during the work\)\. Next: /);
+    });
+
+    it('a change in the first run is still said when only the form was asked for again', async () => {
+      let turns = 0;
+      const update = { sessionUpdate: 'config_option_update', configOptions: config };
+      const first = { config, turn: [{ update }, say('No findings.')] };
+      const { r, clients, state } = await acp(() => ((turns += 1) === 1 ? first : { config, turn: [say('FINDINGS H=0 M=0 L=0')] }), { model: 'a/big' });
+      expect(turns).toBe(2);
+      expect(state).toMatchObject({ outcome: 'done', model: 'a/big', first_run: { changed: [{ what: 'model', from: 'a/big', to: 'a/small' }] } });
+      expect(state).not.toHaveProperty('changed');
+      expect(wait(r.folder, clients)[0]).toContain('the agent changed its model from a/big to a/small during the work');
     });
 
     it('after a takeover the host runs with its own transport', async () => {

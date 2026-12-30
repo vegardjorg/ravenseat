@@ -476,6 +476,7 @@ function helperRun(id, kind, prompt, { now, isAlive, clients }) {
     firstBlocked: kept && blockedIn(kept), // the same of its first answer
     marked: mine?.outcome === 'running', // its state was read and says that it runs
     says: typeof mine?.error_tail === 'string' && mine.error_tail ? besides(prompt, 'state.json') : null, // only where the text is, never the text
+    changed: require('./clientRunner.js').changesText([mine?.first_run?.changed, mine?.changed].flat(), besides(prompt, 'state.json')), // the first run did the review
   };
   if (mine && mine.outcome !== 'running' && Object.hasOwn(OUTCOMES, String(mine.outcome))) {
     const takeOver = kind !== 'findings' && HOST_TAKES_OVER.has(mine.outcome) && !run.saved ? hostStart(p, { id, kind, role, prompt, client, clients }) : null;
@@ -551,7 +552,7 @@ async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(
   } catch (e) {
     if (e?.code !== 'EEXIST') throw e;
     const r = look();
-    return { ok: true, line: `${name} was started before, and ${r?.state === 'ended' ? `has ended (${endOf(r)})` : 'runs'}. Nothing new was started.` };
+    return { ok: true, line: `${name} was started before, and ${r?.state === 'ended' ? `has ended (${endSaid(r)})` : 'runs'}. Nothing new was started.` };
   }
   const what = kind === 'triage' ? 'TRIAGE' : 'REVIEWER';
   const child = spawnIt(files.run, { root: p.root, env: envOf(p, cfg, clients), commandPid: process.pid, spawn });
@@ -565,7 +566,7 @@ async function runPrepared(prompt, { id, kind, cfg = {} }, { clients = registry(
   await require('./clientRunner.js').followRun({ live: () => look()?.state === 'live', stop: () => writeObject(files.stop, { at: new Date().toISOString() }), isAlive, ...follow });
   const last = look();
   const outcome = last?.outcome ?? 'replaced'; // its folder can be gone by then
-  return { ok: outcome === 'done', line: `${what} ${outcome === 'done' ? 'DONE' : 'NOT DONE'} ${name}: ${endOf({ ...last, outcome })}.` };
+  return { ok: outcome === 'done', line: `${what} ${outcome === 'done' ? 'DONE' : 'NOT DONE'} ${name}: ${endSaid({ ...last, outcome })}.` };
 }
 
 /** The flags that record a triage helper's answer, by the parts it was asked for (lib/planReview.js planOnlyLines). */
@@ -603,7 +604,7 @@ function helperItems(runs, { cli, scratch = null, now = Date.now() }) {
       return {
         id: r.id,
         key: `helper ${r.id} ${r.role} ${r.run}${r.limitUntil && UL.waitsUntil(r.limitUntil, now) === null ? ' reset' : ''}`,
-        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${endOf(r)}${second}${where}${r.says ? ` (its error text: error_tail in ${r.says})` : ''}. Next: ${UL.afterReset(next, r.limitUntil, now)}`,
+        line: `${r.kind === 'triage' ? 'TRIAGE' : 'REVIEWER'} ${done ? 'DONE' : 'NOT DONE'} ${r.id}${r.kind === 'triage' ? '' : ` ${r.role}`}: ${endSaid(r)}${second}${where}${r.says ? ` (its error text: error_tail in ${r.says})` : ''}. Next: ${UL.afterReset(next, r.limitUntil, now)}`,
       };
     });
 }
@@ -654,6 +655,8 @@ function blockedIn(file) {
 
 /** How an ended run ended, in words. One that was blocked did not answer in a wrong form, so it says why it was blocked. */
 const endOf = (r) => (r.outcome === 'wrong-form' && r.blocked ? `it was asked twice, and ${r.blocked}` : OUTCOMES[r.outcome]);
+/** The same, with the model or effort its agent went over to while it worked. */
+const endSaid = (r) => `${endOf(r)}${r.changed ? ` (${r.changed})` : ''}`;
 
 const SEVERITY_WORDS = new Map([['h', 'H'], ['high', 'H'], ['m', 'M'], ['medium', 'M'], ['l', 'L'], ['low', 'L']]);
 
@@ -750,7 +753,7 @@ async function runOnce(p, { runFile, adapter, transport, program, until, pollMs,
     }
     for (const [from, to] of [['session', 'session_id'], ['cost', 'cost_usd'], ['usage', 'usage']]) if (e[from] != null) record[to] = e[from];
     // Only a client with its own transport can go on with another model than the one asked for, so only there it is recorded.
-    if (e.model != null && adapter.helper.transport) record.model = e.model;
+    if (adapter.helper.transport) for (const k of ['model', 'effort', 'changed']) if (e[k] != null) record[k] = e[k];
     if (e.error != null) seen.error = e.error;
     if (e.agent === false) end('no-agent');
     if (e.readOnly === false) end('not-read-only');
@@ -844,7 +847,7 @@ async function runHelper(runFile, { clients = registry(), transport, program, li
   const transportNow = () => transport ?? adapter.helper.transport ?? require('./clientRunner.js').jsonLines;
   const once = (q) => runOnce(q, { runFile, adapter, transport: transportNow(), program, until, pollMs, stop, record, without: both.filter((k) => !adapter.helper.envPass?.includes(k)) });
   const until = Date.now() + limitMs;
-  const forget = () => ['session_id', 'cost_usd', 'usage', 'asked_again', 'first_run'].forEach((k) => delete record[k]);
+  const forget = () => ['session_id', 'cost_usd', 'usage', 'changed', 'asked_again', 'first_run'].forEach((k) => delete record[k]);
 
   /**
    * Puts the instructions and input of the next run in the run file, where a client can be sent to read them; every other
@@ -876,9 +879,9 @@ async function runHelper(runFile, { clients = registry(), transport, program, li
         // The floor: what the queue can read of the first answer is its report, whatever happens to the second run. A
         // blocked answer is there for its reason, which the merge shows; it never counts as a review.
         if (had || blocked) writeReport(first);
-        const { session_id, cost_usd, usage } = record;
+        const { session_id, cost_usd, usage, changed } = record;
         forget();
-        save({ outcome: 'running', asked_again: problem, first_run: { session_id, cost_usd, usage } });
+        save({ outcome: 'running', asked_again: problem, first_run: { session_id, cost_usd, usage, ...(changed ? { changed } : {}) } });
         // Blocked: nothing was reviewed, so the review itself once more. A copy of p: a client's reader keeps its state per run object.
         const next = blocked ? { ...p } : { ...p, input: againInput(p, first, problem, p.note ?? adapter.helper.note ?? NOTE) };
         const stopped = renew(next);

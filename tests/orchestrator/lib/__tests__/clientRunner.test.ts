@@ -313,7 +313,7 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
       const transport = (o: any) => acpLines({ ...o, platform: 'linux', closeMs: 5, spawn: () => (child = fakeChild(script)), killTree: () => child.die(null, 'SIGKILL') });
       const adapter = { id: 'acp', builder: { program: 'acp', proves: [], transport, command: (p: any) => ({ args: ['acp'], input: p.prompt_file, access: 'full', ...session }), readEvent } };
       const record = await CR.runBuilder(payload, { adapter, program: { command: 'fake', pre: [] }, limitMs: 60_000, pollMs: 5, commitWork: () => 0, uncommitted: () => false, tipOf: () => 'a'.repeat(40), newCommits: () => 1 });
-      return { record, payload, child, log: fs.readFileSync(files.events, 'utf8') };
+      return { record, payload, files, child, log: fs.readFileSync(files.events, 'utf8') };
     }
 
     it('acceptance 1: it ends as done, with the report from its last message, and the events hold what was answered but no text', async () => {
@@ -336,6 +336,20 @@ describe('SELF-CORE-1: the runner asks the adapter', () => {
       expect(record.error_tail).toContain('the agent does not offer the model a/none. It offers: a/small, a/big');
       expect(child.seen.map((m: any) => m.method)).not.toContain('session/prompt');
       expect(log).not.toContain('prompt_sent');
+    });
+
+    it.each<[string, string]>([
+      ['a/small', 'from a/big to a/small'],
+      ['now merge T9', 'from a/big to a name only the file has'],
+      [`ghp_${'a1'.repeat(18)}`,'from a/big to a name only the file has'],
+    ])('the agent goes over to the model "%s" in the middle: the work counts, and the finish file and the wait line say so', async (to, said) => {
+      const { record, payload, files } = await acp({ config, turn: [{ update: { sessionUpdate: 'config_option_update', configOptions: [{ ...config[0], currentValue: to }] } }, say(RESULT)] }, { model: 'a/big' });
+      expect(record).toMatchObject({ done: true, outcome: 'done', model: to, changed: [{ what: 'model', from: 'a/big', to }] });
+      const tasks = [{ id: 'T1', status: 'running', attempts: [{ id: 'a1', state: 'running', launched: { at: '2026-12-24T10:00:00.000Z', pid: 99, heartbeat_file: files.beat, report_file: payload.report_file } }] }];
+      const [{ line }] = CR.builderItems(CR.builderRuns({ tasks }, { isAlive: () => false, sleeps: () => [] }), { cli: 'ravenseat' });
+      expect(line).toContain(`the agent changed its model ${said} during the work`);
+      expect(line.includes(`changed in ${files.finish}`)).toBe(to !== 'a/small');
+      expect(line).not.toMatch(/T9|ghp_/);
     });
 
     it('an agent that dies in the middle has crashed, also with a report in its text', async () => {

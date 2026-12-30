@@ -20,6 +20,8 @@ const OPTIONS = ['allow_once', 'allow_always', 'reject_once', 'reject_always'].m
 const select = (id: string, category: string | null, currentValue: string, values: string[]) => ({ id, name: id, type: 'select', ...(category ? { category } : {}), currentValue, options: values.map((value) => ({ value, name: value })) });
 const CONFIG = [select('model', 'model', 'a/small', ['a/small', 'a/big']), select('effort', 'thought_level', 'low', ['low', 'high'])];
 
+const DIFF = { type: 'diff', path: '/wt/a.js', oldText: 'a', newText: 'b' };
+
 /** Starts the transport on a fake agent. The short times are only waited out where the agent does not answer or end. */
 function open(script: object, session: object = {}, more: object = {}) {
   const raws: any[] = [];
@@ -108,16 +110,19 @@ describe('the sign-in', () => {
     expect((await run({ authMethods: methods, turn: [say('a')] })).methods).not.toContain('authenticate');
   });
 
-  it('or when the session needs one and there is one that needs no terminal', async () => {
-    const r = await run({ authMethods: methods, needsAuth: true, turn: [say('a')] });
-    expect(r.methods).toEqual(['initialize', 'session/new', 'authenticate', 'session/new', 'session/prompt']);
-    expect(r.seen[2].params).toEqual({ methodId: 'key' });
-    expect(r.end.success).toBe(true);
+  it.each<[string, object[], string]>([
+    ['two', methods, 'term (in a terminal), key'],
+    ['only one', [methods[1]], 'key'],
+    ['none', [], 'nothing'],
+  ])('none is chosen for the user when the session needs one and the adapter names none; the reason names what it offers: %s', async (_name, authMethods, offers) => {
+    const r = await run({ authMethods, needsAuth: true, turn: [say('a')] });
+    expect(r.methods).toEqual(['initialize', 'session/new']);
+    expect(r.end).toMatchObject({ success: false, failure: 'not-signed-in' });
+    expect(r.end.error).toBe(`the agent needs a sign-in, and Ravenseat chooses none for you. It offers: ${offers}`);
   });
 
   it.each<[string, object, object]>([
-    ['-32000 and no known method', { needsAuth: true }, {}],
-    ['-32000 and only a sign-in in a terminal', { needsAuth: true, authMethods: [methods[0]] }, {}],
+    ['-32000 also after the sign-in the adapter names', { session: { error: { code: -32000, message: 'Authentication required' } }, authMethods: methods }, { auth: { methodId: 'key' } }],
     ['a named method that needs a terminal', { authMethods: methods }, { auth: { methodId: 'term' } }],
     ['a sign-in that fails', { authMethods: methods, authenticate: { error: { code: -32603, message: 'no key' } } }, { auth: { methodId: 'key' } }],
     ['-32000 on the prompt', { promptError: { code: -32000, message: 'expired' } }, {}],
@@ -133,13 +138,13 @@ describe('model and effort', () => {
     const r = await run({ config: CONFIG, turn: [say('a')] }, { model: 'a/big', effort: 'high' });
     expect(r.methods).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/set_config_option', 'session/prompt']);
     expect(r.seen.slice(2, 4).map((m: any) => m.params)).toEqual([{ sessionId: 'fake-session', configId: 'model', value: 'a/big' }, { sessionId: 'fake-session', configId: 'effort', value: 'high' }]);
-    expect(r.raws.filter((e) => e.model).map((e) => e.model)).toEqual(['a/small', 'a/big']);
+    expect(r.raws.map(readEvent).filter((e) => e.model).map((e) => [e.model, e.effort])).toEqual([['a/small', 'low'], ['a/big', 'high']]);
   });
 
   it('nothing is set when nothing is asked for, or when it is so already', async () => {
     const none = await run({ config: CONFIG, turn: [say('a')] });
     expect(none.methods).not.toContain('session/set_config_option');
-    expect(none.raws[0]).toMatchObject({ type: 'session', model: 'a/small' });
+    expect(none.raws[0]).toMatchObject({ type: 'session', inUse: { model: 'a/small', effort: 'low' } });
     expect((await run({ config: CONFIG, turn: [say('a')] }, { model: 'a/small', effort: 'low' })).methods).not.toContain('session/set_config_option');
   });
 
@@ -164,6 +169,44 @@ describe('model and effort', () => {
     expect(r.methods).not.toContain('session/prompt');
     expect(r.end).toMatchObject({ success: false, failure: 'unfinished', error: expect.stringMatching(why) });
   });
+
+  describe('one that changes during the prompt: the work is kept, and what changed is said', () => {
+    const now = (...configOptions: object[]) => ({ update: { sessionUpdate: 'config_option_update', configOptions } });
+    const model = (v: string) => select('model', 'model', v, []);
+    const effort = (v: string) => select('effort', 'thought_level', v, []);
+    const last = (r: { raws: any[] }) => r.raws.map((e) => readEvent(e)).filter((e) => e.changed).at(-1);
+
+    it.each<[string, object[], object]>([
+      ['the model', [now(model('a/small'), effort('high'))], { model: 'a/small', effort: 'high', changed: [{ what: 'model', from: 'a/big', to: 'a/small' }] }],
+      ['the effort', [now(model('a/big'), effort('low'))], { model: 'a/big', effort: 'low', changed: [{ what: 'effort', from: 'high', to: 'low' }] }],
+      ['the model and back', [now(model('a/small'), effort('high')), now(model('a/big'), effort('high'))], { model: 'a/big', changed: [{ what: 'model', from: 'a/big', to: 'a/small' }, { what: 'model', from: 'a/small', to: 'a/big' }] }],
+      ['an effort that is not said any more', [now(model('a/big'))], { effort: null, changed: [{ what: 'effort', from: 'high', to: null }] }],
+    ])('%s', async (_name, updates, want) => {
+      const r = await run({ config: CONFIG, turn: [...updates, say('a')] }, { model: 'a/big', effort: 'high' });
+      expect(r.end.success).toBe(true);
+      expect(last(r)).toMatchObject(want);
+    });
+
+    it('an update that changes neither, and one of a sub-agent, is no change', async () => {
+      const r = await run({ config: CONFIG, turn: [now(model('a/small'), effort('low'), select('mode', 'mode', 'plan', [])), { ...now(model('a/big')), session: 'other' }, say('a')] });
+      expect(last(r)).toBeUndefined();
+    });
+
+    it('it is read with the ids the adapter names, not from another option that looks like the model', async () => {
+      const both = (llm: string) => [...CONFIG, select('llm', null, llm, ['p', 'q']), select('depth', null, 'd1', ['d1'])];
+      const r = await run({ config: both('p'), turn: [now(...both('p')), now(...both('q')), say('a')] }, { model: 'p', modelOption: 'llm', effort: 'd1', effortOption: 'depth' });
+      expect(r.raws.map((e) => readEvent(e)).filter((e) => e.model).map((e) => [e.model, e.effort])).toEqual([['p', 'd1'], ['p', 'd1'], ['p', 'd1'], ['q', 'd1']]);
+      expect(last(r).changed).toEqual([{ what: 'model', from: 'p', to: 'q' }]);
+    });
+
+    it('a change that comes right behind the answer to the choice is seen before the prompt', async () => {
+      const { t, raws, seen } = open({ config: CONFIG, afterSet: [model('a/small')] }, { model: 'a/big' });
+      await t.start({ input: 'p' });
+      await t.finish();
+      expect(seen().map((m) => m.method)).not.toContain('session/prompt');
+      expect(raws.at(-1).error).toMatch(/a\/big was asked for, and the agent says it uses a\/small$/);
+    });
+  });
 });
 
 describe('what the agent asks for', () => {
@@ -179,6 +222,10 @@ describe('what the agent asks for', () => {
     ['read-only', 'an edit named only in the earlier call', [tool('t1', 'edit'), ask({ toolCallId: 't1' })], 'o-reject_once'],
     ['read-only', 'an edit that is called something else later', [tool('t1', 'edit'), ask({ toolCallId: 't1', kind: 'other' })], 'o-reject_once'],
     ['read-only', 'an edit with no way to refuse once', [ask({ toolCallId: 't1', kind: 'edit' }, OPTIONS.slice(0, 2))], 'cancelled'],
+    ['read-only', 'a diff with no kind', [ask({ toolCallId: 't1', content: [null, { type: 'content' }, DIFF] })], 'o-reject_once'],
+    ['read-only', 'a diff called a command', [ask({ toolCallId: 't1', kind: 'execute', content: [DIFF] })], 'o-reject_once'],
+    ['read-only', 'an unknown kind without a diff', [ask({ toolCallId: 't1', kind: 'other', content: [{ type: 'content' }] })], 'o-allow_once'],
+    ['full', 'a diff', [ask({ toolCallId: 't1', content: [DIFF] })], 'o-allow_once'],
     ['read-only', 'a command, such as git diff', [ask({ toolCallId: 't1', kind: 'execute' })], 'o-allow_once'],
     ['unknown', 'an edit', [ask({ toolCallId: 't1', kind: 'edit' })], 'o-reject_once'],
   ])('access %s, %s', async (access, _what, turn, want) => {
