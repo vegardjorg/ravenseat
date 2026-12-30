@@ -1,52 +1,80 @@
 // team 1.0.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). One small list of tasks for a team, with who is responsible.
 //
-// The commands and the timer. The list itself, and all that is sent or fetched, is in share.mjs. Each person keeps their own
-// queue and their own yes: nothing here starts, approves or stops a task.
+// The commands, the events and the timer. The list itself, and all that is sent or fetched, is in share.mjs, and the checks are
+// in check.mjs. Each person keeps their own queue and their own yes: nothing here starts or approves a task.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
+import { allow, beforeMerge, forMe, isOld, look, order, overlaps, start } from './check.mjs';
 import { Fault, assignTo, core, drop, isEnded, isName, isStarted, linkOr, openShare, when } from './share.mjs';
 
-const DAY_MS = 24 * 60 * 60_000;
-const INFO_MS = 20_000;
+const COMMAND_MS = 30_000;
+const NOTHING = { stops: {}, late: {}, lines: {}, seen: {}, ids: {} };
 
-/** The queue's word for a status as the team's, or null: then the shared task stays as it is (a task that waits again, say). */
-export function sharedStatus({ status, pr }) {
+/**
+ * The queue's word for a status as the team's, or null: then the shared task stays as it is (a task that waits again, say).
+ * A task is delivered when the others can fetch it: its pull request is merged, or its commit is on the shared main.
+ */
+export function sharedStatus({ status, pr, parked, merge_commit }, onMain = () => false) {
+  if (status === 'done') return pr?.state === 'merged' || !merge_commit || onMain(merge_commit) ? 'delivered' : null;
+  if (status === 'cancelled') return 'dropped';
+  if (core('logic/ranking.js').parkedNow({ parked })) return 'open';
   if (status === 'running' || status === 'picked') return 'working';
   if (status === 'review') return pr?.state === 'open' ? 'pr' : 'review';
-  return { done: 'delivered', cancelled: 'dropped' }[status] ?? null;
+  return null;
 }
 
-/** What the team may know of a task in the queue, field by field from `ravenseat info <id> --json --full`. */
-export const factsOf = (t) => ({
-  status: sharedStatus(t),
+/** What the team may know of a task in the queue, field by field. `local` is for the checks here, and no field of the record. */
+export const factsOf = (t, onMain) => ({
+  status: sharedStatus(t, onMain),
   branch: t.branch ?? null,
   files: t.owned_files ?? null,
   db: t.owner_db ?? null,
   shared: t.shared_patch ?? null,
   link: linkOr(t.pr?.url),
+  local: { title: t.title, parked: core('logic/ranking.js').parkedNow(t), block: core('logic/base.js').openBlockOf(t) },
 });
 
-/** Asks the queue about one task. null when it does not know, so nothing is sent on a guess. */
-function askQueue(id) {
-  const r = spawnSync(process.execPath, [process.env.RAVENSEAT_CLI, 'info', id, '--json', '--full'], { encoding: 'utf8', windowsHide: true, timeout: INFO_MS, maxBuffer: 16 * 1024 * 1024 });
-  if (r.status !== 0) return null;
-  try {
-    return factsOf(core('stateFile.js').parseJson(r.stdout));
-  } catch {
-    return null; // error-ignored: asked again at the next look
-  }
+/** What the checks may ask and do on this computer. The queue is read from its file, so that a look over many tasks is one read. */
+function context(share, { now, ...given }) {
+  const { main } = core('projectRoot.js').roots();
+  const cfg = () => core('queueConfig.js').config({ root: main });
+  const folder = () => process.env.QUEUE_FOLDER ?? path.join(main, cfg().dataFolder);
+  const queue = () => core('hookQueueRead.js').queueOf(folder());
+  // No network, and no answer is a no: the claim then stays.
+  const onMain = (sha) => spawnSync('git', ['-C', main, 'merge-base', '--is-ancestor', sha, `refs/remotes/${cfg().remote || 'origin'}/${cfg().baseBranch || 'main'}`], { windowsHide: true, timeout: COMMAND_MS }).status === 0;
+  return {
+    share,
+    now,
+    hotspots: () => core('hotspots.js').hotspotsOf(cfg()),
+    tasks: () => queue()?.tasks ?? [],
+    /** null when the queue does not know the task or cannot be read, so nothing is sent on a guess. */
+    ask(id) {
+      const t = core('hookQueueRead.js').taskOf(queue(), id) ?? core('queueArchive.js').lookup(folder(), id);
+      return t ? factsOf(t, onMain) : null;
+    },
+    /** Has the user given this plugin the power "queue"? */
+    may() {
+      const UH = core('userHooks.js');
+      const { hooks } = cfg();
+      const own = [...Object.values(UH.readHooks({ hooks }).hooks).flat().filter((e) => e.plugin === 'team'), ...UH.readWatchers({ hooks }).watchers.filter((w) => w.name === 'team')];
+      return own.some((e) => core('userHookPowers.js').hasPower(e.may, 'queue'));
+    },
+    run(args) {
+      const r = spawnSync(process.execPath, [process.env.RAVENSEAT_CLI, ...args], { cwd: main, encoding: 'utf8', windowsHide: true, timeout: COMMAND_MS });
+      return { ok: r.status === 0, text: `${r.stderr || r.stdout || r.error?.code || 'no answer'}`.replace(/\s+/g, ' ').trim().slice(0, 300) };
+    },
+    inWorktree: () => core('clients/trust.cjs').inWorktree(path.join(core('clients/trust.cjs').realPath(process.cwd()) ?? process.cwd(), 'x')),
+    ...Object.fromEntries(Object.entries(given).filter(([, v]) => v)),
+  };
 }
 
-/** `team status --json`: the last fetched list as the page and the later checks read it. overlaps are found by the check at start. */
-export function statusOf({ me, joined, lastExchange, lastFault, people, tasks }, now = Date.now()) {
-  const longAgo = (iso) => {
-    const at = Date.parse(iso ?? '');
-    return Number.isFinite(at) && now - at > DAY_MS;
-  };
-  const rows = people.map((p) => ({ name: p.name, updatedAt: p.updatedAt, old: longAgo(p.updatedAt), state: p.state }));
+/** `team status --json`: the last fetched list as the page and the checks read it. memory: what the checks remember here. */
+export function statusOf({ me, joined, lastExchange, lastFault, people, tasks }, now = Date.now(), memory = NOTHING, hotspots = []) {
+  const rows = people.map((p) => ({ name: p.name, updatedAt: p.updatedAt, old: isOld(p, memory.seen[p.name], now), state: p.state }));
   const seen = new Map(rows.map((p) => [p.name, p]));
   return {
     format: 1,
@@ -57,19 +85,33 @@ export function statusOf({ me, joined, lastExchange, lastFault, people, tasks },
     people: rows,
     // Old goes by the person's sign of life, not the task's own time: a long task that goes well has nothing new to say.
     tasks: tasks.map((t) => ({ ...t, mine: me !== null && (t.startedBy ?? t.responsible) === me, old: t.state === 'ok' && isStarted(t) && (seen.get(t.startedBy)?.old ?? true) })),
-    overlaps: [],
+    overlaps: overlaps(tasks, me, memory, hotspots),
     waitingOnMe: tasks.filter((t) => t.state === 'ok' && !isEnded(t) && me !== null && t.waitsFor?.name === me).map((t) => ({ id: t.id, title: t.title, name: t.startedBy ?? t.responsible, since: t.waitsFor.since })),
   };
 }
 
+/** The lines of `team status` about the tasks in my own queue. given: what the team gave me and my queue has not taken in. */
+function ownLines(s, memory, given) {
+  const out = s.overlaps.map((o) => {
+    const what = [...o.files, ...o.db].join(', ');
+    const theirs = `${o.with.name === s.me ? 'you, on another computer,' : o.with.name} with "${o.with.title}"${what ? ` (${what})` : ''}`;
+    if (!memory.stops[o.localId]) return `${o.localId} changes the same as ${theirs}.`;
+    return o.freeAgain ? `${o.localId} is free again. Let it start with: ravenseat unblock ${o.localId}` : `${o.localId} was stopped by ${theirs}. To start it anyway: ravenseat team allow ${o.localId}`;
+  });
+  for (const [id, text] of Object.entries({ ...memory.lines, ...memory.late })) out.push(`${id}: ${text}`);
+  for (const t of given) out.push(`For you from the team: "${t.title}". Take it into your queue as a proposal with: ravenseat team allow ${t.id}`);
+  return out;
+}
+
 /** `team status` as text: the open tasks by who is responsible, nobody first. here: the tasks started on this computer. */
-function statusLines(s, here, now) {
+function statusLines(s, here, now, own) {
   if (!s.joined) return ['You have not joined a team in this project. Start with: ravenseat team join <repo url> --name <your name>'];
   const out = [`You are ${s.me}. Last exchange: ${s.lastExchange ? when(s.lastExchange, now) : 'none yet'}.`];
   if (s.lastFault) out.push(`Fault: ${s.lastFault}`);
   const strange = { newer: 'needs a newer Ravenseat', unreadable: 'unreadable' };
   out.push(`The team: ${s.people.map((p) => p.name + (strange[p.state] ? ` (${strange[p.state]})` : p.old ? ` (last seen ${when(p.updatedAt, now)})` : '')).join(', ')}`);
   for (const w of s.waitingOnMe) out.push(`${w.name} waits for you with "${w.title}"${w.since ? ` since ${when(w.since, now)}` : ''}.`);
+  out.push(...own);
   const open = s.tasks.filter((t) => t.state !== 'ok' || !isEnded(t));
   for (const who of [null, ...new Set(open.map((t) => t.responsible).filter(Boolean).sort())]) {
     const rows = open.filter((t) => t.responsible === who);
@@ -110,10 +152,11 @@ const COMMANDS = {
     options: { json: { type: 'boolean' } },
     words: [0, 0],
     usage: 'status [--json]',
-    async run({ share, options, out, now }) {
+    async run({ share, options, out, now, c }) {
       const picture = await share.picture();
-      const s = statusOf(picture, now());
-      for (const l of options.json ? [JSON.stringify(s)] : statusLines(s, picture.here, now())) out(l);
+      const memory = share.me() ? share.memory() : NOTHING;
+      const s = statusOf(picture, now(), memory, c.hotspots());
+      for (const l of options.json ? [JSON.stringify(s)] : statusLines(s, picture.here, now(), ownLines(s, memory, s.joined ? forMe(c, picture, memory) : []))) out(l);
     },
   },
   add: {
@@ -139,6 +182,15 @@ const COMMANDS = {
     usage: 'drop <id>',
     run: async ({ share, words: [id], out }) =>
       told(await share.change(id, drop(share.me())), out, (t) => `Dropped ${t.id} "${t.title}".${t.localId ? ` ${t.localId} in your own queue is not touched.` : ''}`),
+  },
+  allow: {
+    options: {},
+    words: [1, 1],
+    usage: 'allow <id>',
+    async run({ share, words: [id], out, c }) {
+      if (!share.me()) throw new Fault('you have not joined a team in this project');
+      out(await allow(c, id));
+    },
   },
   leave: {
     options: {},
@@ -173,34 +225,62 @@ function told({ ok, why, record, earlier }, out, line) {
   return 0;
 }
 
-/** The timer, or a task here with a new status. Prints the cursor when it went well; it is not used. */
-async function timer({ open, input, ask, out }) {
-  const share = await open();
-  if (!share.me()) return out('{"cursor":0}');
-  let events = [];
+/** What the core sends on stdin. */
+function payloadOf(input) {
   try {
-    events = core('stateFile.js').parseJson(input()).events ?? [];
+    return core('stateFile.js').parseJson(input()) ?? {};
   } catch {
-    // error-ignored: a run by hand has no batch
+    return {}; // error-ignored: a run by hand has no payload, and each event then does what it can without
   }
-  try {
-    await share.tick(async (id) => ask(id));
-  } catch (e) {
-    // A failed batch of events would in the end pause the plugin, and it is only a hint to look now: the next look sends it.
-    if (!(e instanceof Fault) || !events.length) throw e;
-  }
-  return out('{"cursor":0}');
 }
 
+/** Each event: what it does, and its answer on stdout (none: null). */
+const EVENTS = {
+  /** The timer, or a task here with a new status. The cursor says that it went well; it is not used. */
+  async events(c, { events = [] }) {
+    try {
+      await look(c);
+    } catch (e) {
+      // A failed batch of events would in the end pause the plugin, and it is only a hint to look now: the next look sends it.
+      if (!(e instanceof Fault) || !events.length) throw e;
+    }
+    return { cursor: 0 };
+  },
+  async 'after.push'(c) {
+    try {
+      await look(c);
+    } catch (e) {
+      if (!(e instanceof Fault)) throw e; // error-ignored: in `team status`, and the timer looks again
+    }
+    return null;
+  },
+  async 'worktree.created'(c, { task }) {
+    const answer = task?.id ? await start(c, task.id) : {};
+    return Object.keys(answer).length ? answer : null;
+  },
+  async 'before.merge'(c, { task }) {
+    const note = task?.id ? await beforeMerge(c, task) : null;
+    return note ? { note } : null;
+  },
+  async decide(c, { point, tasks }) {
+    return point === 'order' && Array.isArray(tasks) ? { order: await order(c, tasks.map((t) => t.id)) } : null;
+  },
+};
+
 /**
- * @param {string[]} words the command and its arguments; none for the timer and an event
+ * @param {string[]} words the command and its arguments; none for an event, the timer too
  * @returns {Promise<number>} the exit code: 1 a no or a fault, 2 wrong use
  */
 export async function main([command, ...args], o = {}) {
-  const { env = process.env, open = () => openShare({ root: core('projectRoot.js').roots().main }), input = () => fs.readFileSync(0, 'utf8'), ask = askQueue, now = Date.now, out = (l) => console.log(l), err = (l) => console.error(l) } = o;
+  const { env = process.env, open = () => openShare({ root: core('projectRoot.js').roots().main }), input = () => fs.readFileSync(0, 'utf8'), now = Date.now, out = (l) => console.log(l), err = (l) => console.error(l) } = o;
+  const { ask, tasks, may, run, hotspots, inWorktree } = o; // a test's own, in place of what context() does
   try {
     if (command === undefined) {
-      if (env.RAVENSEAT_HOOK_EVENT === 'events') await timer({ open, input, ask, out });
+      const event = env.RAVENSEAT_HOOK_EVENT;
+      if (!Object.hasOwn(EVENTS, event ?? '')) return 0;
+      const share = await open();
+      const answer = share.me() ? await EVENTS[event](context(share, { now, ask, tasks, may, run, hotspots, inWorktree }), payloadOf(input)) : event === 'events' ? { cursor: 0 } : null;
+      if (answer) out(JSON.stringify(answer));
       return 0;
     }
     const c = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : null;
@@ -218,7 +298,8 @@ export async function main([command, ...args], o = {}) {
       err(`Use: ravenseat team ${c.usage}`);
       return 2;
     }
-    return (await c.run({ share: await open(), words: typed.positionals, options: typed.values, out, now })) ?? 0;
+    const share = await open();
+    return (await c.run({ share, words: typed.positionals, options: typed.values, out, now, c: context(share, { now, ask, tasks, may, run, hotspots, inWorktree }) })) ?? 0;
   } catch (e) {
     err(`team: ${e.message}`); // the plugin's name first, so that hooks.log keeps the timer's line
     return 1;

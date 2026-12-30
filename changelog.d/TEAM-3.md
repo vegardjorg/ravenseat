@@ -1,0 +1,1 @@
+Added: with the plugin `team`, a start that touches a colleague's started task stops and says who has which file and since when, and a task a colleague gives you comes into your queue as a proposal. `ravenseat team allow <id>` starts a stopped task anyway.
