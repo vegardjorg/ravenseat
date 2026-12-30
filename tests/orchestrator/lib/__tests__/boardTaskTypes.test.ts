@@ -14,7 +14,7 @@ import { settingRoutes } from '../../../../plugin/scripts/orchestrator/queue-boa
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
-const [KK, TT, HELP, EDIT] = ['queueConfig.js', 'taskTypes.js', 'queueHelpers.js', 'queueTaskEdit.js'].map((f) => require(path.join(ORCH, 'lib', f)) as any);
+const [KK, TT, HELP, EDIT, TG] = ['queueConfig.js', 'taskTypes.js', 'queueHelpers.js', 'queueTaskEdit.js', 'typeTriggers.js'].map((f) => require(path.join(ORCH, 'lib', f)) as any);
 /* eslint-enable @typescript-eslint/no-require-imports */
 const source = (f: string) => fs.readFileSync(path.join(ORCH, 'queue-board', 'board', f), 'utf8').replace(/\r\n/g, '\n');
 /** One top-level function of a board script, as text. */
@@ -105,7 +105,14 @@ async function board(config: object, tasks: object[] = [], prepare: (root: strin
     const { status, answer } = await routes.setting(body, {
       no: (message: string) => ({ status: 400, answer: { ok: false, message } }),
       queueNow: () => JSON.parse(fs.readFileSync(FILE, 'utf8')),
-      run: () => { throw new Error('no command is run'); },
+      // The one command a test here comes to: `ravenseat types reset <name>`, which takes the change out of queue.json.
+      run: async ([group, action, name]: string[]) => {
+        expect([group, action]).toEqual(['types', 'reset']);
+        const queue = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+        delete queue.taskTypes[name];
+        fs.writeFileSync(FILE, JSON.stringify(queue));
+        return { status: 200, answer: { ok: true, message: 'Reset.' } };
+      },
     });
     if (status !== 200) throw Object.assign(new Error(answer.message), { status, answer });
     return answer;
@@ -129,7 +136,7 @@ async function board(config: object, tasks: object[] = [], prepare: (root: strin
     },
   };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const scripts = new Function(...Object.keys(page), [fnText('core.js', 'el'), fnText('settings.js', 'foldable'), source('taskTypes.js'), 'return { typesSection, typeField };'].join('\n'))(...Object.values(page)) as any;
+  const scripts = new Function(...Object.keys(page), [fnText('core.js', 'el'), fnText('settings.js', 'foldable'), fnText('settings.js', 'localTime'), source('taskTypes.js'), 'return { typesSection, typeField };'].join('\n'))(...Object.values(page)) as any;
   await page.getSettings();
 
   const byId = (id: string) => document.getElementById(id)!;
@@ -138,6 +145,20 @@ async function board(config: object, tasks: object[] = [], prepare: (root: strin
     text: () => fs.readFileSync(file, 'utf8'),
     saved: () => JSON.parse(fs.readFileSync(file, 'utf8')),
     write: (c: object) => fs.writeFileSync(file, JSON.stringify(c)),
+    /** Opens Settings again. */
+    again: () => page.getSettings(),
+    /** The pulse's look at the triggers at this time, on the same config and queue; gives its lines. */
+    pulse: (now: number) => {
+      const read = () => JSON.parse(fs.readFileSync(FILE, 'utf8'));
+      const edit = (fn: any) => {
+        const queue = read();
+        const out = fn(queue);
+        fs.writeFileSync(FILE, JSON.stringify(queue));
+        return out;
+      };
+      return TG.tick({ folder: root, cfg: KK.config({ fresh: true }), queue: read(), edit, now }).lines;
+    },
+    tasks: () => JSON.parse(fs.readFileSync(FILE, 'utf8')).tasks,
     focus: () => shown.active?.attr.id,
     fill: (id: string, value: string) => {
       const c = byId(id);
@@ -305,16 +326,92 @@ describe('the review steps of a type and the reviewers of its base', () => {
   });
 });
 
+describe('a type that makes its own tasks (lib/typeTriggers.js)', () => {
+  const HOUR = 3_600_000;
+  const lines = (b: Awaited<ReturnType<typeof board>>, name: string) => b.panel.querySelector(`[data-type="${name}"]`)!.all().filter((x) => 'data-trigger' in x.attr).map((x) => x.textContent);
+
+  it('from the form to the task: the start is kept as the yes, and the row says when it ran last and what it made', async () => {
+    const b = await board({ taskTypes: {} });
+    b.byId('type-make').click();
+    b.fill('type-new-name', 'deps');
+    b.fill('type-new-base', 'K');
+    b.byId('type-new-add-trigger').click();
+    expect(b.focus()).toBe('type-new-triggers[0].on');
+    b.fill('type-new-triggers[0].paths', 'src/**\nlib/**');
+    b.byId('type-new-add-trigger').click();
+    b.fill('type-new-triggers[1].on', 'schedule');
+    b.fill('type-new-triggers[1].every', 'weekly');
+    b.fill('type-new-triggers[1].title', 'Look at the dependencies');
+    b.fill('type-new-triggers[1].mission', 'Update what is old.');
+    b.byId('type-new-triggers[1].start').click();
+    await b.submit();
+    expect(b.wrongAt('type-new-triggers[1].every')).toMatch(/12h or 7d/);
+    expect(b.focus()).toBe('type-new-triggers[1].every');
+    b.fill('type-new-triggers[1].every', '12h');
+    await b.submit();
+    const schedule = { on: 'schedule', every: '12h', title: 'Look at the dependencies', mission: 'Update what is old.', start: true };
+    expect(b.saved().taskTypes.deps).toEqual({ base: 'K', triggers: [{ on: 'merge', paths: ['src/**', 'lib/**'] }, schedule] });
+    expect(lines(b, 'deps')).toEqual([
+      'Makes a task after a merge that changed src/**, lib/**. It is a proposal. It has made none yet.',
+      'Makes a task every 12h. It starts by itself. It has made none yet.',
+    ]);
+
+    const now = Date.now();
+    expect(b.pulse(now)).toEqual([]);
+    expect(b.pulse(now + 13 * HOUR)).toEqual(['TRIGGER deps: made DEPS-AUTO-1 on its schedule, every 12h, approved, as you set for this type.']);
+    expect(b.tasks()).toMatchObject([{ id: 'DEPS-AUTO-1', title: 'Look at the dependencies', status: 'waiting' }]);
+    await b.again();
+    expect(lines(b, 'deps')[1]).toMatch(/^Makes a task every 12h\. It starts by itself\. Last: \d{4}-\d\d-\d\d \d\d:\d\d, DEPS-AUTO-1, still open\.$/);
+  });
+
+  it('a start that was written in the file is shown as a proposal, and Change and Save is the yes to it', async () => {
+    const b = await board({ taskTypes: { deps: { base: 'K', triggers: [{ on: 'schedule', every: '7d', start: true }] } } });
+    expect(lines(b, 'deps')).toEqual(['Makes a task every 7d. It is a proposal: that it starts by itself was not saved here. Choose Change and Save to say yes to that. It has made none yet.']);
+    b.press('Change deps');
+    await b.submit();
+    expect(lines(b, 'deps')).toEqual(['Makes a task every 7d. It starts by itself. It has made none yet.']);
+
+    b.press('Change deps');
+    b.press('Remove trigger 1');
+    expect(b.focus()).toBe('type-own-0-add-trigger');
+    await b.submit();
+    expect(b.saved().taskTypes.deps).toEqual({ base: 'K' });
+    expect(lines(b, 'deps')).toEqual([]);
+  });
+});
+
 describe('a type that a plugin brings', () => {
-  it('is in the list with the name of the plugin, and can be copied and turned off but not changed or deleted', async () => {
-    const hooks = { 'no-event': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] };
+  const hooks = { 'no-event': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] };
+  /** The plugin mine, with the type payments. */
+  const plugin = (root: string) => {
+    const dir = path.join(root, '.ravenseat', 'hooks', 'mine');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
+    const types = { payments: { base: 'D+', build: { client: 'codex' }, reviews: [{ role: 'reviewer' }] } };
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: [], needs: ['types'], types }));
+  };
+
+  it('Take it away puts the focus on its on and off button: it has no Change button', async () => {
     const b = await board({ hooks }, [], (root) => {
-      const dir = path.join(root, '.ravenseat', 'hooks', 'mine');
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
-      const types = { payments: { base: 'D+', build: { client: 'codex' }, reviews: [{ role: 'reviewer' }] } };
-      fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: [], needs: ['types'], types }));
+      plugin(root);
+      fs.writeFileSync(path.join(root, 'queue.json'), JSON.stringify({ limits: {}, tasks: [], projects: {}, taskTypes: { payments: { effort: 'high' } } }));
     });
+    await b.press('Take away what queue.json sets for payments');
+    expect(b.panel.querySelector('button[aria-label="Take away what queue.json sets for payments"]')).toBeNull();
+    expect(b.focus()).toBe('type-own-0-onoff');
+  });
+
+  it('a type of your own with its name is used instead of it, and the save says so', async () => {
+    const b = await board({ hooks }, [], plugin);
+    b.byId('type-make').click();
+    b.fill('type-new-name', 'payments');
+    await b.submit();
+    expect(b.saved().taskTypes).toEqual({ payments: { base: 'D' } });
+    expect(b.said).toEqual(['Task type payments is saved in queue.config.json. It is used instead of the one from the plugin mine.']);
+  });
+
+  it('is in the list with the name of the plugin, and can be copied and turned off but not changed or deleted', async () => {
+    const b = await board({ hooks }, [], plugin);
     const row = b.panel.querySelector('[data-type="payments"]')!;
     expect(row.textContent).toContain('From the plugin mine');
     expect(row.textContent).toMatch(/on top of D\+ · built by Codex.*, code goes to OpenAI/);
