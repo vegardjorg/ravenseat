@@ -69,9 +69,14 @@ function byOwner(resolution) {
   return !resolution.owner_said_unverified && !/^\s*\[/.test(String(resolution.owner_said ?? ''));
 }
 
-/** Is this resolution the owner's yes: the choice Merge (a note may follow it), recorded as the owner's? */
+/**
+ * Is this resolution the owner's yes: the choice Merge, recorded as the owner's? A note may take the yes back, so with one
+ * it counts only when the note is a plain yes, as for every merge question (logic/conflicts.js answerHold).
+ */
 function ownerYes(resolution) {
-  return byOwner(resolution) && String(resolution.answer ?? '').trim().replace(/ \(note: .*\)$/s, '').toLowerCase() === MERGE.toLowerCase();
+  const said = String(resolution?.answer ?? '').trim();
+  const [, main, note] = /^(.+?) \(note: (.*)\)$/s.exec(said) ?? [null, said, null];
+  return byOwner(resolution) && main.toLowerCase() === MERGE.toLowerCase() && (note === null || require('./doneCheck.js').plainYes(note));
 }
 
 /**

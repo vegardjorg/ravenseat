@@ -55,7 +55,9 @@ describe('every path that merges asks for the owner\'s yes, with tracks.autoMerg
 
   it('criterion 2: the owner\'s yes, and nothing less, lets it through', () => {
     expect(heldBy(received({ choice: '1' }))).toEqual(NONE_HOLD);
-    expect(heldBy(received({ choice: '1', answer: 'nice work' }))).toEqual(NONE_HOLD);
+    // The owner's answer to HOLD-ANSWER-1.fixcap2: a note holds until it is read, also a friendly one.
+    expect(heldBy(received({ choice: '1', answer: 'ja' }))).toEqual(NONE_HOLD);
+    expect(heldBy(received({ choice: '1', answer: 'nice work' }))).not.toEqual(NONE_HOLD);
     expect(heldBy(received({ choice: '1', by: 'theBoard' }))).toEqual(NONE_HOLD);
     expect(heldBy(received({ answer: 'yes, but only after Friday' }))).toEqual(ALL_HOLD);
     expect(heldBy(received({}))).toEqual(ALL_HOLD); // marked met, with no answer
@@ -105,6 +107,16 @@ describe('mergeStop says what to do next', () => {
 
   it('Do not merge: it names the answer and how to change it', () => {
     expect(stop(received({ choice: '2' }))).toMatch(/^T-1 was built on another machine \(mac-mini\), and the owner's answer to T-1\.machine-merge is "Do not merge"\..* ravenseat resolve T-1\.machine-merge --choice 1 --by owner --owner-said/);
+  });
+
+  it('a note on Merge that is no plain yes holds it, and the note is shown; a plain yes does not', () => {
+    const noted = (note: string) => {
+      const queue = received({ choice: '1' });
+      queue.resolutions[QID].answer = `Merge (note: ${note})`;
+      return stop(queue);
+    };
+    for (const note of ['but change the label first', 'yes, but wait', 'ja\nbut not now']) expect(noted(note)).toMatch(/answer to T-1\.machine-merge is "Merge \(note: .*If the owner changes it to Merge/);
+    expect(noted('ja')).toBeNull();
   });
 
   it('the question was removed or never made: it stops and says to run receive again, also with a yes left behind', () => {
