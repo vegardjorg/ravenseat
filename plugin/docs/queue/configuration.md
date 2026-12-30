@@ -329,7 +329,7 @@ leads the queue:
 
 `taskTypes` (default `{}`, set in Settings > Task types on the board or in queue.config.json) gives names of your own to kinds of tasks, each on top of one of the
 four classes ([how to make one, with two examples](task-types.md)). A type gives a new task its class, and the agent that builds the task its client, model, effort and extra mission text.
-It also chooses who reviews the work and which gates run, and it can be chosen for you by label or file. **Its triggers do nothing yet.**
+It also chooses who reviews the work and which gates run, and it can be chosen for you by label or file. It can also make a task by itself.
 
 ```json
 "taskTypes": { "payments": { "base": "D+", "label": "Payments", "build": { "model": "opus", "effort": "high" } } }
@@ -370,6 +370,12 @@ It also chooses who reviews the work and which gates run, and it can be chosen f
   - The class can go up to the base of the type, never down. A type that builds on a lower class is only named in a hint. The same
     holds between `U` and the other classes, since a `U` task hands in a report, and for a `D+` type on a task in the batch queue.
   - Only new tasks are matched. An invalid `match`, or a task without files when a type goes by files, is one line.
+- **`triggers` makes a task by itself**, for example
+  `"triggers": [{ "on": "schedule", "every": "7d", "title": "Look at the dependencies", "mission": "Update what is old." }, { "on": "merge", "paths": ["src/**"] }]`.
+  The task has this type and is a proposal ([the rules](task-types.md#make-a-task-by-itself)).
+  - The pulse makes it, so a schedule runs at the next pulse after it is due and only while Ravenseat runs.
+  - At most one open task for each trigger and 3 a day in all. A task from a trigger, and what comes from it, sets off no trigger.
+  - `"start": true` approves the task at once, but only when the type was saved on the board as it is now. In the file alone it is a proposal.
 - A label in `issues.labelMap` can name a type: `"bug": "payments"` makes an imported issue a proposed task of that type and its class.
 - `push.ciFixType` names the type of the fix task that the CI watch makes. Its class is the base of the type, never below `K`.
 - `ravenseat types` lists the four built-in types and yours, each value with where it comes from. `types off|on <name>` and

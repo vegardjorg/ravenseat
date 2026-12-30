@@ -15,6 +15,7 @@ builds on one of them, and you set only what is to be different. Without a type 
      they replace. A step has a reviewer, and can have its own client, model and effort. Turn off "Can stop a merge" for one that
      only advises. To run one reviewer twice, for example on two clients, give the second step a name.
    - **Name to show, checks, and when it is chosen:** the commands to run, and the labels and files that give a new task this type.
+   - **Make a task by itself:** after a merge or on a schedule, [see below](#make-a-task-by-itself).
 5. Save. A value that cannot be used is named at its field, and nothing is saved until it is right.
 
 Then choose the type in **Add task**, or in **Edit** on a task that has not started. In Edit the class follows the type's base; you can
@@ -27,7 +28,27 @@ tasks that have it.
 - If someone else changed the type after you opened it, your save is refused and says so. What you typed stays in the form
   until you choose **Discard changes**, which shows the type as it is now.
 - A type that a plugin brings is in the list with the name of the plugin. You can turn it off, or copy it and change the copy.
-- Triggers do nothing yet, and the form does not show them. A save keeps the ones the file has.
+
+## Make a task by itself
+
+A type can make a task of its own after a merge or on a schedule. It makes none until you add a trigger.
+
+1. Open the form of the type, find **Make a task by itself** and choose **Add a trigger**.
+2. Choose **After a merge**, and name files if only some changes count. Or choose **On a schedule** and how often, such as `12h` or `7d`.
+3. Give the task a title, and say what it is to do.
+4. Save. The task is a proposal that waits for your yes. Turn on **Start it by itself** if you want it approved at once.
+
+- A schedule is looked at in the pulse, so the task is made at the next pulse after it is due and only while Ravenseat runs. After a long
+  pause you get one task, not one for each time that was missed. A new schedule counts from the first pulse that sees it.
+- After a merge means one that Ravenseat made. Merges from before the trigger was added do not count.
+- Each trigger has at most one open task. Merges that come meanwhile are named together in the next one.
+- All triggers together make at most 3 tasks a day. The rest is made the next day.
+- A task that a trigger made, and what comes from it, sets off no trigger.
+- **Start it by itself** counts only when you save the type here. Written in the file by hand or by an agent, or when anything in the type
+  is changed there later, the task is a proposal until you choose **Change** and **Save**. A type from a plugin only makes proposals.
+- The type shows when each trigger made a task last, which one, and if it is still open.
+- A type that is turned off makes no task. Turned on again, it counts from then.
+- What is remembered is in `type-triggers.json` in the data folder. If that file is damaged, no task is made and the pulse says so.
 
 ## A reviewer of your own
 
