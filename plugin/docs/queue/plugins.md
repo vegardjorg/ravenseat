@@ -1046,7 +1046,7 @@ on stdin. The script prints one JSON object and ends with exit 0:
 
 ### Model, effort, reviewers and the launcher
 
-The same plugin, or another one, can also choose the model and effort of a task (`model`), change who reviews a delivery
+The same plugin, or another one, can also choose the client, model and effort of a task (`model`), change who reviews a delivery
 (`reviewers`) and start the tracks with its own program (`launch`):
 
 ```json
@@ -1057,11 +1057,15 @@ The same plugin, or another one, can also choose the model and effort of a task 
 
 | `point` | Asked by | On stdin, next to `schema` and `point` | The answer |
 | --- | --- | --- | --- |
-| `model` | `fill` and `start`, once for all the tasks that just started | `tasks`: each with `id`, `title`, `class`, `domain`, `project`, `value`, `minutes`, `client`, the `model` and `effort` it would get, and `models`: the names it can have, or `null` when any name goes. `efforts`: the levels. | `{ "tasks": { "A-1": { "client": "codex", "model": "gpt-5", "effort": "high" } } }`, one of the three is enough |
+| `model` | `fill` and `start`, once for all the tasks that just started | `tasks`: each with `id`, `title`, `class`, `domain`, `project`, `value`, `minutes`, `client`, the `model` and `effort` it would get, and `models`: the names it can have, or `null` when any name goes. `efforts`: the levels. `clients`: the names a client can have. | `{ "tasks": { "A-1": { "client": "codex", "model": "gpt-5", "effort": "high" } } }`, one of the three is enough |
 | `reviewers` | `receive` | `task`: as above, without the last four. `reviewers`: Ravenseat's own list. `known`: every name you can add, or remove when it is in `reviewers`. `files`: the changed files. | `{ "add": ["reviewer-docs"], "remove": ["reviewer"] }`, one of them is enough |
 
 - **Model and effort** are stored on the task, so a fix round uses the same. What you set on the task yourself always stays.
   An unknown model or effort gives that task Ravenseat's own choice, and a line says so. A new start asks again.
+- **A client** the plugin names builds the task, also in later rounds. Another client than the one that leads the queue is started by itself, with
+  full access to your machine, and the mission and the code go to the company behind it, so pick a plugin for `model` that you trust with
+  that. One that is unknown, away or cannot run here gives Ravenseat's own choice, with a line. A client on the task or in your own
+  type for it always stays.
 - **Reviewers** are added and removed after Ravenseat's own list. One unknown name, or an agent of your own you have not
   approved, and the whole answer is dropped. A reviewer that Ravenseat needs for files it granted by itself, or for a test
   that got worse, stays whatever the plugin says, and `receive` prints which. A task with acceptance criteria always keeps

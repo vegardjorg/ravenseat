@@ -21,6 +21,7 @@ const TT = require(path.join(LIB, 'taskTypes.js'));
 const TF = require(path.join(LIB, 'taskFields.js'));
 const HELP = require(path.join(LIB, 'queueHelpers.js'));
 const HF = require(path.join(LIB, 'helperFiles.js'));
+const { openStore } = require(path.join(LIB, 'store', 'index.js'));
 const AT = require(path.join(LIB, 'logic', 'attempt.js'));
 const CL = require(path.join(LIB, 'clients', 'index.js'));
 
@@ -138,7 +139,7 @@ describe('a reviewer from a plugin', () => {
     const [configFile, folder, src] = [at('app', 'queue.config.json'), at('app', 'q'), at('src')];
     for (const d of [folder, path.join(src, 'agents')]) fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...config }));
-    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+    openStore({ folder }).transaction(['queue'], (tx: Any) => tx.put('queue', '{"tasks":[],"projects":{}}\n'));
     fs.writeFileSync(path.join(src, 'index.mjs'), '// plugin\n');
     const write = (body: string, over: Any = {}) => {
       fs.writeFileSync(path.join(src, 'ravenseat-plugin.json'), JSON.stringify(manifest('mine', { types: TYPES, reviewers: ['agents/money-reviewer.md'], ...over })));
