@@ -496,7 +496,8 @@ export function tidyAfterMerge(branch, { resume, start, keepTrack = false }) {
     console.log(
       `Branch: ${branch} and its worktree kept: ` +
         (n === '0' // GitHub's "Update branch" put a commit on top of it
-          ? 'its tip is older than the commit that was merged, and all its work is in it. It is safe to delete.'
+          ? 'its tip is older than the commit that was merged, and all its commits are in it, so the branch is safe to delete. ' +
+            'The worktree may hold files that were never committed: ravenseat tidy --worktree <path> looks before it removes one.'
           : `${n === null ? 'its tip is not the commit that was merged' : `it has ${n} commit(s) that are not in the pull request`}. ` +
             `Look before you delete it: git log ${BASE}..${branch}`),
     );
