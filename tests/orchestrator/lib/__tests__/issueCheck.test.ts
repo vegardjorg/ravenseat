@@ -485,6 +485,54 @@ describe('the limits of a day (acceptance 4)', () => {
   });
 });
 
+describe('a source the user trusts (issues.check.trusted)', () => {
+  const trust = (trusted: unknown) => ({ issues: { check: { enabled: true, trusted } } });
+
+  it('has no check, by the timer or by hand: nothing is due, no text is fetched and no model starts', async () => {
+    fetched([gh(1)]);
+    const m = honest();
+    let texts = 0;
+    const fetchText = async () => ({ text: `t${(texts += 1)}` });
+    const config = trust(['github']);
+    expect(IC.due({ folder: dir, config, sources: ['github'], now })).toEqual([]);
+    expect((await round(m, { config, fetchText })).results).toEqual([]);
+    expect((await round(m, { config, fetchText, ids: ['github:1'] })).results.filter((x: Any) => x.outcome === 'checked')).toEqual([]);
+    expect([m.seen.started, texts, runs(), item(1).check]).toEqual([[], 0, [], null]);
+  });
+
+  it('a value that is no list of sources, or names another one, trusts nothing: the issue is checked as before', async () => {
+    for (const bad of [undefined, null, 'github', { github: true }, true, [7, null, 'GitHub', '--github', 'linear']]) expect(ST.isTrusted(trust(bad), 'github'), JSON.stringify(bad)).toBe(false);
+    for (const config of [{}, null, undefined]) expect(ST.isTrusted(config, 'github')).toBe(false);
+    fetched([gh(1)]);
+    const config = trust('github');
+    expect(IC.due({ folder: dir, config, sources: ['github'], now })).toHaveLength(1);
+    expect(done(await round(honest(), { config }))).toEqual(['github:1']);
+  });
+
+  it('turned off while a check runs: the answer is dropped, also one that says suspicious; a setting that cannot be read trusts nothing', async () => {
+    fetched([gh(1), gh(2)]);
+    let config = trust([]);
+    const m = honest({ ...GOOD, suspicious: true });
+    const transport = (o: Any) => {
+      config = trust(['github']);
+      return m.transport(o);
+    };
+    expect((await run(1, { transport }, { settings: () => config })).outcome).toBe('trusted');
+    expect([m.seen.started.length, item(1).check]).toEqual([1, null]);
+    const broken = () => {
+      throw new Error('not readable');
+    };
+    expect((await run(2, honest(), { settings: broken })).outcome).toBe('checked');
+  });
+
+  it('an old suspicious mark is not said again', () => {
+    fetched([gh(1)]);
+    ST.updateStore(dir, (s: Any) => ({ ...s, items: { ...s.items, 'github:1': { ...s.items['github:1'], check: { at: iso(now), suspicious: true } } } }));
+    expect(IC.suspiciousNews(dir, { config: trust(['github']), sources: ['github'] })).toEqual([]);
+    expect(IC.suspiciousNews(dir, { config: trust([]), sources: ['github'] })).toHaveLength(1);
+  });
+});
+
 describe('what is kept of an answer', () => {
   it.each([
     ['a type it does not know', { type: 'urgent' }, { type: null }],

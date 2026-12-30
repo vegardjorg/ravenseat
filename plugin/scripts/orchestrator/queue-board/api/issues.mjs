@@ -117,7 +117,7 @@ function kickPoll(ctx) {
  */
 async function githubReach(ctx) {
   try {
-    const remoteUrl = RV.remoteUrlOf(ctx.MAIN_TREE, KK.config({ fresh: true }).remote ?? 'origin');
+    const remoteUrl = (ctx.remoteUrlOf ?? RV.remoteUrlOf)(ctx.MAIN_TREE, KK.config({ fresh: true }).remote ?? 'origin');
     const repo = originRepo(remoteUrl);
     const { visibility } = repo ? await (ctx.detect ?? RV.detect)({ remoteUrl }) : {};
     return visibility === 'public' || visibility === 'private' ? { repo, visibility } : null;

@@ -116,7 +116,7 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
   function open(config: Any, store: Any) {
     const window: Any = {};
     vm.runInNewContext(SCRIPT, { window, Date, sessionStorage: { getItem: () => '' } });
-    const board: Any = { store, down: null, posts: [], said: [], onPost: () => ({}) };
+    const board: Any = { store, down: null, posts: [], said: [], asked: [], answer: null, reach: null, onPost: () => ({}) };
     const state: Any = { data: null, error: null, at: 0, loading: null, busy: null, type: 'all', source: 'all', state: 'open', limit: window.QueuePlanIssues.ROWS };
     const h: Any = {
       el,
@@ -127,7 +127,13 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
         Object.assign(state, change);
         if (focus) board.focus = focus;
       },
-      get: async () => {
+      ask: async (question: Any) => {
+        board.asked.push(question);
+        await new Promise((r) => setImmediate(r)); // the dialog is open while the board looks up who can write there
+        return board.answer;
+      },
+      get: async (address: string) => {
+        if (address.endsWith('?reach=github')) return { ok: true, reach: board.reach };
         if (board.down) throw new Error(board.down);
         const sources = on(config, board.store);
         const checks = config.issues?.check ? IC.pageInfo({ folder: dir, config, store: board.store, sources: sources.map((s: Any) => s.id), now: Date.parse(T2), find: () => ({ command: 'claude', pre: [] }) }) : null;
@@ -232,6 +238,80 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
     p.board.onPost = ({ items }: Any) => ((p.board.store = ST.markLinked(p.board.store, (x: Any) => (items.includes(`github:${x.key}`) ? 'GH-2' : null)).store), { ok: true });
     await p.press('Make task: GitHub #2');
     expect(p.board.focus).toBe('issues-later:github:1');
+  });
+
+  describe('the Security check switch of a source', () => {
+    const config = () => ({ ...structuredClone(CHECK_ON), ...plugin() }) as Any;
+    const both = () => fetchLi(fetchGh(ST.emptyStore(), [gh(1)]), [li('ENG-1')]);
+    const switches = (p: Any) => all(p.draw(), (n) => n.attrs.role === 'switch');
+    /** What a click does: the browser moves the switch first, then tells the page. */
+    const flip = async (p: Any, id: string) => {
+      const target = { checked: !switches(p).find((n) => n.attrs['data-focus'] === `issues-security:${id}`).attrs.checked };
+      await switches(p).find((n) => n.attrs['data-focus'] === `issues-security:${id}`).attrs.onchange({ target });
+      return target;
+    };
+    const asked = (p: Any, n = 0) => [p.board.asked[n].title, ...p.board.asked[n].body.map((x: Any) => x.textContent ?? x.attrs.text)].join(' ');
+
+    it('is on by default with a name of its own; off asks once and names the source; Cancel changes nothing', async () => {
+      const p = open(config(), both());
+      await p.load();
+      expect(switches(p).map((n) => [n.tag, n.attrs.type, n.attrs.checked, n.attrs['aria-label']])).toEqual([
+        ['input', 'checkbox', true, 'Security check: GitHub'],
+        ['input', 'checkbox', true, 'Security check: Linear issues'],
+      ]);
+      expect((await flip(p, 'linear')).checked).toBe(true);
+      expect(p.board.asked).toHaveLength(1);
+      expect(asked(p)).toMatch(/^Do you trust everyone who can write in Linear issues\? The text of its issues then goes straight to the agent\. Nothing looks for hidden instructions in it first\.$/);
+      expect([p.board.posts, p.board.said]).toEqual([[], []]);
+    });
+
+    it('for GitHub the question says who can write there when that is known, and nothing when it is not', async () => {
+      const p = open(config(), both());
+      await p.load();
+      for (const visibility of ['private', 'public', null]) {
+        p.board.reach = visibility && { repo: REPO, visibility };
+        await flip(p, 'github');
+      }
+      expect(asked(p, 0)).toContain('in GitHub (acme/tool)?');
+      expect(asked(p, 0)).toMatch(/acme\/tool is private: only people with access can write there\.$/);
+      expect(asked(p, 1)).toMatch(/acme\/tool is public: anyone can write an issue there\.$/);
+      expect(asked(p, 2)).toMatch(/hidden instructions in it first\. $/);
+    });
+
+    it('a yes saves it, its issues are "Read directly" with no mark, and turning it on asks nothing', async () => {
+      const c = config();
+      const store = both();
+      store.items['github:1'].check = { at: T1, suspicious: true };
+      const p = open(c, ST.parseStore(JSON.stringify(store)));
+      await p.load();
+      p.board.answer = true;
+      p.board.onPost = ({ source, on: to }: Any) => ((c.issues.check.trusted = to ? [] : [source]), { ok: true });
+      await flip(p, 'github');
+      expect(p.board.posts).toEqual([{ type: 'issues-security-check', source: 'github', on: false, confirm: 'trust' }]);
+      expect(p.board.said).toEqual([['GitHub: the security check is off. Its issues are read directly.', false]]);
+      const row = () => all(p.draw(), (n) => n.attrs['data-issue'] === 'github:1')[0];
+      expect(words(row())).toContain('Read directly');
+      expect(words(row())).not.toMatch(/injection|Not checked/);
+      expect(all(row(), (n) => n.tag === 'button').map((n) => n.attrs.text)).toEqual(expect.arrayContaining(['Make task']));
+      expect(all(row(), (n) => n.tag === 'button').map((n) => n.attrs.text)).not.toContain('Check now');
+      expect(words(all(p.draw(), (n) => n.attrs['data-issue'] === 'linear:ENG-1')[0])).toMatch(/Not checked/);
+      await flip(p, 'github');
+      expect(p.board.asked).toHaveLength(1);
+      expect(p.board.posts[1]).toEqual({ type: 'issues-security-check', source: 'github', on: true });
+      expect(words(row())).toContain('injection filter');
+    });
+
+    it('when it cannot be saved the switch stays on and the page says why', async () => {
+      const p = open(config(), both());
+      await p.load();
+      p.board.answer = true;
+      p.board.onPost = () => {
+        throw new Error('the setting could not be saved');
+      };
+      expect((await flip(p, 'linear')).checked).toBe(true);
+      expect(switches(p).map((n) => n.attrs.checked)).toEqual([true, true]);
+      expect(p.board.said).toEqual([[expect.stringContaining('the setting could not be saved'), true]]);
+    });
   });
 
   it('counts every issue by how it stands with the check, and each count opens its issues', async () => {
