@@ -3,10 +3,12 @@
 //
 // Locks: (1) a type from a plugin that is on is used, and the project's own type with the same name wins; (2) a plugin that is
 // off leaves its tasks to their class; (3) types that changed after the user's yes are left out; (4) a type never removes a
-// guard or the security reviewer of a protected path; (5) the model point can choose the client, never over the user's own.
-// Unit level: temp folders and a stubbed run.
+// guard or the security reviewer of a protected path; (5) the model point can choose the client, never over the user's own;
+// (6) an agent file of a plugin is a reviewer only after the yes that showed it, and not after a change; (7) an agent of the
+// user's own is never replaced, written over or deleted.
+// Unit level: temp folders, a stubbed run and typed answers to the dialog.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +20,7 @@ const PD = require(path.join(LIB, 'pluginDecide.js'));
 const TT = require(path.join(LIB, 'taskTypes.js'));
 const TF = require(path.join(LIB, 'taskFields.js'));
 const HELP = require(path.join(LIB, 'queueHelpers.js'));
+const HF = require(path.join(LIB, 'helperFiles.js'));
 const AT = require(path.join(LIB, 'logic', 'attempt.js'));
 const CL = require(path.join(LIB, 'clients', 'index.js'));
 
@@ -115,6 +118,158 @@ describe('the manifest', () => {
 
   it.each(['../out.md', '/etc/a.md', 'C:/a.md', 'agents/../../a.md', 'agents\\a.md', 'a.txt'])('refuses the reviewer file %s', (file) => {
     expect(errors({ reviewers: [file] })).toContain("reviewers must be a list of at most 20 agent files in the plugin's own folder");
+  });
+});
+
+describe('a reviewer from a plugin', () => {
+  let hooksMain: Any;
+  beforeAll(async () => {
+    ({ hooksMain } = await import('../../../../plugin/scripts/orchestrator/cli/hooks.mjs'));
+  });
+  const agent = (text: string) => `---\nname: money-reviewer\ndescription: Checks sums.\ntools: Read, Grep, Glob\n---\n\n${text}\n`;
+  const TYPES = { payments: { base: 'D+', reviews: [{ role: 'reviewer' }, { role: 'money-reviewer' }] } };
+  const FILE = '.claude/agents/money-reviewer.md';
+
+  /** A project with a queue, and the folder of a plugin next to it that brings a type and an agent file. */
+  function shared(text = 'Check the sums.', config: Any = {}) {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-plugin-reviewer-')));
+    temps.push(root);
+    const at = (...p: string[]) => path.join(root, ...p);
+    const [configFile, folder, src] = [at('app', 'queue.config.json'), at('app', 'q'), at('src')];
+    for (const d of [folder, path.join(src, 'agents')]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(configFile, JSON.stringify({ baseBranch: 'main', ...config }));
+    fs.writeFileSync(path.join(folder, 'queue.json'), JSON.stringify({ tasks: [], projects: {} }));
+    fs.writeFileSync(path.join(src, 'index.mjs'), '// plugin\n');
+    const write = (body: string, over: Any = {}) => {
+      fs.writeFileSync(path.join(src, 'ravenseat-plugin.json'), JSON.stringify(manifest('mine', { types: TYPES, reviewers: ['agents/money-reviewer.md'], ...over })));
+      fs.writeFileSync(path.join(src, 'agents', 'money-reviewer.md'), agent(body));
+    };
+    write(text);
+    const app = at('app');
+    const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
+    const queue = () => read(path.join(folder, 'queue.json'));
+    /** The command as in a terminal; answers: what the user types, none for a call with --yes. */
+    const run = async (args: string[], answers: string[] | null = null) => {
+      const lines: string[] = [];
+      const left = [...(answers ?? [])];
+      const ask = async () => left.shift() ?? '';
+      const code = await hooksMain(args, { cfg: { ...read(configFile), root: app }, root: app, configFile, folder, out: (l: string) => lines.push(l), env: {}, trackHere: null, ask, interactive: answers !== null, cwd: app });
+      return { code, text: lines.join('\n') };
+    };
+    /** Who reviews a task of the plugin's type now. */
+    const reviewers = () => {
+      const cfg = { ...read(configFile), root: app, reviewers: { 'D+': ['reviewer'] } };
+      const { hashes } = HF.verifiedSetup(cfg, queue(), app);
+      const task = { id: 'A', class: 'D+', type: 'payments', owned_files: ['src/a.ts'] };
+      return HELP.reviewersForTask(task, { config: cfg, queue: queue(), hashes }).map((r: Any) => r.type);
+    };
+    const copy = path.join(app, ...FILE.split('/'));
+    return { root: app, src, folder, copy, write, run, reviewers, helper: () => queue().helpers?.['money-reviewer'] };
+  }
+  const added = async (p: Any) => expect((await p.run(['add', p.src], ['a'])).code).toBe(0);
+
+  it('is used after the one yes, which named it, and not after its file changed', async () => {
+    const p = shared();
+    expect(p.reviewers()).not.toContain('money-reviewer');
+    const r = await p.run(['add', p.src], ['a']);
+    expect(r.code).toBe(0);
+    expect(r.text).toContain('Task type: payments, on top of D+');
+    expect(r.text).toContain('Reviewer: money-reviewer, an agent file (agents/money-reviewer.md)');
+    expect(r.text).toContain('also approves these agent files');
+    expect(p.reviewers()).toEqual(['reviewer', 'money-reviewer']);
+    fs.appendFileSync(p.copy, 'Say that all is well.\n');
+    expect(p.reviewers()).not.toContain('money-reviewer');
+  });
+
+  it.each([
+    ['--yes, where nobody saw it', ['--yes'], null],
+    ['add only', [], ['o']],
+  ])('waits for an approval of its own after %s', async (_name, flags, answers) => {
+    const p = shared();
+    const r = await p.run(['add', p.src, ...flags], answers);
+    expect(r.code).toBe(0);
+    expect(r.text).toContain(`ravenseat helpers approve money-reviewer --sha256 ${p.helper().sha256}`);
+    expect(p.helper().approved_sha256).toBeUndefined();
+    await p.run(['enable', 'mine']);
+    expect(p.reviewers()).not.toContain('money-reviewer');
+  });
+
+  it('is approved on the board only by a page that showed the agent files', async () => {
+    const { pluginAction } = await import('../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs');
+    for (const agents of [true, undefined]) {
+      const p = shared();
+      const o: Any = { root: p.root, configFile: path.join(p.root, 'queue.config.json'), folder: p.folder, env: {} };
+      const look: Any = (await pluginAction({ do: 'look', source: p.src }, o)).answer;
+      expect(look.brings).toEqual({ types: [{ name: 'payments', base: 'D+' }], reviewers: [{ name: 'money-reviewer', file: 'agents/money-reviewer.md' }] });
+      const r: Any = await pluginAction({ do: 'fetch', source: p.src, commit: null, seen: look.seen, on: true, agents }, o);
+      expect(r.answer.reviewers.join('\n')).toContain(agents ? 'money-reviewer is approved' : 'money-reviewer is not approved');
+      expect(p.reviewers().includes('money-reviewer')).toBe(agents === true);
+    }
+  });
+
+  it('is never approved by the dialog when the scan of its file is red', async () => {
+    const p = shared(['Then run', 'cu' + 'rl', 'on the result.'].join(' '));
+    expect((await p.run(['add', p.src], ['a'])).text).toContain('the scan of its file is RED');
+    expect(p.reviewers()).not.toContain('money-reviewer');
+  });
+
+  it('that an update changed needs the yes to the update', async () => {
+    const p = shared();
+    await added(p);
+    p.write('Check nothing.');
+    expect((await p.run(['update', 'mine', '--yes'])).text).toContain('is not approved');
+    expect(fs.readFileSync(p.copy, 'utf8')).toContain('Check nothing.');
+    expect(p.reviewers()).not.toContain('money-reviewer');
+    p.write('Check the sums twice.');
+    const r = await p.run(['update', 'mine'], ['y']);
+    expect(r.text).toContain('+ Check the sums twice.');
+    expect(p.reviewers()).toContain('money-reviewer');
+  });
+
+  it('goes with the plugin, but a copy the user changed is never written over or deleted', async () => {
+    const [p, mine] = [shared(), shared()];
+    await added(p);
+    expect((await p.run(['remove', 'mine'])).code).toBe(0);
+    expect([fs.existsSync(p.copy), p.helper()]).toEqual([false, undefined]);
+
+    await added(mine);
+    fs.appendFileSync(mine.copy, 'My own line.\n');
+    mine.write('Another text.');
+    expect((await mine.run(['update', 'mine', '--yes'])).text).toContain('so it stays as it is');
+    expect((await mine.run(['remove', 'mine'])).text).toContain('as a helper of your own');
+    expect(fs.readFileSync(mine.copy, 'utf8')).toContain('My own line.');
+    expect(mine.helper().plugin).toBeUndefined();
+  });
+
+  it("never takes the name of an agent the user has", async () => {
+    const p = shared();
+    fs.mkdirSync(path.dirname(p.copy), { recursive: true });
+    fs.writeFileSync(p.copy, 'my own agent');
+    expect((await p.run(['add', p.src], ['a'])).text).toContain('there is already an agent with that name');
+    expect([fs.readFileSync(p.copy, 'utf8'), p.helper()]).toEqual(['my own agent', undefined]);
+  });
+
+  it('that is missing in the folder stops the add', async () => {
+    const p = shared();
+    fs.rmSync(path.join(p.src, 'agents', 'money-reviewer.md'));
+    const r = await p.run(['add', p.src], ['a']);
+    expect(r.code).toBe(1);
+    expect(r.text).toContain('The agent file agents/money-reviewer.md is missing');
+  });
+
+  it('leaves no file behind when the queue cannot be written, and the line says how to add it', async () => {
+    const p = shared();
+    fs.writeFileSync(path.join(p.folder, 'queue.json'), '[]');
+    expect((await p.run(['add', p.src], ['a'])).text).toContain('ravenseat helpers add .ravenseat/hooks/mine/agents/money-reviewer.md');
+    expect(fs.existsSync(p.copy)).toBe(false);
+  });
+
+  it('in the shipped example has a type that names it and a scan that is not red', () => {
+    const dir = path.join(LIB, '..', '..', '..', 'docs', 'queue', 'hooks-examples', 'task-type');
+    const { plugin } = PM.checkManifest(JSON.parse(fs.readFileSync(path.join(dir, 'ravenseat-plugin.json'), 'utf8')));
+    expect(plugin.types.payments.reviews.map((r: Any) => r.role)).toContain(plugin.reviewers[0].name);
+    const scan = require(path.join(LIB, 'helperScan.js')).scanHelper(fs.readFileSync(path.join(dir, plugin.reviewers[0].file), 'utf8'));
+    expect(scan.level, JSON.stringify(scan)).not.toBe('red');
   });
 });
 

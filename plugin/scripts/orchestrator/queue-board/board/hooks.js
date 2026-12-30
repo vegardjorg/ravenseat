@@ -389,6 +389,15 @@ const timeLogWarning = (events) =>
 const forkWarning = (l) =>
   l.mayBeFork ? el('p', { class: 'plugin-warning', text: 'This commit may come from a fork of that repository: GitHub shows the commits of forks at the same address, and this one was not found on its main branch.' }) : null;
 
+/** The task types and reviewers a plugin brings. on: the answer here turns it on or keeps it on, and so approves its agent files. */
+const bringsText = (b, on) => [
+  b?.types.length ? el('p', { text: `Task types it brings: ${b.types.map((t) => `${t.name} (on top of ${t.base})`).join(', ')}.` }) : null,
+  b?.reviewers.length ? el('p', { class: 'plugin-warning', text: `Reviewers it brings, as agent files: ${b.reviewers.map((r) => `${r.name} (${r.file})`).join(', ')}.${on ? ` ${on} also approves these files. One that changes later needs a new yes.` : ''}` }) : null,
+];
+
+/** Said with the yes when the dialog named agent files: the server approves none without it. */
+const showedAgents = (l) => (l.brings?.reviewers.length ? { agents: true } : {});
+
 /** What the plugin is, runs, reads and when, as the dialog of an add shows it. */
 function trustFacts(l) {
   const later = l.laterEvents ?? [];
@@ -424,6 +433,7 @@ function trustDialog(l) {
       trustFacts(l),
       timeLogWarning(l.events),
       forkWarning(l),
+      bringsText(l.brings, l.cannotTurnOn ? null : '"Add and turn on"'),
       l.cannotTurnOn ? el('p', { class: 'plugin-warning', text: `It cannot be turned on: ${l.cannotTurnOn}. You can add it and leave it off.` }) : null,
       l.cannotTurnOn ? null : el('h3', { text: 'Powers it wants' }),
       l.cannotTurnOn ? null : l.powers.length ? [el('p', { text: 'Untick the ones you do not want to give. Add only gives none.' }), powers.nodes] : el('p', { text: 'None: it can look and answer, and change nothing in the queue.' }),
@@ -455,12 +465,13 @@ async function addFromLink() {
   const yes = await trustDialog(l);
   if (!yes) return;
   await pluginWork(`Fetching ${l.title}`, async () => {
-    const added = await api('/api/plugin', { do: 'fetch', source, commit: l.commit, seen: l.seen, on: yes.on, may: yes.may }).catch(failed);
+    const added = await api('/api/plugin', { do: 'fetch', source, commit: l.commit, seen: l.seen, on: yes.on, may: yes.may, ...showedAgents(l) }).catch(failed);
     if (!added) return;
     // What was pasted meanwhile is not this link.
     if (pluginsPage.link.trim() === source) pluginsPage.link = '';
     message(`${l.title} is added${yes.on ? ' and on' : ', and off'}`);
-    if (added.leftOut?.length) pluginsPage.out.set(l.name, { lines: [`Left out: ${added.leftOut.join(', ')} (such files often hold secrets).`] });
+    const lines = [...(added.leftOut?.length ? [`Left out: ${added.leftOut.join(', ')} (such files often hold secrets).`] : []), ...(added.reviewers ?? [])];
+    if (lines.length) pluginsPage.out.set(l.name, { lines });
     await readPlugins();
   });
 }
@@ -544,6 +555,7 @@ async function updatePlugin(p) {
       ),
       timeLogWarning(events),
       forkWarning(l),
+      bringsText(l.brings, l.on ? 'The update' : null),
       l.edited ? el('p', { class: 'plugin-warning', text: 'You have changed files of this plugin. The update writes over them, and your changes are lost.' }) : null,
       l.fresh.length ? [el('h3', { text: 'New powers it wants' }), powers.nodes] : null,
       l.later.length ? el('p', { text: `It also asks for ${l.later.map((x) => x.power).join(', ')}, which this version of Ravenseat cannot give.` }) : null,
@@ -555,8 +567,9 @@ async function updatePlugin(p) {
   });
   if (!yes) return;
   await pluginWork(`Updating ${p.title}`, async () => {
-    const done = await pluginPost(p.name, { do: 'update', name: p.name, commit: l.commit, digest: l.digest, may: yes.may, discardEdits: l.edited === true });
+    const done = await pluginPost(p.name, { do: 'update', name: p.name, commit: l.commit, digest: l.digest, may: yes.may, discardEdits: l.edited === true, ...showedAgents(l) });
     if (done) message(`${p.title} is updated`);
+    if (done?.reviewers?.length) pluginsPage.out.set(p.name, { lines: done.reviewers });
     await readPlugins();
   });
 }
@@ -571,7 +584,7 @@ async function removePlugin(p) {
   const send = (more) =>
     pluginWork(`Removing ${p.title}`, async () => {
       const done = await pluginPost(p.name, { do: 'remove', name: p.name, ...more });
-      if (done) message(`${p.title} is removed${done.kept ? '. Its files are still there, because they were changed' : done.stuck ? '. Its folder could not be deleted: delete it yourself' : ''}`);
+      if (done) message(`${p.title} is removed${done.kept ? '. Its files are still there, because they were changed' : done.stuck ? '. Its folder could not be deleted: delete it yourself' : ''}${done.reviewers?.length ? `. ${done.reviewers.join(' ')}` : ''}`);
       await readPlugins();
     });
   await send({});

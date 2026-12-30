@@ -1,0 +1,1 @@
+Added: A plugin can bring task types and reviewers of its own. The dialog when you add it names them, your yes covers them, and an agent file that changes needs a new yes. The model decision of a plugin can also choose the client.
