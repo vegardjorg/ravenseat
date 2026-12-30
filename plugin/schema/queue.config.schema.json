@@ -3381,7 +3381,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Extra commands that must pass."
+            "description": "Commands that must pass, instead of the quick gates of its class."
           },
           "match": {
             "type": "object",

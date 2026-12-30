@@ -135,7 +135,7 @@ function schema() {
     mission: said('string', 'Text added to the mission of each task.'),
     build: shape(who),
     reviews: { type: 'array', items: shape(review, ['role']), description: 'The reviewers, instead of those of the base.' },
-    gates: texts('Extra commands that must pass.'),
+    gates: texts('Commands that must pass, instead of the quick gates of its class.'),
     match: shape({ labels: texts('Labels that choose this type.'), paths: texts('Files that choose this type.') }),
     triggers: { type: 'array', items: shape(start, ['on']), description: 'When a task of this type is made by itself.' },
   }, ['base']);
