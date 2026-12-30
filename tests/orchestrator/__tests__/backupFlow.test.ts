@@ -388,6 +388,55 @@ describe('when something goes wrong', () => {
     expect(p.files().filter((f) => f.includes('/project/') && f.endsWith('.md')).map((f) => f.split('/project/')[1])).toEqual(['plans/a.md']);
   }, 90_000);
 
+  it('chosen folders: listed, ticked and taken out with the commands; text only, then all files, never a key', async () => {
+    const p = backed();
+    const put = (rel: string, text: string | Buffer) => {
+      fs.mkdirSync(path.dirname(path.join(p.repo, rel)), { recursive: true });
+      fs.writeFileSync(path.join(p.repo, rel), text);
+    };
+    const secret = `ghp_${'a1B2c3D4e5'.repeat(4).slice(0, 36)}`;
+    const own = `fake-own-${'k'.repeat(24)}`;
+    fs.writeFileSync(path.join(p.folder, 'board.key'), own);
+    put('notes/a.md', `my note\r\ntoken ${secret}\r\n`);
+    put('notes/broken.json', '{ half');
+    put('notes/.gitattributes', '* text eol=lf\n');
+    put('notes/pic.png', Buffer.from([1, 0, 2]));
+    put('notes/held-key.bin', Buffer.concat([Buffer.from([1, 0]), Buffer.from(own)]));
+    put('notes/.env', 'A=1');
+    fs.appendFileSync(path.join(p.repo, '.git', 'info', 'exclude'), 'notes/\n');
+    const inRepo = () => p.files().filter((f) => f.includes('/project/notes/')).map((f) => f.split('/project/')[1]).sort();
+    const own2 = () => p.files().find((f) => f.endsWith('/manifest.json'))!.replace(/\/manifest\.json$/, '');
+
+    const list = JSON.parse(p.run('backup', 'folders', '--json').out);
+    expect(list.folders.find((r: Any) => r.path === 'notes')).toMatchObject({ chosen: false, text: { files: 3 }, other: { files: 2 }, why: null });
+    expect(await p.once()).toMatchObject({ result: 'unchanged' });
+
+    expect(p.run('backup', 'folders', 'add', 'notes/').out).toMatch(/notes \(text files only\) goes in/);
+    expect(p.choice().folders).toEqual([{ path: 'notes', all: false }]);
+    // No text in a folder ticked once is what was asked for, not a backup that is not complete.
+    expect(await p.once()).toMatchObject({ result: 'saved', complete: true });
+    expect(inRepo()).toEqual(['notes/.gitattributes', 'notes/a.md', 'notes/broken.json']);
+    const copy = execFileSync('git', ['--git-dir', p.bare, 'show', `main:${own2()}/project/notes/a.md`], { encoding: 'utf8', env: cleanGitEnv() });
+    expect(copy).toMatch(/^my note\r\ntoken \[REDACTED:[\w-]+\]\r\n$/);
+
+    expect(p.run('backup', 'folders', 'add', 'notes', '--all').out).toMatch(/cannot be checked for keys/);
+    const all = await p.once();
+    expect(all.leftOut).toEqual([{ file: 'project/notes/held-key.bin', why: 'it still held a key' }]);
+    expect(inRepo()).toEqual(['notes/.gitattributes', 'notes/a.md', 'notes/broken.json', 'notes/pic.png']);
+    // The same address again keeps the choice.
+    expect(p.run('backup', 'on', p.bare, '--yes').code).toBe(0);
+    expect(p.choice().folders).toEqual([{ path: 'notes', all: true }]);
+
+    for (const [word, why] of [['notes/pic.png', /not one of the folders/], ['../x', /no path in the project/], ['scripts', /not one of/]] as [string, RegExp][]) {
+      const r = p.run('backup', 'folders', 'add', word);
+      expect(r.code, word).toBe(1);
+      expect(r.out, word).toMatch(why);
+    }
+    expect(p.run('backup', 'folders', 'remove', 'notes').out).toMatch(/Older copies stay in the backup repo's history/);
+    expect(await p.once()).toMatchObject({ result: 'saved' });
+    expect(inRepo()).toEqual([]);
+  }, 120_000);
+
   it('acceptance 6: a private GitLab repo gets the backup, the same repo turned public does not', async () => {
     const p = backed();
     const remote = 'https://gitlab.com/acme/backup.git';

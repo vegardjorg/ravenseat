@@ -8,7 +8,7 @@
 // in the temp folder, removed again). putBack() then writes, under the queue lock and the store lock.
 //
 // THE REPO'S CONTENT IS DATA from elsewhere. Only names the backup itself would send are read (the families marked `offsite`,
-// queue.config.json, the documents the plan register names). A path that leads out, a link or a damaged state file stops it
+// queue.config.json, the documents the plan register names, the folders the manifest says were chosen). A path that leads out, a link or a damaged state file stops it
 // all; a name that is not on the list is passed over and said. No folder here that is a link is written through.
 //
 // ALL OR NOTHING: every new file is written beside its place first, then one journal in the store's own format
@@ -23,7 +23,7 @@
 // paths lead nowhere. fitQueue() sends such tasks back to waiting and drops the paths.
 //
 //   look(o)       { manifest, others, foundBy, queue, back, archived, files, ... }, or throws B.BackupError
-//   newDocs(o)    the plan documents a restore would write into the project
+//   newDocs(o)    the plan documents a restore would write into the project; newFolders(o): the chosen folders
 //   hereNow(folder)   { tasks, running }: what a restore would replace; tasks null when it cannot be read
 //   placeFor(o)   the data folder to restore into (before init the backup's config may name another one), or throws
 //   putBack(o)    { kept, config, docsKept }, or throws
@@ -37,9 +37,11 @@ const os = require('node:os');
 const path = require('node:path');
 
 const B = require('./backup.js');
+const BF = require('./backupFolders.js');
 const FAM = require('./store/families.js');
 const FB = require('./store/fileBackend.js');
 const { parseJson } = require('./stateFile.js');
+const { leadsOut } = BF;
 
 const QUEUE = `data/${FAM.family('queue').file}`;
 const PLANS = `data/${FAM.family('plans').file}`;
@@ -140,11 +142,11 @@ function choose({ all, projectId, name, project, machine }) {
 /** Names Windows cannot make as written: they would open another file, or none. */
 const NOT_HERE = /[<>:"|?*]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i;
 
-/** Does a path from the repo lead out of the folder it is put in, on any system? */
-const leadsOut = (rel) => /[\\\u0000-\u001f]|^[A-Za-z]:|^\//.test(rel) || rel.split('/').some((p) => p === '' || p === '.' || p === '..' || /^(?:\.git|git~\d)$/i.test(p));
-
-/** Why a name is not brought back though it is in the backup, or null. The same rules as what goes in (lib/backup.js). */
-function notListed(rel) {
+/**
+ * Why a name is not brought back though it is in the backup, or null. The same rules as what goes in (lib/backup.js).
+ * `inFolder(rel)`: does the manifest say it lies in a folder the owner had chosen?
+ */
+function notListed(rel, inFolder) {
   const parts = rel.split('/');
   if (process.platform === 'win32' && parts.some((p) => NOT_HERE.test(p))) return 'this computer cannot store a file of that name';
   const { fileRule } = require('./secretReads.js');
@@ -155,13 +157,14 @@ function notListed(rel) {
     return known && !`${own.join('/')}/`.startsWith(`${scratch}/`) ? null : 'no file a backup holds';
   }
   if (rel === CONFIG) return null;
+  if (parts[0] === 'project' && inFolder(rel)) return parts.some((p) => fileRule(p)) ? 'a key file' : null;
   return parts[0] === 'project' && B.DOC.test(rel) ? null : 'no file a backup holds';
 }
 
-/** Stops when a state file does not parse. A mission or a report is the owner's own text, kept as it was. */
+/** Stops when a state file does not parse. A mission, a report or a file of a chosen folder is the owner's own, kept as it was. */
 function mustParse(rel, bytes) {
-  if (!/\.json$/i.test(rel)) return null;
   const parts = rel.split('/');
+  if (!/\.json$/i.test(rel) || (parts[0] !== 'data' && rel !== CONFIG)) return null;
   const text = textOf(bytes);
   try {
     return rel === CONFIG ? require('./queueConfig.js').parseConfigText(text) : parseJson(text);
@@ -206,12 +209,19 @@ async function look({ root, folder, configFile, address,project = null, machine 
     const own = rows.filter((r) => r.path.startsWith(`${it.where}/`)).map((r) => ({ ...r, rel: r.path.slice(it.where.length + 1) })).filter((r) => r.rel !== B.MANIFEST);
     const skipped = [];
     const take = [];
+    // The list comes from the repo too: each file is still held to every rule below, and none that is here is written over.
+    const folders = BF.chosen(it.m).list;
+    const folderOf = (rel) => folders.find((f) => BF.under(BF.form(rel), BF.form(`project/${f.path}`)))?.path;
+    const places = new Set();
     for (const r of own) {
       if (leadsOut(r.rel)) stop('path', `the backup holds the path ${show(r.rel)}, which leads outside the project`);
       if (r.type !== 'blob' || !/^100(?:644|755)$/.test(r.mode)) stop('path', `${show(r.rel)} in the backup is a link, not a file`);
-      const why = notListed(r.rel);
+      let why = notListed(r.rel, folderOf);
+      // Two names on the old computer can be one here; a chosen folder must not stop the queue from coming back.
+      if (!why && folderOf(r.rel) && places.has(BF.form(r.rel))) why = 'another file in the backup has the same name on this computer';
       if (why) skipped.push({ file: r.rel, why });
       else take.push(r);
+      places.add(BF.form(r.rel));
     }
     const got = await blobs(c, take.map((r) => r.oid));
     const files = new Map(take.map((r) => [r.rel, got.get(r.oid)]));
@@ -228,7 +238,9 @@ async function look({ root, folder, configFile, address,project = null, machine 
     const config = parsed.get(CONFIG) ?? null;
     if (config !== null && !isObj(config)) stop('files', `${CONFIG} in the backup holds no settings`);
     const place = placeFor({ found: { config, files }, folder, root, configFile, cfg, env });
-    keepNamedDocs(files, parsed.get(PLANS), { root, cfg, config, folders: [folder, place] }, skipped);
+    keepNamedDocs(files, parsed.get(PLANS), { root, cfg, config, folders: [folder, place], folderOf }, skipped);
+    const chosen = new Map([...files.keys()].filter((rel) => rel !== CONFIG && folderOf(rel)).map((rel) => [rel, folderOf(rel)]));
+    const open = await notIgnored(c, root, chosen);
 
     // The prefix in force after the restore: the backup's when its config is put in place, else the one here (cfg has a default).
     const placed = !fs.existsSync(configFile) && !namesOther({ found: { config }, folder: place, root, env });
@@ -239,7 +251,7 @@ async function look({ root, folder, configFile, address,project = null, machine 
     return {
       remote, project: it.project, machine: it.machine, time: isoOf(it), foundBy, others,
       complete: it.m.complete === true && !gone.length, leftOut: [...listOf(it.m.leftOut), ...gone.map((file) => ({ file, why: 'named in the backup, but not there' }))],
-      masked: listOf(it.m.masked), counts: countsOf(queue, parsed), back: fit, skipped, files, config,
+      masked: listOf(it.m.masked), counts: countsOf(queue, parsed), back: fit, skipped, files, config, chosen, open,
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -262,11 +274,25 @@ function keptOut({ cfg, config }) {
 }
 
 /**
- * Takes out what is no plan document: one the plan register does not name, one under a private path of either config, one in
- * the data folder (`folders`), and one the merge guard protects, such as CLAUDE.md or a skill: the register comes from the
- * repo too, and those files steer the agents here. Only the config of this project may loosen that list, never the backup's.
+ * The chosen folders with a file git does not ignore in this clone, such as when the old computer ignored them in a file of
+ * its own: they come back, and the owner is told before they are committed. `chosen`: file to folder.
  */
-function keepNamedDocs(files, plans, { root, cfg, config, folders }, skipped) {
+async function notIgnored(c, root, chosen) {
+  if (!chosen.size) return [];
+  const name = (rel) => rel.slice('project/'.length);
+  const r = await c.at(['-C', root, 'check-ignore', '-z', '--stdin'], { input: [...chosen.keys()].map((rel) => `${name(rel)}\0`).join('') });
+  // 1: git ignores none of them.
+  if (r.code !== 0 && r.code !== 1) stop('git', `git could not say which files it ignores: ${B.said(r)}`);
+  const ignored = new Set(r.stdout.split('\0'));
+  return [...new Set([...chosen].filter(([rel]) => !ignored.has(name(rel))).map(([, folder]) => folder))];
+}
+
+/**
+ * Takes out what is no plan document and in no chosen folder (`folderOf`), and of both what is under a private path of either
+ * config, in the data folder (`folders`), or protected by the merge guard, such as CLAUDE.md or a skill: both lists come from
+ * the repo too, and those files steer the agents here. Only the config of this project may loosen that list.
+ */
+function keepNamedDocs(files, plans, { root, cfg, config, folders, folderOf }, skipped) {
   const { sourcePathError } = require('./queuePlan.js');
   const PK = require('./pathKey.js');
   const { isHidden, steers } = keptOut({ cfg, config });
@@ -278,7 +304,7 @@ function keepNamedDocs(files, plans, { root, cfg, config, folders }, skipped) {
     // Also as the disk names it: CLAUDE~1/ can be .claude/ on Windows.
     const forms = [doc, ...PK.rels(at, root)];
     let why = null;
-    if (!named.has(doc)) why = 'no plan names it';
+    if (!named.has(doc) && !folderOf(rel)) why = 'no plan names it';
     else if (forms.some(isHidden)) why = 'it is under a private path';
     else if (folders.some((f) => PK.inside(at, f))) why = 'it is in the data folder, not a plan document';
     else if (forms.some(steers)) why = 'it is a protected file, such as agent instructions, not a plan document';
@@ -288,8 +314,34 @@ function keepNamedDocs(files, plans, { root, cfg, config, folders }, skipped) {
   }
 }
 
-/** The documents a restore would write into the project: those that are not here. What the preview lists. */
-const newDocs = ({ found, root }) => [...found.files.keys()].filter((rel) => rel.startsWith('project/') && rel !== CONFIG).map((rel) => rel.slice('project/'.length)).filter((doc) => bytesAt(path.join(root, doc)) === null);
+/** The plan documents a restore would write into the project: those that are not here. What the preview lists. */
+const newDocs = ({ found, root }) =>
+  [...found.files.keys()].filter((rel) => rel.startsWith('project/') && rel !== CONFIG && !found.chosen.has(rel)).map((rel) => rel.slice('project/'.length)).filter((doc) => bytesAt(path.join(root, doc)) === null);
+
+/** The chosen folders a restore would write: [{ path, files, here }], `here` of them with something at that place already. */
+function newFolders({ found, root }) {
+  const out = new Map();
+  for (const [rel, folder] of found.chosen) {
+    const row = out.get(folder) ?? { path: folder, files: 0, here: 0 };
+    row.files += 1;
+    if (taken(root, rel.slice('project/'.length))) row.here += 1;
+    out.set(folder, row);
+  }
+  return [...out.values()];
+}
+
+/** What is at a place in the project: null, 'file', or 'other' (a folder, a link, or a file where one of its folders would be). */
+function taken(root, rel) {
+  const parts = rel.split('/');
+  for (let i = 1; i <= parts.length; i += 1) {
+    const st = fs.lstatSync(path.join(root, ...parts.slice(0, i)), { throwIfNoEntry: false });
+    if (!st) return null;
+    if (i === parts.length) return st.isFile() ? 'file' : 'other';
+    // A link on the way is not judged here: mustLieIn() stops at it.
+    if (st.isFile()) return 'other';
+  }
+  return null;
+}
 
 /** How many tasks, archived tasks and plans come back. A task in both the queue and the archive counts in the queue. */
 function countsOf(queue, parsed) {
@@ -462,6 +514,10 @@ function changes({ found, folder, root, configFile, old }) {
     if (top === 'data') puts.push({ family: FAM.classify(rest[0], rest.length > 1).name, base: folder, path: path.join(folder, ...rest), bytes: b });
     else if (rel !== CONFIG) {
       const at = path.join(root, ...rest);
+      if (found.chosen.has(rel) && taken(root, rest.join('/')) === 'other') {
+        docsKept.push(rest.join('/'));
+        continue;
+      }
       const here = bytesAt(at);
       // A document of the project that is here is the owner's, newer or not: it stays.
       if (here === null) puts.push({ family: 'plans', base: root, path: at, bytes: b });
@@ -539,4 +595,4 @@ function putBack({ found, folder, root, configFile, waitMs, ravenseat = 'ravense
   }
 }
 
-module.exports = { look, hereNow, newDocs, placeFor, namesOther, putBack, show };
+module.exports = { look, hereNow, newDocs, newFolders,placeFor, namesOther, putBack, show };

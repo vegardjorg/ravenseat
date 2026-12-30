@@ -6,8 +6,8 @@
 // in a repo of its own, off unless the owner turns it on (cli/backup.mjs), and with no one having to remember it.
 //
 // WHAT GOES IN: only the storage families marked `offsite` in lib/store/families.js, so a new file stays out until someone
-// marks it; the project's queue.config.json when git does not track it; and the documents the plan register names when
-// git ignores them. Values the secret scan knows, and Ravenseat's own keys, are masked in the copy, never in the original.
+// marks it; the project's queue.config.json when git does not track it; the documents the plan register names when git
+// ignores them; and the ignored folders the owner has chosen (lib/backupFolders.js, none from the start). Values the secret scan knows, and Ravenseat's own keys, are masked in the copy, never in the original.
 // The default scratchpad (mission/tracks), a key file and a file that is no text stay out.
 //
 // WHERE: <repo>/projects/<project>/<machine>/ with a manifest.json. Each run writes a commit on top of what the repo has
@@ -277,11 +277,14 @@ function changedSince({ folder, root, configFile }, since) {
   const dirs = [];
   const files = dataFiles(folder, (d) => dirs.push(d)).map((f) => f.from);
   if (configFile) files.push(configFile);
+  const { choice } = readChoice(folder);
+  if (choice?.folders) files.push(path.join(folder, CHOICE_FILE));
   if (dirs.some(newer) || files.some(newer)) return true;
+  if (!root) return false;
   try {
-    return root ? namedDocs({ folder, root, wait: { ms: 0 } }).some((d) => newer(d.from)) : false;
+    return namedDocs({ folder, root, wait: { ms: 0 } }).some((d) => newer(d.from)) || require('./backupFolders.js').changed({ root, folder, configFile, choice }, newer);
   } catch {
-    return true; // error-ignored: the register is held right now; the backup itself reads it again, and says so if it cannot
+    return true; // error-ignored: something is held right now; the backup itself reads it again, and says so if it cannot
   }
 }
 
@@ -570,7 +573,7 @@ async function openClone(c, { anew = false } = {}) {
   fs.rmSync(path.join(meta, 'index.lock'), { force: true });
   fs.mkdirSync(path.join(meta, 'info'), { recursive: true });
   fs.writeFileSync(path.join(meta, 'config'), cloneConfig(c.dir));
-  fs.writeFileSync(path.join(meta, 'info', 'attributes'), '* -text -filter -ident\n');
+  fs.writeFileSync(path.join(meta, 'info', 'attributes'), '* -text -filter -ident !working-tree-encoding\n');
 }
 
 /** What the repo has now: { branch, tip }; tip is null for an empty repo or a branch with no commit. */
@@ -720,8 +723,11 @@ async function firstCommit(c, root) {
   return r.code === 0 ? r.stdout.trim().split('\n').pop() || null : null;
 }
 
-/** Every file that goes in: { from, to }. git is asked which project files it leaves out. */
-async function filesOf(c, { folder, root, cfg, configFile }) {
+/**
+ * Every file that goes in, `files`: { from, to }, with what backupFolders.js take() says of the chosen folders. git is asked
+ * which project files it leaves out.
+ */
+async function filesOf(c, { folder, root, cfg, configFile, choice }) {
   const out = dataFiles(folder);
   if (configFile && fs.existsSync(configFile)) {
     const tracked = await c.at(['-C', root, 'ls-files', '--error-unmatch', '--', configFile], { ms: LOOK_MS });
@@ -735,17 +741,28 @@ async function filesOf(c, { folder, root, cfg, configFile }) {
     const ignored = new Set(r.code === 0 ? r.stdout.split('\0') : []);
     out.push(...docs.filter((d) => ignored.has(d.rel)));
   }
-  return out;
+  const BF = require('./backupFolders.js');
+  const wait = { ms: HELD_MS };
+  const taken = await BF.take({ at: c.at, root, folder, cfg, configFile, choice, read: (f) => steady(f, wait) });
+  const has = new Set(out.map((f) => BF.form(f.to)));
+  for (const f of taken.files) {
+    if (has.has(BF.form(f.to))) continue; // a plan document, or a file two choices hold
+    has.add(BF.form(f.to));
+    out.push(f);
+  }
+  return { ...taken, files: out };
 }
 
 /**
  * Copies the files, masked, into this project's folder of the clone. Returns what the manifest and the state say of them;
- * `unread`: the files that are there and could not be read, for keepLast().
+ * `unread`: the files that are there and could not be read, for keepLast(). In a chosen folder a file that is no text is
+ * passed over without a word, or with its second tick (`all`) copied as it is: only this machine's own keys are looked for.
  */
-function copyIn(files, own, keys) {
+function copyIn({ files, leftOut, unread }, own, keys) {
   fs.rmSync(own, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   const wait = { ms: HELD_MS };
-  const got = { files: [], leftOut: [], unread: [], masked: [], counts: { tasks: null, plans: null, missions: 0 } };
+  const { looksText } = require('./backupFolders.js');
+  const got = { files: [], leftOut: [...leftOut], unread: [...unread], masked: [], counts: { tasks: null, plans: null, missions: 0 } };
   const lengthOf = (text, field) => {
     try {
       return parseJson(text)?.[field]?.length ?? null;
@@ -754,9 +771,11 @@ function copyIn(files, own, keys) {
     }
   };
   for (const f of files) {
+    const textOnly = !!f.folder && !f.all;
     let raw;
     try {
       raw = steady(() => (fs.statSync(f.from).size > MAX_FILE ? null : fs.readFileSync(f.from)), wait);
+      if (!raw && textOnly && !looksText(f.from)) continue;
     } catch (e) {
       if (e.code === 'ENOENT') continue;
       got.leftOut.push({ file: f.to, why: `could not be read (${e.code})` });
@@ -768,17 +787,18 @@ function copyIn(files, own, keys) {
       continue;
     }
     const d = decode(raw);
-    if (!d) {
+    if (!d && textOnly) continue;
+    if (!d && !f.all) {
       got.leftOut.push({ file: f.to, why: 'no text, so it could not be checked for keys' });
       continue;
     }
-    const m = maskFile(f.to, d.text, keys);
+    const m = d ? maskFile(f.to, d.text, keys) : { count: 0 };
     // The last look, at what goes in: a key of this machine that stands in the text in a form the masking did not see.
-    if (keys.some((k) => m.text.includes(k))) {
+    if (keys.some((k) => (d ? m.text.includes(k) : raw.includes(k) || raw.includes(k, 0, 'utf16le')))) {
       got.leftOut.push({ file: f.to, why: 'it still held a key' });
       continue;
     }
-    const bytes = d.encode(m.text);
+    const bytes = d ? d.encode(m.text) : raw;
     if (bytes.length > MAX_FILE) {
       got.leftOut.push({ file: f.to, why: 'over 95 MB' });
       continue;
@@ -797,18 +817,20 @@ function copyIn(files, own, keys) {
 
 /**
  * Puts the copies the repo has of the files that could not be read back in the index: without them the new commit would
- * delete the last good copy. Returns their manifest rows; a file the repo has no copy of has none.
+ * delete the last good copy. Returns their manifest rows; a file the repo has no copy of has none. Of a chosen folder that
+ * could not be read, the files `mayKeep(name)` allows.
  */
-async function keepLast(c, tip, ownPath, unread) {
+async function keepLast(c, tip, ownPath, unread, mayKeep) {
   if (!tip || !unread.length) return [];
-  const want = new Map(unread.map((f) => [`${ownPath}/${f}`, f]));
+  const want = new Set(unread);
   const kept = [];
   const rows = [];
   for (const row of (await c.must(['ls-tree', '-r', '-l', '-z', tip, '--', `${ownPath}/`])).split('\0')) {
     const m = /^(\d+) blob ([0-9a-f]+) +(\d+)\t([^]+)$/.exec(row);
-    if (!m || !want.has(m[4])) continue;
+    const name = m?.[4].slice(ownPath.length + 1);
+    if (!m || !(want.has(name) || (mayKeep(name) && unread.some((d) => under(name, d))))) continue;
     rows.push(`${m[1]} blob ${m[2]}\t${m[4]}\0`);
-    kept.push({ path: want.get(m[4]), bytes: Number(m[3]), kept: true });
+    kept.push({ path: name, bytes: Number(m[3]), kept: true });
   }
   if (rows.length) await c.must(['update-index', '-z', '--index-info'], { input: rows.join('') });
   return kept;
@@ -827,6 +849,15 @@ async function sizeOf(c) {
   return (await read()).all;
 }
 
+/** Does the manifest the repo has name these chosen folders? A restore takes back only what it names. None from before the list. */
+function sameFolders(shown, folders) {
+  try {
+    return shown.code === 0 && JSON.stringify(parseJson(shown.stdout).folders ?? []) === JSON.stringify(folders);
+  } catch {
+    return false; // error-ignored: a damaged manifest is written anew
+  }
+}
+
 /** The whole way: look, copy, commit on top, ask, push. Returns the state to save. */
 async function backupOnce(c, o) {
   const { folder, root, choice, now, host } = o;
@@ -834,7 +865,7 @@ async function backupOnce(c, o) {
   const bad = addressProblem(remote) ?? targetProblem(remote, { root, folder, remotes: await remotesOf(c, root) });
   if (bad) throw new BackupError('target', `the backup may not go to ${remote}: ${bad}`);
   if (!hostOf(remote) && (await localState(c, remote)) !== 'bare') throw new BackupError('disk', `the backup folder ${remote} is not there (is the disk connected?)`);
-  const files = await filesOf(c, o);
+  const all = await filesOf(c, o);
   const ownPath = `projects/${choice.project}/${choice.machine}`;
   let got = null;
   let asked = false;
@@ -844,7 +875,7 @@ async function backupOnce(c, o) {
       await openClone(c, { anew });
       if (!got || anew) {
         fs.rmSync(path.join(c.dir, 'projects'), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-        got = copyIn(files, path.join(c.dir, ownPath), ownKeys(folder));
+        got = copyIn(all,path.join(c.dir, ownPath), ownKeys(folder));
         if (!got.files.length) throw new BackupError('files', 'no file could be read');
       }
       const at = await lookAt(c, remote);
@@ -852,17 +883,17 @@ async function backupOnce(c, o) {
       // The whole repo as it is now, with this project's folder put on top. No other project's file is written to disk.
       await c.must(['read-tree', ...(at.tip ? [at.tip] : ['--empty'])]);
       await c.must(['add', '-A', '-f', '--', ownPath, `:(exclude)${ownPath}/${MANIFEST}`]);
-      const kept = await keepLast(c, at.tip, ownPath, got.unread);
-      const leftOut = got.leftOut.map((x) => (kept.some((k) => k.path === x.file) ? { ...x, why: `${x.why}, so the repo keeps its last copy` } : x));
+      const kept = await keepLast(c, at.tip, ownPath, got.unread, all.mayKeep);
+      const leftOut = got.leftOut.map((x) => (kept.some((k) => under(k.path, x.file)) ? { ...x, why: `${x.why}, so the repo keeps its last copy` } : x));
       const sum = { complete: !leftOut.length, leftOut, masked: got.masked, files: got.files.length, unread: got.unread.length };
-      if (at.tip && (await c.inClone(['cat-file', '-e', `${at.tip}:${ownPath}/${MANIFEST}`])).code === 0) {
+      if (at.tip && sameFolders(await c.inClone(['show', `${at.tip}:${ownPath}/${MANIFEST}`]), all.folders)) {
         const d = await c.inClone(['diff', '--cached', '--quiet', '--no-ext-diff', at.tip, '--', ownPath, `:(exclude)${ownPath}/${MANIFEST}`]);
         if (d.code === 0) return { result: 'unchanged', ...sum, sizeBytes: await sizeOf(c) };
       }
       const manifest = {
         format: FORMAT, time: new Date(now).toISOString(), version: require('./projectFiles.js').pluginVersion(path.resolve(__dirname, '..', '..', '..')),
         project: choice.project, machine: choice.machine, projectId: await firstCommit(c, root), place: placeOf(root),
-        complete: sum.complete, counts: { ...got.counts, files: got.files.length + kept.length }, leftOut, masked: got.masked, files: [...got.files, ...kept],
+        complete: sum.complete, counts: { ...got.counts, files: got.files.length + kept.length }, leftOut, masked: got.masked, folders: all.folders, files: [...got.files, ...kept],
       };
       fs.writeFileSync(path.join(c.dir, ownPath, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
       await c.must(['add', '-f', '--', `${ownPath}/${MANIFEST}`]);
@@ -1002,7 +1033,7 @@ async function turnOn({ folder, root, remote, make, everyHours, git, env, host }
       names = chooseNames({ manifests, project: path.basename(root), machine: os.hostname(), projectId: await firstCommit(c, root), place: placeOf(root) });
     }
     const asks = confirmedHost && !require('./repoVisibility.js').parseRemote(remote);
-    const choice = { on: true, remote, everyHours, ...names, confirmedHost: asks ? confirmedHost : null };
+    const choice = { on: true, remote, everyHours, ...names, confirmedHost: asks ? confirmedHost : null, ...(old?.folders ? { folders: old.folders } : {}) };
     if (fresh) write(folder, STATE_FILE, {});
     write(folder, CHOICE_FILE, choice);
     return choice;
@@ -1091,6 +1122,7 @@ function status({ folder, now = Date.now() }) {
   return {
     on, problem,
     remote: choice?.remote ?? null, everyHours: choice ? everyMs(choice) / HOUR_MS : null, project: choice?.project ?? null, machine: choice?.machine ?? null, confirmedHost: choice?.confirmedHost ?? null,
+    folders: require('./backupFolders.js').chosen(choice).list,
     running: isRunning(folder), due: isDue(choice, s, now), nextTry: on ? nextTry(choice, s) : null,
     lastTry: s.lastTry ?? null, lastSuccess: s.lastSuccess ?? null, result: s.result ?? null, failure: s.failure ?? null, failures: s.failures ?? 0,
     complete: s.complete ?? null, leftOut: s.leftOut ?? [], masked: s.masked ?? [], files: s.files ?? null, sizeBytes: s.sizeBytes ?? null, large: (s.sizeBytes ?? 0) > LARGE_BYTES,
@@ -1130,7 +1162,7 @@ function notice({ folder, cli }) {
 module.exports = {
   CHOICE_FILE, STATE_FILE, CLONE_DIR, LOCK_NAME, EVERY_HOURS, BackupError,
   readChoice, changeChoice, isDue, nextTry, dataFiles, namedDocs, maskFile, addressProblem, targetProblem, hostOf, chooseNames, runGit, ownKeys, decode,
-  plan, turnOn, runBackup, blockedHere, startDue, status, sizeText, notice,
+  plan, turnOn, runBackup, blockedHere, startDue, status, sizeText, notice, MAX_FILE, LARGE_BYTES,
   // For lib/backupRestore.js, which reads the same repo with the same git rules.
   MANIFEST, FORMAT, DOC, caller, openClone, lookAt, fetchTip, firstCommit, localPath, leftAlone, slug, said,
 };

@@ -170,6 +170,18 @@ describe('the server: the actions run the terminal\'s own command', () => {
     expect(r.answer.message).not.toMatch(/task/);
   });
 
+  it('the folders: the list comes back as rows, a tick runs add or remove, and no flag gets through as a path', async () => {
+    const rows = [{ path: 'notes', chosen: false }];
+    expect(await post({ type: 'backup-folders', do: 'list' }, { out: JSON.stringify({ problem: null, folders: rows }) })).toMatchObject({ status: 200, ran: [['backup', 'folders', '--json']], answer: { ok: true, folders: rows } });
+    expect(await post({ type: 'backup-folders', do: 'list' }, { out: 'no JSON' })).toMatchObject({ status: 400, answer: { ok: false } });
+    expect((await post({ type: 'backup-folders', do: 'add', path: 'my notes', all: false })).ran).toEqual([['backup', 'folders', 'add', 'my notes']]);
+    expect((await post({ type: 'backup-folders', do: 'add', path: 'notes', all: true })).ran).toEqual([['backup', 'folders', 'add', 'notes', '--all']]);
+    expect((await post({ type: 'backup-folders', do: 'remove', path: 'notes', all: true })).ran).toEqual([['backup', 'folders', 'remove', 'notes']]);
+    for (const more of [{}, { do: 'on', path: 'x' }, { do: 'add' }, { do: 'add', path: '--all' }, { do: 'remove', path: ' ' }, { do: 'add', path: 7 }]) expect(await post({ type: 'backup-folders', ...more }), JSON.stringify(more)).toMatchObject({ status: 400, ran: [] });
+    const slow = await post({ type: 'backup-folders', do: 'list' }, { fails: 'The board stopped waiting after 200 seconds. The change may or may not be saved: look at the task before you try again.' });
+    expect(slow.answer.message).toMatch(/^Reading the folders took longer/);
+  });
+
   it('acceptance 6: demo mode refuses every one of them as a setting', () => {
     for (const type of ['backup-on', 'backup-hours', 'backup-now', 'backup-off'])
       expect(DEMO.refusal('POST', '/api/action', { type }), type).toMatchObject({ status: 409, answer: { refused: 'settings' } });
@@ -431,6 +443,94 @@ describe('the page: the section Backup', () => {
     open({ choice: ON, state: { ...SAVED, leftOut: [{ file: 'plans/big.md', why: 'too large' }] } });
     expect(body.textContent).toContain('Not complete. Left out: plans/big.md (too large).');
     expect(body.textContent).not.toContain('Went well');
+  });
+
+  describe('the folders to choose', () => {
+    const size = (words: string, files = 1) => ({ files, bytes: 1, words });
+    const ROWS = [
+      { path: 'notes', dir: true, chosen: false, all: false, why: null, text: size('12 text files, 1.2 MB', 12), other: size('3 other files, 2.0 MB', 3), more: false, big: ['notes/film.mp4'], inside: [{ path: 'notes/.env', why: 'a key file' }], insideMore: 2 },
+      { path: 'todo.txt', dir: false, chosen: false, all: false, why: null, text: size('1 text file, 0.1 MB'), other: size('0 other files', 0), more: false, big: [], inside: [], insideMore: 0 },
+      { path: 'node_modules', dir: true, chosen: false, all: false, why: 'can be made again' },
+    ];
+    /** A tick from the keyboard: the space bar changes the box that has the focus, and nothing else. */
+    const space = (id: string) => {
+      const box = page.activeElement;
+      expect(box.id).toBe(id);
+      box.checked = !box.checked;
+      box.fire('change');
+    };
+    const label = (id: string) => body.all().find((n) => n.attrs.get('for') === id)?.textContent;
+    async function shown() {
+      open({ choice: ON, state: SAVED });
+      expect(byId('backup-folders').textContent).toContain('None is chosen.');
+      answers = [() => ({ ok: true, folders: ROWS })];
+      byId('backup-folders-show').click();
+      await flush();
+    }
+
+    it('nothing is counted before the owner asks; then each has its size, what stays out and why some cannot be chosen', async () => {
+      await shown();
+      expect(posts).toEqual([['/api/action', { type: 'backup-folders', do: 'list' }]]);
+      expect([label('backup-folder-0'), label('backup-folder-1')]).toEqual(['notes/: 12 text files, 1.2 MB', 'todo.txt: 1 text file, 0.1 MB']);
+      expect([byId('backup-folder-0').checked, byId('backup-folder-1').checked, byId('backup-folder-0-all')]).toEqual([false, false, undefined]);
+      const text = byId('backup-folders').textContent;
+      for (const x of ['3 other files, 2.0 MB: a second tick takes them too.', 'left out: notes/film.mp4', 'notes/.env (a key file) and 2 more', 'Cannot be chosen: node_modules (can be made again).']) expect(text).toContain(x);
+      expect(page.activeElement.id).toBe('backup-folders-show');
+    });
+
+    it('acceptance 5: ticks are saved with the keyboard alone, and the focus stays on the box', async () => {
+      await shown();
+      posts.length = 0;
+      byId('backup-folder-0').focus();
+      after = read({ choice: { ...ON, folders: [{ path: 'notes', all: false }] }, state: SAVED });
+      answers = [() => ({ ok: true, message: 'backup: notes (text files only) goes in from the next backup on.\nmore' })];
+      space('backup-folder-0');
+      expect(byId('backup-folder-0').checked).toBe(true);
+      await flush();
+      expect(posts).toEqual([['/api/action', { type: 'backup-folders', do: 'add', path: 'notes', all: false }]]);
+      expect(byId('backup-said').textContent).toBe('notes (text files only) goes in from the next backup on.');
+      expect([page.activeElement, page.activeElement.checked]).toEqual([byId('backup-folder-0'), true]);
+      // The second tick says its size and that keys cannot be looked for.
+      expect(label('backup-folder-0-all')).toBe('Also pictures and other files: 3 other files, 2.0 MB. They cannot be checked for keys.');
+      byId('backup-folder-0-all').focus();
+      after = read({ choice: { ...ON, folders: [{ path: 'notes', all: true }] }, state: SAVED });
+      space('backup-folder-0-all');
+      await flush();
+      expect(posts[1][1]).toEqual({ type: 'backup-folders', do: 'add', path: 'notes', all: true });
+      expect([page.activeElement.id, page.activeElement.checked]).toEqual(['backup-folder-0-all', true]);
+      byId('backup-folder-0').focus();
+      after = read({ choice: { ...ON, folders: [] }, state: SAVED });
+      space('backup-folder-0');
+      await flush();
+      expect(posts[2][1]).toEqual({ type: 'backup-folders', do: 'remove', path: 'notes' });
+      expect([byId('backup-folder-0').checked, byId('backup-folder-0-all')]).toEqual([false, undefined]);
+    });
+
+    it('failure path: a refused tick goes back and says why in place; a tick while one is saved changes nothing', async () => {
+      await shown();
+      posts.length = 0;
+      let refuse = () => {};
+      answers = [() => new Promise((_, no) => (refuse = () => no(new Error('backup folders: notes cannot be chosen: a private path.'))))];
+      byId('backup-folder-0').focus();
+      space('backup-folder-0');
+      byId('backup-folder-1').focus();
+      space('backup-folder-1');
+      expect([posts.length, byId('backup-folder-1').checked]).toEqual([1, false]);
+      refuse();
+      await flush();
+      expect(byId('backup-folder-0').checked).toBe(false);
+      expect(byId('backup-folders').textContent).toContain('notes cannot be chosen: a private path.');
+    });
+
+    it('a chosen folder that is gone is still shown with its tick and the reason', async () => {
+      open({ choice: { ...ON, folders: [{ path: 'gone', all: false }] }, state: SAVED });
+      expect(byId('backup-folders').textContent).toContain('Chosen: gone (text files only).');
+      answers = [() => ({ ok: true, folders: [{ path: 'gone', dir: true, chosen: true, all: false, why: 'it is not there any more' }] })];
+      byId('backup-folders-show').click();
+      await flush();
+      expect(byId('backup-folder-0').checked).toBe(true);
+      expect(byId('backup-folders').textContent).toContain('Not in the next backup: it is not there any more.');
+    });
   });
 
   it('a poll keeps the focus and the place in the field, and draws nothing when nothing changed', () => {

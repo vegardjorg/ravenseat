@@ -21,6 +21,8 @@ const BACKUP_WAIT = {
   now: 'Backing up. This can take a few minutes.',
   off: 'Turning the backup off.',
   hours: 'Saving the hours.',
+  folders: 'Looking through the folders. This can take a minute in a large project.',
+  folder: 'Saving the choice.',
 };
 /** How many files left out are named. */
 const BACKUP_LEFT_MAX = 5;
@@ -28,9 +30,10 @@ const BACKUP_LEFT_MAX = 5;
 /**
  * What the owner has typed and been told, kept here so a poll or a redraw of Settings never takes it away. address and
  * hours: null until typed. pending: { address, create, explain }, what a yes is a yes to. error: { at, text }, `at` the
- * field or buttons it stands in.
+ * field or buttons it stands in. folders: the counted list, null until asked for. tick: the choice that is being saved,
+ * { path, chosen, all }, so its box shows what was pressed meanwhile; else a box shows what is saved.
  */
-const backupUi = { address: null, hours: null, create: false, pending: null, error: null, said: '', busy: false };
+const backupUi = { address: null, hours: null, create: false, pending: null, error: null, said: '', busy: false, folders: null, tick: null };
 /** What the body was last drawn from, so a poll without news draws nothing. Not what is typed: the fields hold that already. */
 let backupDrawn = '';
 const backupKey = () => JSON.stringify([t.data.backup, { ...backupUi, address: null, hours: null, create: null }, demoOn()]);
@@ -114,6 +117,7 @@ function backupBody() {
       )
       : null,
     v.on ? backupOften(v) : null,
+    v.on || v.remote ? backupFolderField(v) : null,
     backupTarget(v),
     backupRestore(v),
   );
@@ -146,6 +150,62 @@ function backupOften(v) {
       backupButton('backup-hours-save', 'Save', 'button-outline', backupSaveHours),
     ),
     backupError('often'),
+  );
+}
+
+/** The folders git leaves out of the project, to tick. They are counted when the owner asks, not with every state. */
+function backupFolderField(v) {
+  const rows = backupUi.folders;
+  const never = (rows ?? []).filter((r) => r.why && !backupChoice(r.path).chosen);
+  const chosen = v.folders.map((f) => `${f.path} (${f.all ? 'all files' : 'text files only'})`).join(', ');
+  return el(
+    'div',
+    { id: 'backup-folders', class: 'setting-field', role: 'group', 'aria-labelledby': 'backup-folders-title', 'aria-describedby': 'backup-folders-help' },
+    el('p', { id: 'backup-folders-title', class: 'registry-title', text: 'Other folders in the backup' }),
+    el('p', {
+      id: 'backup-folders-help', class: 'setting-explanation',
+      text: 'Folders and files git leaves out of the project, such as notes. None goes in until you tick it. Key files, private paths, links and other git repos in them never go in. A folder you untick stays in the older copies.',
+    }),
+    rows ? null : el('p', { class: 'setting-explanation', text: chosen ? `Chosen: ${chosen}.` : 'None is chosen.' }),
+    rows?.filter((r) => !never.includes(r)).map((r) => backupFolderRow(r, rows.indexOf(r))),
+    rows && never.length === rows.length ? el('p', { class: 'setting-explanation', text: 'There is no folder to choose in this project.' }) : null,
+    never.length ? el('p', { class: 'setting-explanation backup-never', text: `Cannot be chosen: ${never.map((r) => `${r.path} (${r.why})`).join(', ')}.` }) : null,
+    backupError('folders'),
+    el('div', { class: 'setting-control' }, backupButton('backup-folders-show', rows ? 'Look again' : 'Show the folders', 'button-outline', backupShowFolders)),
+  );
+}
+
+/** What is chosen of a path: as it is being saved right now, else as the state says it is saved. */
+function backupChoice(path) {
+  if (backupUi.tick?.path === path) return backupUi.tick;
+  const saved = t.data.backup.folders.find((f) => f.path === path);
+  return { path, chosen: !!saved, all: saved?.all === true };
+}
+
+/** One folder: its tick with the size, and once ticked the second one for the files that are no text. */
+function backupFolderRow(r, i) {
+  const { chosen, all } = backupChoice(r.path);
+  const box = (id, on, text, sent) =>
+    el(
+      'div',
+      { class: 'registry-head backup-create' },
+      el('input', { id, type: 'checkbox', checked: on, disabled: demoOn(), 'aria-describedby': `backup-folder-${i}-more`, onchange: (e) => backupTick(e.target, { path: r.path, ...sent(e.target.checked) }) }),
+      el('label', { for: id, text }),
+    );
+  const more = [
+    r.why ? `Not in the next backup: ${r.why}.` : null,
+    !r.why && r.other.files && !chosen ? `${r.other.words}: a second tick takes them too.` : null,
+    r.big?.length ? `Over 95 MB, so left out: ${r.big.join(', ')}.` : null,
+    r.inside?.length ? `Never goes in: ${r.inside.map((x) => `${x.path} (${x.why})`).join(', ')}${r.insideMore ? ` and ${r.insideMore} more` : ''}.` : null,
+  ].filter(Boolean);
+  return el(
+    'div',
+    { class: 'backup-folder' },
+    box(`backup-folder-${i}`, chosen, `${r.path}${r.dir ? '/' : ''}${r.why ? '' : `: ${r.text.words}`}`, (on) => ({ chosen: on, all: false })),
+    chosen && !r.why && (r.other.files || all)
+      ? box(`backup-folder-${i}-all`, all, `Also pictures and other files: ${r.other.words}. They cannot be checked for keys.`, (on) => ({ chosen: true, all: on }))
+      : null,
+    el('p', { id: `backup-folder-${i}-more`, class: 'setting-explanation', text: more.join(' ') }),
   );
 }
 
@@ -289,6 +349,29 @@ function backupOff() {
   return backupSend('buttons', BACKUP_WAIT.off, { type: 'backup-off' }, () => {
     Object.assign(backupUi, { pending: null, said: 'The backup is off. The files already in it stay there.' });
   });
+}
+
+function backupShowFolders() {
+  return backupSend('folders', BACKUP_WAIT.folders, { type: 'backup-folders', do: 'list' }, (answer) => {
+    backupUi.folders = answer.folders ?? [];
+    const n = backupUi.folders.filter((r) => !r.why).length;
+    backupUi.said = `${n} ${n === 1 ? 'folder or file' : 'folders and files'} to choose from.`;
+  });
+}
+
+/** A tick is saved at once. The focus stays on the box; a refusal puts the tick back and says why. */
+async function backupTick(box, tick) {
+  if (backupUi.busy) {
+    box.checked = !box.checked;
+    return;
+  }
+  backupUi.tick = tick;
+  const { path, chosen, all } = tick;
+  await backupSend('folders', BACKUP_WAIT.folder, { type: 'backup-folders', do: chosen ? 'add' : 'remove', path, ...(chosen ? { all } : {}) }, (answer) => {
+    backupUi.said = String(answer.message ?? '').split('\n')[0].replace(/^backup: /, '');
+  });
+  backupUi.tick = null;
+  drawBackup();
 }
 
 function backupSaveHours() {
