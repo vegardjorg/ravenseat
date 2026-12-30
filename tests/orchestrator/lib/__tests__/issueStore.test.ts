@@ -257,6 +257,53 @@ describe('the page itself (queue-board/plans/issues.js)', () => {
     expect(words(off.draw())).not.toContain('Check now');
   });
 
+  it('a group says how many of its issues the check would have closed; the task text and the list made by code are shown whole', async () => {
+    const store = fetchGh(ST.emptyStore(), [gh(1), gh(2, { author: 'other' }), gh(3), gh(4), gh(5)]);
+    const wish = { ...check('wish'), summary: 'A summary.' };
+    const assess = (over: Any) => ({ at: T1, verdict: 'yes', why: '', size: 'small', duplicateOf: null, decision: null, ...over });
+    const task = `Use the left-pad package. ${'Add the numbers. '.repeat(30)}THE END`;
+    store.items['github:1'].check = { ...check('bug'), status: 'already-fixed' };
+    Object.assign(store.items['github:2'], { check: { ...wish, task }, assess: assess({ duplicateOf: 'github:3' }) });
+    Object.assign(store.items['github:3'], { check: wish, assess: assess({ verdict: 'no', why: 'It has no pages.' }) });
+    Object.assign(store.items['github:4'], { check: wish, assess: assess({ duplicateOf: 'github:3' }) });
+    store.items['github:5'].check = wish;
+    const p = open(CHECK_ON, ST.parseStore(JSON.stringify(store)));
+    await p.load();
+    const tree = p.draw();
+    expect(rows(tree)).toHaveLength(5);
+    const title = 'By date (5): 1 looks already fixed, 1 does not seem to fit the project, 2 may be duplicates';
+    expect(all(tree, (n) => n.attrs.class === 'plans-issues-group')[0].attrs.text).toBe(title);
+    const row = (n: number) => all(tree, (x) => x.attrs['data-issue'] === `github:${n}`)[0];
+    expect(all(row(2), (n) => n.attrs['data-issue-task']).map((n) => n.attrs.text)).toEqual([task]);
+    expect(words(row(2))).toMatch(/Look at this before you say yes to the task:.*names a package: left-pad.*written by a check that read a stranger's text/);
+    // Two authors: it is only said that it may be the same.
+    expect(words(row(2))).toMatch(/May be the same as\s+GitHub #3/);
+    expect(words(row(4))).toMatch(/Looks like a duplicate of\s+GitHub #3/);
+    expect(words(row(3))).toContain('Fits the project: no. It has no pages. (size small)');
+    expect(words(row(5))).toContain('Not assessed');
+    expect(words(tree)).not.toMatch(/\bsafe\b|danger/i);
+  });
+
+  it('a task that is held back says why, with a new check in one click; going on anyway is offered only when it may be', async () => {
+    const store = fetchGh(ST.emptyStore(), [gh(1)]);
+    store.items['github:1'].check = check('bug');
+    const p = open(CHECK_ON, ST.parseStore(JSON.stringify(store)));
+    await p.load();
+    const labels = () => all(p.draw(), (n) => n.tag === 'button').map((n) => n.attrs['aria-label']);
+    const held = (line: string) => (p.board.onPost = () => { throw new Error(line); });
+    held('No task is made from #1: the text of the issue has changed since the check. Check it again: ravenseat issues check 1.');
+    await p.press('Make task: GitHub #1');
+    expect(words(p.draw())).toContain('No task is made from #1: the text of the issue has changed since the check.');
+    expect(labels()).toContain('Check again: GitHub #1');
+    expect(labels()).not.toContain('Make task anyway: GitHub #1');
+    held('No task is made from #1: the code has changed since the check. Check it again: ravenseat issues check 1. Or make the task anyway: ravenseat issues import 1 --as task --anyway.');
+    await p.press('Make task: GitHub #1');
+    p.board.onPost = () => ({ ok: true });
+    await p.press('Make task anyway: GitHub #1');
+    expect(p.board.posts.at(-1)).toEqual({ type: 'issues-import', items: ['github:1'], as: 'task', anyway: true });
+    expect(labels()).not.toContain('Check again: GitHub #1');
+  });
+
   it('a read that fails keeps the list and offers Try again; with no source on it says how to turn GitHub on', async () => {
     const p = open(GITHUB_ON, fetchGh(ST.emptyStore(), [gh(1)]));
     await p.load();

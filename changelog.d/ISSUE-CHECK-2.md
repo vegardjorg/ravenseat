@@ -1,0 +1,1 @@
+Added: With the check of issues on, the Issues page also says once a day which wishes fit the project and which issues may be the same, and a task from a checked issue is built from a text you see in full before your yes

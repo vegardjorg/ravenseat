@@ -425,6 +425,52 @@ describe('the check of issues (issues.check)', () => {
   });
 });
 
+// ISSUE-CHECK-2: the import of a checked issue. What the task is built from is in lib/__tests__/issueAssess.test.ts.
+describe('a task from a checked issue', () => {
+  // e2e-ok: gh, git, the store and the queue are read and written by one command here, and its exit code is what the board reads
+  it('is held back when the text or the code cannot be compared, is built from the check, and keeps its text when the issue changes', () => {
+    const p = project({ issues: { poll: { enabled: true } } });
+    const now = new Date().toISOString();
+    const body = 'BODY-MUST-NOT-BE-STORED';
+    const { textHash } = IC.preparedText({ title: 'Issue number 1', text: body });
+    ST.updateStore(p.folder, () => {
+      const s = ST.mergeFetched(ST.emptyStore(), 'github', [{ key: '1', title: 'Issue number 1', labels: [], author: 'someone', createdAt: now, updatedAt: now }], { repo: 'acme/tool', now } as Parameters<typeof ST.mergeFetched>[3]);
+      const items = s.items as Record<string, Record<string, unknown>>;
+      items['github:1'].check = { at: now, commit: p.git(['rev-parse', 'HEAD']), type: 'bug', severity: 'low', suspicious: false, status: 'real', readAll: true, textHash, places: ['README.md:1'], summary: 'The first line is wrong.', task: 'Use the left-pad package in the first line.' };
+      return s;
+    });
+    const make = (...more: string[]) => p.rs(['issues', 'import', '1', '--as', 'task', ...more]);
+    const held = (r: { code: number | null; out: string }, why: RegExp, choose: boolean) => {
+      expect(r.code, r.out).toBe(1);
+      expect(r.out).toMatch(why);
+      expect(r.out.includes('--anyway')).toBe(choose);
+      expect(p.queue().tasks).toEqual([]);
+    };
+    p.setGh({ issues: [issue(1, { body: `${body} and more` })] });
+    held(make(), /the text of the issue has changed since the check\. Check it again/, false);
+    held(make('--anyway'), /the text of the issue has changed/, false);
+    p.setGh({ mode: 'missing' });
+    held(make(), /could not be fetched, so it could not be compared/, true);
+    p.setGh({ issues: [issue(1, { body })] });
+    fs.writeFileSync(path.join(p.repo, 'README.md'), 'changed\n');
+    p.git(['commit', '-q', '-m', 'change', '--', 'README.md']);
+    held(make(), /the code has changed since the check/, true);
+
+    const r = make('--anyway');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out).toContain('Before the yes to GH-1: names a package: left-pad');
+    const [t] = p.queue().tasks;
+    expect(t).toMatchObject({ id: 'GH-1', status: 'proposed', class: 'K', added_by: 'issue import agent', owned_files: ['README.md'], issue: { repo: 'acme/tool', number: 1 } });
+    expect(String(t.mission)).toContain('Use the left-pad package in the first line.');
+    expect(String(t.description)).toContain('Made anyway, although the code has changed since the check.');
+    expect(JSON.stringify(p.queue())).not.toContain('MUST-NOT-BE-STORED');
+
+    p.setGh({ issues: [issue(1, { body: 'Another text.' })] });
+    expect(make().out).toMatch(/Skipped #1: already imported/);
+    expect(p.queue().tasks).toEqual([t]);
+  });
+});
+
 describe('ravenseat issues list', () => {
   it('lists open issues and where each would go', () => {
     const p = project();
