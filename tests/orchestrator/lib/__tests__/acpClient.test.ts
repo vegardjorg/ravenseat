@@ -20,6 +20,7 @@ const CLN = load('clientLaunch.js');
 const AR = load('advReview.js');
 const TF = load('taskFields.js');
 const CP = load('clientPresence.js');
+const SCR = load('scratchRoots.js');
 const { fakeChild } = require(path.resolve(__dirname, '..', '..', '..', 'fixtures', 'clients', 'acp', 'fakeAgent.cjs')) as any;
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -191,16 +192,18 @@ describe('acceptance 4: one plain reason', () => {
     expect(end({ stopReason: 'end_turn', text: 'About the quota: 429' })).toMatchObject({ success: true });
   });
 
-  it('not installed: how to install it; an npm install without its script: that it cannot be started', () => {
+  it('not installed: how to install it; an npm install without its program: that it cannot be started', () => {
     const dir = temp();
     const at = (platform: string) => ({ platform, env: { PATH: dir } });
     expect(opencode.notFound(at('win32'))).toBe('opencode is not installed (no opencode to start on PATH); install it with npm install -g @opencode/cli');
     fs.writeFileSync(path.join(dir, 'opencode.cmd'), '');
-    expect(opencode.notFound(at('win32'))).toBe('opencode is on PATH, but Ravenseat cannot start it: there is no opencode.exe, and the script behind opencode.cmd (node_modules/@opencode/cli/bin/opencode) was not found');
-    const script = path.join(dir, 'node_modules', '@opencode', 'cli', 'bin', 'opencode');
-    fs.mkdirSync(path.dirname(script), { recursive: true });
-    fs.writeFileSync(script, '');
-    expect(AR.findProgram('opencode', { script: opencode.builder.script, ...at('win32') })).toMatchObject({ pre: [script] });
+    expect(opencode.notFound(at('win32'))).toBe('opencode is on PATH, but Ravenseat cannot start it: there is no opencode.exe beside it, and the file it runs (node_modules/@opencode/cli/bin/opencode.exe) was not found');
+    // What the npm package has there is a program on every platform, so node does not run it.
+    const program = path.join(dir, 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe');
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    fs.writeFileSync(program, '');
+    expect(AR.findProgram('opencode', { script: opencode.builder.script, ...at('win32') })).toEqual({ command: program, pre: [] });
+    expect(opencode.sandboxFault(at('win32'))).toBeNull();
   });
 });
 
@@ -250,6 +253,27 @@ describe('the line for a hand run is a ravenseat command', () => {
     const t: any = picked(dir, { status: 'review' });
     t.attempts[0].round = 2;
     expect(take(t)).toMatchObject({ prepared: { rollback: false, d: { track_id: 'T1-r2', prompt_file: path.join(dir, 'prompt-T1-r2.md') } } });
+  });
+
+  it('a later round made with another scratchpad than the saved one starts from the mission file there', () => {
+    const [saved, other] = [temp(), temp()];
+    const round = (more: object) => {
+      const t: any = picked(saved, { status: 'review', ...more });
+      Object.assign(t.attempts[0], { round: 2, work_root: other });
+      return t;
+    };
+    // An older text of the same round in the saved scratchpad is not taken for it.
+    fs.writeFileSync(path.join(saved, 'prompt-T1-r2.md'), 'old');
+    expect(take(round({})).error).toContain(path.join(other, 'prompt-T1-r2.md'));
+    fs.writeFileSync(path.join(other, 'prompt-T1-r2.md'), 'x');
+    for (const more of [{}, { scratchpad: undefined }]) expect(take(round(more))).toMatchObject({ prepared: { d: { prompt_file: path.join(other, 'prompt-T1-r2.md') } } });
+  });
+
+  it('with the default scratchpad the mission file is in the data folder, not in the temp work folder', () => {
+    const file = path.join(SCR.defaultScratch(load('queueConfig.js').dataFolder()), 'prompt-T1.md');
+    const t: any = picked(temp());
+    t.attempts[0].work_root = path.join(os.tmpdir(), 'queue-track', 'p-12345678');
+    expect(take(t).error).toBe(`T1 a1 cannot be started: its mission file ${file} is not there`);
   });
 
   it('what cannot start says why and changes nothing', () => {

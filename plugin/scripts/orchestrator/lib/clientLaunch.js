@@ -288,10 +288,13 @@ const markPrepared = (attempts, { d, now, reason, rollback }) =>
  */
 function handPrepared(t, x, { cfg = require('./queueConfig.js').config(), clients = registry(), hostId = null } = {}) {
   const client = require('./taskFields.js').clientOf(t);
-  if (!client || clients.source(client)?.startsByCommand !== true || !t.scratchpad) return null;
+  // The attempt knows its own scratchpad: resume does not save another one on the task.
+  const scratch = x.work_root ?? t.scratchpad;
+  if (!client || clients.source(client)?.startsByCommand !== true || !scratch) return null;
   const { round } = x; // 0: the first start
   const trackId = round ? `${t.id}-r${round}` : t.id;
-  const promptFile = require('node:path').join(t.scratchpad, `prompt-${trackId}.md`);
+  const [folder] = require('./scratchRoots.js').promptRoots(scratch, t.scratchpad, { folder: require('./queueConfig.js').dataFolder() });
+  const promptFile = require('node:path').join(folder, `prompt-${trackId}.md`);
   const name = `${t.id} ${x.id}`;
   if (!require('node:fs').existsSync(promptFile)) return { error: `${name} cannot be started: its mission file ${promptFile} is not there` };
   const { model, effort, explicitEffort } = require('./routeTable.js').modelFor(t, { cfg });

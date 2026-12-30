@@ -407,4 +407,4 @@ that leads the queue, and a task waits for you.
 - What it reads goes to the provider of the model you choose.
 - Ravenseat cannot tell if it is signed in, and says so in `ravenseat doctor`. It never reads a sign-in file.
 - The line for a hand run is a Ravenseat command (`ravenseat start <id> --run <attempt>`), since nobody can type the protocol by hand.
-- On Windows, Ravenseat needs `opencode.exe`, or `opencode.cmd` with its npm script beside it. When neither can be started, it says so.
+- On Windows, Ravenseat needs `opencode.exe`, or `opencode.cmd` with its npm package beside it. When neither can be started, it says so.

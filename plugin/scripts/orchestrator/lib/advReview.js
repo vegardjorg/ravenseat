@@ -1505,8 +1505,8 @@ function noAnswer(name, r, { failure = null, error = null } = {}, signIn) {
 
 /**
  * The program to start without a shell: { command, pre } (`pre` goes before the arguments), or null when it is not on PATH.
- * Windows: `<bin>.exe`, else the script an npm install put beside `<bin>.cmd` (`script`), run with node: a .cmd file needs
- * a shell. Only absolute folders of PATH are looked in, so nothing in the working folder can take the name. A full path is an
+ * Windows: `<bin>.exe`, else the file an npm install put beside `<bin>.cmd` (`script`), a .exe as it is and any other run with
+ * node: a .cmd file needs a shell. Only absolute folders of PATH are looked in, so nothing in the working folder can take the name. A full path is an
  * adapter's own find outside PATH (clients/antigravity/index.js programPath) and is taken as it is.
  *
  * ROUTE-RESTART-1: a client installed after this process started is not on its PATH, so it is then looked for in the folders of
@@ -1524,8 +1524,8 @@ function findProgram(bin, { script = null, env = process.env, platform = process
         continue;
       }
       if (isFile(at(`${bin}.exe`))) return { command: at(`${bin}.exe`), pre: [] };
-      const js = script ? path.join(folder, 'node_modules', ...script.split('/')) : null;
-      if (js && isFile(at(`${bin}.cmd`)) && isFile(js)) return { command: process.execPath, pre: [js] };
+      const file = script ? path.join(folder, 'node_modules', ...script.split('/')) : null;
+      if (file && isFile(at(`${bin}.cmd`)) && isFile(file)) return /\.exe$/i.test(file) ? { command: file, pre: [] } : { command: process.execPath, pre: [file] };
     }
     return null;
   };
