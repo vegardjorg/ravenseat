@@ -552,6 +552,27 @@ describe('the merge gate and the review items', () => {
     expect(p.find().status).toBe('done');
   });
 
+  it('TYPE-REVIEW-NAME-1: one role twice: receive starts both, and the merge waits for the second one too', () => {
+    const p = project({ review: { missingStop: true }, taskTypes: { site: { base: 'D', reviews: [{ role: 'reviewer' }, { role: 'reviewer', name: 'second-look', model: 'sonnet' }] } } });
+    const file = path.join(p.folder, 'queue.json');
+    const queue = JSON.parse(fs.readFileSync(file, 'utf8')) as { tasks: Task[] };
+    fs.writeFileSync(file, JSON.stringify({ ...queue, tasks: queue.tasks.map((t) => ({ ...t, type: 'site' })) }));
+    p.report(`${RES}\n\n# Report A\n`);
+    const r = p.run(['receive', 'A']);
+    expect(r.code, r.all).toBe(0);
+    expect(p.find().review_reviewers).toEqual(['reviewer', 'second-look']);
+    const second = r.all.match(/· message: (Your review task is in [^\r\n]*reviewer-second-look\.md[^\r\n]*)/)?.[1] ?? '';
+    expect(second).toContain('step second-look as reviewer');
+    p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1));
+    const stopped = p.run(['merge', 'A', '--without-fill']);
+    expect(stopped.code, stopped.all).not.toBe(0);
+    expect(stopped.all).toContain('second-look');
+    p.reviewer('rev2', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 2), second);
+    const m = p.run(['merge', 'A', '--without-fill']);
+    expect(m.code, m.all).toBe(0);
+    expect(p.find().status).toBe('done');
+  });
+
   // REVIEW-SHA-1 fix round 1 (M1): bonus 2 / B4b.
   it('a receive that picks no reviewer clears the old chosen reviewers, keeps review_sha, and the merge is not stale', () => {
     const p = project();
