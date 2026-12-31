@@ -458,11 +458,11 @@ Tests tend to grow faster than the code they cover, one task at a time. So a tas
 A fix round that this limit started itself gives no 40, so a task sent back for its size has to get smaller.
 
 - **Counted as tests:** test files (`*.test.ts`, `test_*.py`, `*_test.go` ...) and every text file under a test folder, so
-  test data too, also under `__fixtures__`, `__mocks__`, `testdata` and `cypress`. Removed test lines give room back.
+  test data too, also under `fixtures`, `mocks`, `testdata`, `__snapshots__` and `cypress`. Removed test lines give room back.
 - A test file with a code ending counts also when git calls it binary (a NUL byte, UTF-16). Any other test file with a NUL
   byte in it (an image) is not counted, and the review package names it.
 - **Counted as code:** new lines in code files. A line whose text was also removed in the same change is moved, not new.
-- **Counted as neither:** lock files, snapshots a tool wrote, docs, the changelog, and data files outside the test folders.
+- **Counted as neither:** lock files, `.snap` and `.ambr` snapshots, docs, the changelog, and data files outside the test folders.
 - A blank line counts as nothing, and a long line counts once per started 120 characters.
 
 Only the task's own changes count, also after the base branch was merged into it. The precheck and `receive` make the same

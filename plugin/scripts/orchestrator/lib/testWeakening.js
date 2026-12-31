@@ -101,8 +101,8 @@ function isTestFile(p, extra = []) {
   return (extra ?? []).some((g) => globMatch(g, s));
 }
 
-/** Folders for test data and doubles, which often stand outside a test folder. */
-const TEST_DATA_DIRS = ['__fixtures__', '__mocks__', 'testdata', 'cypress'];
+/** Folders for test data and doubles, which often stand outside a test folder (lib/deltaClass.js FIXTURE_DIRS, but not `helpers`: product code has those). */
+const TEST_DATA_DIRS = ['fixtures', 'fixture', '__fixtures__', 'mocks', '__mocks__', '__snapshots__', 'testdata', 'test-data', 'cypress'];
 
 /** Any text that belongs to the tests: a test file, or whatever lies under a test folder (a fixture .json or .txt too). */
 function isTestText(p, extra = []) {

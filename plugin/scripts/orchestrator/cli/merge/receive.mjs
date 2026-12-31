@@ -25,7 +25,7 @@ import {
   catalogRulesFor, claimReceive, controlFileLines, outsideCliLines, receiveSecretScan, recordCommits, redOnBaseCheck, regressionCheck, reviewNewNames, scopeNotesFor,
   logSecretTestFakes, secretScanLines,
 } from './receiveChecks.mjs';
-import { commitFixesOf } from './receiveRecord.mjs';
+import { commitFixesOf, gateClosesRed } from './receiveRecord.mjs';
 import { noteGivenReview, registerBeforeReceive } from '../reviewItem.mjs';
 
 const AT = require('./lib/logic/attempt.js');
@@ -1061,14 +1061,15 @@ export function baselineRaiseLine(id, { tip, base, changedNames, cwd = GIT_ROOT,
  * The test size of the delivery (lib/testRoom.js), or null: the setting is off, the delivery is a report, or the diff could
  * not be read (said in one line, never a stop). Over the room with the setting on stop: no reviewer is listed, the task
  * gets the same record as a red done command, and a fix round starts (this never returns then). A PARTIAL delivery is
- * counted as any other: it can be merged, and merge never counts.
+ * counted as any other: it can be merged, and merge never counts. What the report asked goes into the fix round's file, since
+ * the stop comes before the question card.
  */
-function testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, recordAttempt, gateCheck, doneCheck, pin, reportOnly }) {
+function testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck, pin, reportOnly }) {
   const TR = require('./lib/testRoom.js');
   const setup = CONFIG.testWeakening;
   const mode = reportOnly ? 'off' : TR.modeOf(setup);
   if (mode === 'off') return null;
-  const room = TR.fromDiff(gitLarge(['diff', ...TR.DIFF_ARGS, scope]), { fixRounds: TR.roundsOf(o0),testPaths: setup?.testPaths });
+  const room = TR.fromDiff(gitLarge(['diff', ...TR.DIFF_ARGS, scope]), { fixRounds: TR.roundsOf(o0), testPaths: setup?.testPaths });
   if (!room) console.log(TR.NOT_CHECKED);
   if (!room?.over) return room;
   const tail = TR.message(room, { stop: mode === 'stop' });
@@ -1077,7 +1078,10 @@ function testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, re
     return room;
   }
   const file = path.join(scratch, `test-room-${id}.md`);
-  fs.writeFileSync(file, `# ${id}: more new test lines than the task has room for\n\n${tail.join('\n')}\n`);
+  const question = asked
+    ? `\nThe report also asked the owner this. Register what is not registered yet with \`${CLI} question\`:\n\n~~~~\n${String(asked.text ?? asked.note).trim().replace(/~{4,}/g, '~~~')}\n~~~~\n`
+    : '';
+  fs.writeFileSync(file, `# ${id}: more new test lines than the task has room for\n\n${tail.join('\n')}\n${question}`);
   edit((queue) => {
     const o = queue.tasks.find((x) => x.id === id);
     stopOnMovedPin(id, pin, { task: o }); // again under the lock
@@ -1093,14 +1097,20 @@ function testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, re
     if (gateCheck.record) o.gate_check = gateCheck.record;
     if (doneCheck) o.done_check = doneCheck.record;
     if (result?.status === 'PARTIAL') o.delivered_partial = true; // as receiveRecord keeps it, which this stop never reaches
-    o.test_room = TR.record(room, { at: now, tip: pin?.tip, task: o, stopped: true });
+    // An open gate-red of another check stays as it is, unless this delivery's green gates end it (as in receiveRecord).
+    const own = TR.isSizeBlock(o, L.openBlockOf(o));
+    if (!own && result?.status !== 'PARTIAL' && gateClosesRed(gateCheck) && L.openBlockOf(o)?.code === 'gate-red') L.closeBlock(o);
+    const block =
+      own || L.openBlockOf(o)?.code !== 'gate-red'
+        ? L.openBlock(o, 'gate-red', { note: `${TR.BLOCK_NOTE} (${room.use} lines, room for ${room.room})` }).block.from
+        : null;
+    o.test_room = TR.record(room, { at: now, tip: pin?.tip, task: o, stopped: true, block });
     // The report has been read: the fix round's report is the next new delivery.
     if (trackFound.report) {
       o.report_received = trackFound.report.mtimeMs;
       o.report_seen = Math.max(Number(o.report_seen ?? 0), trackFound.report.mtimeMs);
     }
     o.t_receive ??= now;
-    L.openBlock(o, 'gate-red', { note: `test size over the room at receive (${room.use} lines, room for ${room.room})` });
     recordAttempt(o, { doneRed: true });
     return o;
   });
@@ -1110,7 +1120,7 @@ function testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, re
 
 export function receivePackage({
   id, o0, gi, scratch, branch, scope, folder, stat, diff, copy, skipped, trackFound, trackReply, files, reportText, result, suspicious,
-  assumptions, gateCheck, doneCheck, recordAttempt, claims = [], pin, freshPackage = null, reportOnly = false,
+  asked = null, assumptions, gateCheck, doneCheck, recordAttempt, claims = [], pin, freshPackage = null, reportOnly = false,
 }) {
   const OM = require('./lib/ownerMark.js');
   // RECEIVE-SNAPSHOT-1: still the pinned delivery before the first write of this step (helpers, signals, grants); every
@@ -1121,7 +1131,7 @@ export function receivePackage({
   const reports = freshPackage?.() ?? null;
   const tipRev = pin?.tip ?? branch;
   // Before anything is listed for the reviewers: a delivery over the room goes back to the track.
-  const testRoom = testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, recordAttempt, gateCheck, doneCheck, pin, reportOnly });
+  const testRoom = testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, asked, recordAttempt, gateCheck, doneCheck, pin, reportOnly });
   // Nothing automatic looked at this delivery (lib/controls.js). A warning, never a stop; a PARTIAL track runs nothing anyway.
   if (result?.status !== 'PARTIAL' && !CONTROLS.commandsOf(CONFIG.gates?.quick).length && !doneCheck)
     console.log(CONTROLS.noChecksLine(id, { quiet: GUIDANCE.isQuiet(read()), cli: CLI }));

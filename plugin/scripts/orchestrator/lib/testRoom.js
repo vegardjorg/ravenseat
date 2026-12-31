@@ -27,8 +27,11 @@ const LARGEST = 3;
  */
 const DIFF_ARGS = Object.freeze(['-U0', '--text','--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/']);
 
-/** Written by a tool, or not the project's own: counted on neither side, also under a test folder. */
-const NOT_COUNTED = /(?:^|\/)(?:node_modules|__snapshots__)\/|\.(?:snap|ambr)$/i;
+/**
+ * Written by a tool, or not the project's own: counted on neither side, also under a test folder. By the ending, never the
+ * __snapshots__ folder: a runner also runs a real test file in there.
+ */
+const NOT_COUNTED = /(?:^|\/)node_modules\/|\.(?:snap|ambr)$/i;
 const LOCK_NAMES = new Set(require('./lockfiles.js').LOCKS.flatMap(([, locks]) => locks));
 /** Code beyond the languages testWeakening.js knows tests for. Data and docs (.json, .yaml, .md) are left out: they give no room. */
 const MORE_CODE = /\.(?:c|cc|cpp|cxx|h|hh|hpp|m|mm|dart|lua|sql|sh|bash|ps1|psm1|vue|svelte|astro|css|scss|sass|less|html|zig|clj|hs|ml|r|jl|fs|vb|tf|proto|graphql)$/i;
@@ -177,14 +180,25 @@ function packageSection(r, { max = 30 } = {}) {
 
 /**
  * What receive keeps on the task, or null. A task without room and use (older, or not checked: `r` is null) has unknown
- * ones, never 0. `stops` (stopsOf) stays from delivery to delivery; `stopped`: this delivery is sent back for its size.
+ * ones, never 0. `stops` (stopsOf) stays from delivery to delivery; `stopped`: this delivery is sent back for its size, and
+ * `block` is the start of the block it opened (isSizeBlock), which only that delivery's record holds.
  */
-function record(r, { at, tip, task, stopped = false }) {
+function record(r, { at, tip, task, stopped = false, block = null }) {
   const used = roundsUsed(task);
   const stops = [...new Set([...stopsOf(task).filter((n) => n < used), ...(stopped ? [used] : [])])];
   const kept = stops.length ? { stops } : null;
-  return r ? { at, tip: tip ?? null, room: r.room, use: r.use, code: r.code, rounds: r.rounds, ...kept } : kept;
+  return r ? { at, tip: tip ?? null, room: r.room, use: r.use, code: r.code, rounds: r.rounds, ...kept, ...(block ? { block } : {}) } : kept;
 }
+
+/** How the note of the size stop's gate-red block starts. */
+const BLOCK_NOTE = 'test size over the room at receive';
+
+/**
+ * Is `open` (the task's open block) the one the last size stop opened? A later red check keeps the same gate-red block but
+ * writes its own note, and then the block is no longer about the size.
+ */
+const isSizeBlock = (task, open) =>
+  open?.code === 'gate-red' && open.from === task?.test_room?.block && String(open.note ?? '').startsWith(BLOCK_NOTE);
 
 /** The line in a task's mission, or null when the setting is off. */
 function missionLine(setup) {
@@ -192,4 +206,4 @@ function missionLine(setup) {
   return `- [ ] Test size: new test lines minus removed ones, test data too, are at most half of your new code lines (${FLOOR} is always fine), plus ${PER_FIX_ROUND} for each fix round this limit did not start.`;
 }
 
-module.exports = { MODES, DIFF_ARGS, NOT_CHECKED, modeOf, roundsOf,testRoom, fromDiff, message, packageSection, record, missionLine };
+module.exports = { MODES, DIFF_ARGS, NOT_CHECKED, BLOCK_NOTE, isSizeBlock,modeOf, roundsOf,testRoom, fromDiff, message, packageSection, record, missionLine };

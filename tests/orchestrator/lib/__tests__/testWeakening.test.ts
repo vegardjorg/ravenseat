@@ -266,7 +266,9 @@ describe('queue.mjs receive with test weakening', () => {
     fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
     fs.writeFileSync(
       path.join(scratch, 'A', 'track-result.md'),
-      `RESULT status=${a.status ?? 'DONE'} branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n`,
+      a.status === 'PARTIAL'
+        ? 'RESULT status=PARTIAL branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=1 edge=-\n\n## Owner questions\n\n- Which colour?\n'
+        : 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n',
     );
     const env = {
       ...process.env,
@@ -279,14 +281,17 @@ describe('queue.mjs receive with test weakening', () => {
     } as NodeJS.ProcessEnv;
     delete env.QUEUE_SCRATCHPAD;
     delete env.QUEUE_SESSION;
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], {
-      encoding: 'utf8',
-      env,
-      cwd: folder,
-    });
-    const pkg = path.join(scratch, 'rev-A', '00-package.md');
-    const after = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
-    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '', pkg: fs.existsSync(pkg) ? fs.readFileSync(pkg, 'utf8') : '', task: after, folder, repo };
+    const receive = () => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], {
+        encoding: 'utf8',
+        env,
+        cwd: folder,
+      });
+      const pkg = path.join(scratch, 'rev-A', '00-package.md');
+      const after = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
+      return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '', pkg: fs.existsSync(pkg) ? fs.readFileSync(pkg, 'utf8') : '', task: after };
+    };
+    return { ...receive(), receive, folder, repo, scratch };
   };
 
   // lib/testRoom.js: 131 new test lines minus the 1 of the deleted file, no code, so the room is the floor of 100. The NUL
@@ -314,6 +319,17 @@ describe('queue.mjs receive with test weakening', () => {
     expect(check(null)).toMatchObject({ stop: true, lines: [expect.stringContaining('adds 130 lines of tests and has room for 100 '), ...Array(5).fill(expect.any(String))] });
     expect(check('main')).toBeNull(); // the merge step never counts
     vi.unstubAllEnvs();
+    expect.soft(fs.readFileSync(path.join(m.scratch, 'test-room-A.md'), 'utf8')).toContain('- Which colour?');
+    // The round's delivery fits, PARTIAL again: received, and the size stop's block is closed.
+    fs.writeFileSync(path.join(m.repo, 'src/a.test.ts'), "it('a', () => {});\n");
+    git(...ID, 'commit', '-q', '-am', 'fits');
+    git('switch', '-q', 'main');
+    fs.mkdirSync(path.join(m.scratch, 'A-r1'), { recursive: true });
+    fs.writeFileSync(path.join(m.scratch, 'A-r1', 'track-result.md'), 'RESULT status=PARTIAL branch=queue/A commits=2 migr=- gates=- probe=- ownerQuestions=0 edge=-\n');
+    const fits = m.receive();
+    expect(fits.code, fits.error).toBe(0);
+    expect.soft(fits.task.test_room).toMatchObject({ use: 0, stops: [0] });
+    expect(fits.task.blocks).toEqual([expect.objectContaining({ code: 'gate-red', to: expect.any(String) })]);
   });
 
   it('prints one WARN line and writes the section', () => {

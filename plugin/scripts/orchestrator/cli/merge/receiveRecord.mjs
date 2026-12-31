@@ -74,7 +74,7 @@ function partialHint(id, task, resumeCmd) {
 }
 
 /** GATE-STATE-1 (B3): only a green quick gate, or none set up, ends an open gate-red; deferred or timeout prove nothing. */
-const gateClosesRed = (gateCheck) => gateCheck?.status === 'green' || gateCheck?.status === 'off';
+export const gateClosesRed = (gateCheck) => gateCheck?.status === 'green' || gateCheck?.status === 'off';
 
 /** The longest piece of the track's own text (a PART line's note) receive prints in an UNFOLDED line. */
 const PART_NOTE_MAX = 200;
@@ -246,7 +246,9 @@ export function receiveRecord({
     if (signalRecord) o.decision_signals = signalRecord;
     else delete o.decision_signals;
     // The test size of this delivery (lib/testRoom.js). Not checked: no numbers, which reads as unknown and never as 0.
-    const size = require('./lib/testRoom.js').record(testRoom, { at: new Date().toISOString(), tip: pin?.tip ?? reviewTip, task: o });
+    const TR = require('./lib/testRoom.js');
+    const sizeBlock = TR.isSizeBlock(o, L.openBlockOf(o)); // read before the new record replaces what it compares with
+    const size = TR.record(testRoom, { at: new Date().toISOString(), tip: pin?.tip ?? reviewTip, task: o });
     if (size) o.test_room = size;
     else delete o.test_room;
     // This delivery's door and blast radius replace the last ones, the reviewers' calls with them (a new round is
@@ -295,7 +297,8 @@ export function receiveRecord({
     // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
     // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
     // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).
-    if (result?.status !== 'PARTIAL' && gateClosesRed(gateCheck) && L.openBlockOf(o)?.code === 'gate-red') L.closeBlock(o);
+    // The size stop's own block needs no gate: a delivery over the room never gets this far, so it is over, PARTIAL too.
+    if (sizeBlock || (result?.status !== 'PARTIAL' && gateClosesRed(gateCheck) && L.openBlockOf(o)?.code === 'gate-red')) L.closeBlock(o);
     // The secret scan (H5): hits open secret-found and are kept on the task (secret_found), which the merge reads, so an
     // agent's own `ravenseat block` (which closes the open block) does not let the merge through. A clean, complete scan
     // closes both; an incomplete one (or atReceive off) changes nothing.
