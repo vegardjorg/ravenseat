@@ -65,6 +65,15 @@ describe('the agent files', () => {
     expect(read(f)).not.toMatch(/Use PowerShell only when/);
   });
 
+  // The merge reads these forms by machine: a track taught another form leaves the batch merge.
+  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms and the GATE line the merge reads', (f) => {
+    const s = read(f).replace(/\r?\n\s*/g, ' ');
+    expect(s).toContain('``WIRE src/routes.ts | after `export const routes = [`: `{ path: "/a", view: A },` ``');
+    expect(s).toContain('``WIRE src/app.ts | before `export default app;`: `app.use(a);` ``');
+    expect(s).toContain('``WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];` ``');
+    expect(s).toContain('`GATE <failure class> @ <file:line>`');
+  });
+
   it.each(reviewers)('%s is read-only, answers with FINDINGS first and disproves before HIGH/MEDIUM', (f) => {
     const s = read(f);
     expect(s).toMatch(/^tools: Read, Grep, Glob, Bash\s*$/m);

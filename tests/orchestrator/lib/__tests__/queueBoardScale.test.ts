@@ -70,6 +70,14 @@ describe('scale', () => {
     for (const { prop, val } of declarations())
       if (prop === 'font-size' && /^\d+px$/.test(val))
         expect(parseInt(val, 10)).toBeGreaterThanOrEqual(12);
+    // The size tokens too: nearly every font-size is one of them.
+    const tokens = [...css.matchAll(/--text-[a-z]+:\s*(\d+)px;/g)].map((m) => Number(m[1]));
+    expect(tokens.length).toBeGreaterThanOrEqual(5);
+    expect(Math.min(...tokens)).toBeGreaterThanOrEqual(12);
+  });
+
+  it('no misspelled flex-base (the browser ignores it; flex-basis is the property)', () => {
+    expect(declarations().filter((d) => d.prop === 'flex-base')).toEqual([]);
   });
 
   it('only weight 400 and 600 (the two weights that are loaded)', () => {
