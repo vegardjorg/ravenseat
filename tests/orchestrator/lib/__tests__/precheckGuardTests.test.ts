@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { changedCodeFiles } from '../../../../scripts/lib/guardChangedFiles.mjs';
 import { changedFiles, guardTestCheck, packageScripts, precheckMode, scriptsOf } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
+import { timeLineHere } from '../../../../plugin/scripts/orchestrator/lib/trackClock.js';
 
 const RAISE = ['plugin/scripts/orchestrator/hook-*.mjs', 'plugin/scripts/orchestrator/lib/*guard*.js'];
 const SCRIPTS = { 'test:guards': 'node scripts/test-phases.mjs --guards', lint: 'eslint .' };
@@ -135,6 +136,41 @@ describe('precheckMode with the guard tests', () => {
     // No script at the base either: nothing to run (a project without guard tests).
     const none = await run(['plugin/scripts/orchestrator/lib/mergeGuard.js'], { baseScripts: { lint: 'eslint .' }, ownScripts: { lint: 'eslint .' } });
     expect(none.ran).toEqual(['npm run lint']);
+  });
+});
+
+describe('the track time line in the precheck', () => {
+  const min = (n: number) => new Date(Date.UTC(2026, 0, 1, 10, n)).toISOString();
+  const task = { id: 'T-1', status: 'running', class: 'K', content_min: 90, started: min(0) };
+  const LINE = 'Time: 42 of about 90 min';
+  it.each([
+    ['the start and the estimate are known', task, 'queue/T-1', [], [LINE]],
+    ['a later round counts from its own start', { ...task, resumed: [{ round: 1, time: min(30) }] }, 'queue/T-1', [], ['Time: 12 of about 90 min']],
+    ['no start', { ...task, started: undefined }, 'queue/T-1', [], []],
+    ['no estimate', { ...task, content_min: undefined }, 'queue/T-1', [], []],
+    ['not a track branch', task, 'main', [], []],
+    ['a task that is not in the queue', task, 'queue/T-2', [], []],
+    ['--json stays JSON only', task, 'queue/T-1', ['--json'], []],
+  ])('%s', async (_what, o, branch, args, want) => {
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (l: unknown) => void lines.push(String(l));
+    await precheckMode({
+      args,
+      cwd: os.tmpdir(),
+      K: { root: os.tmpdir(), branchPrefix: 'queue/', gates: { precheck: [] } },
+      logFile: null,
+      changed: () => ({ base: 'main', files: [] }),
+      readScripts: () => null,
+      runShell: async () => ({ status: 0, out: '' }),
+      writeGateLog: () => null,
+      logRun: () => {},
+      logCommand: () => {},
+      trackTime: (x: { cwd: string; prefix: string }) => timeLineHere({ ...x, now: Date.parse(min(42)), branch: () => branch, tasks: () => [o] }),
+    }).finally(() => {
+      console.log = log;
+    });
+    expect(lines.filter((l) => l.startsWith('Time:'))).toEqual(want);
   });
 });
 

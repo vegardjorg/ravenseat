@@ -284,6 +284,9 @@ export async function cmdHeavy() {
     console.error(now.refused.line);
     process.exit(now.refused.code);
   }
+  // On stderr as heavy's other lines: stdout is the command's own output.
+  const time = require('./lib/trackClock.js').timeLineHere({ cwd: ROOT, prefix: PREFIX });
+  if (time) console.error(time);
 
   const setup = GQ.setupFrom(CONFIG);
   const lane = GQ.heavyLane(words, setup);
