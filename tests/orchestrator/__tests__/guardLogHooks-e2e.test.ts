@@ -265,6 +265,7 @@ describe('OWNER-RECEIPT-1: ownerQuestions.ack receipt', () => {
     return out ? JSON.parse(out) : {};
   }
   const contextOf = (a: Answer) => a.hookSpecificOutput?.additionalContext ?? '';
+  const REPLY = 'Answer in one short text and end the turn';
   /** No receipt for the owner, and the model is not told there was one. */
   function expectNone(a: Answer) {
     expect(a.systemMessage || '').toBe('');
@@ -298,8 +299,35 @@ describe('OWNER-RECEIPT-1: ownerQuestions.ack receipt', () => {
     const context = contextOf(await submit(midTurn()));
     expect(context.split('OWNER RECEIPT')).toHaveLength(2);
     expect(context).toContain('already confirmed');
+    expect(context.split(REPLY)).toHaveLength(2);
     expect(context).not.toContain('OWNER ACK');
     expectNone(await submit(null)); // the same message again
+  });
+
+  it('QUICK-REPLY-1: an owner message to an idle session gives the short reply instruction; Claude Code\'s own rows and a track give none', async () => {
+    const idle = [finished(60), queueRow('enqueue', 1)];
+    const owner = await submit(idle);
+    expectNone(owner);
+    expect(contextOf(owner).split(REPLY)).toHaveLength(2);
+
+    const cron = J({ type: 'assistant', timestamp: ago(90), message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'CronCreate', input: { prompt: PULSE } }] } });
+    const odd = '<event kind="repl-eval" at="x"><b></event>'; // a frame no rule knows, known by its enqueue row
+    const others: [string, string[]][] = [
+      [NOTE, idle],
+      [HANDBACK, idle],
+      ['<event kind="repl-done" at="2026-12-26T10:01:00Z">cell 4 ended</event>', idle],
+      [odd, [finished(60), queueRow('enqueue', 1, odd)]],
+      ['ravenseat pulse-check --until 07:00', idle],
+      [PULSE, [cron, finished(60)]],
+      [PULSE, [finished(60), queueRow('enqueue', 1, PULSE)]], // its CronCreate row has left the tail
+      [PULSE, [working(20), queueRow('enqueue', 8, PULSE), result(2)]],
+    ];
+    for (const [text, lines] of others) expect(contextOf(await submit(lines, text)), text).not.toContain(REPLY);
+    expect(contextOf(await submit(idle, 'Is it done?', { agent_id: 'a1', agent_type: 'track' }))).not.toContain(REPLY);
+    for (const mode of ['off', 'remind', 'strict']) {
+      process.env.RAVENSEAT_OWNER_ACK = mode;
+      expect(contextOf(await submit(idle)), mode).not.toContain(REPLY);
+    }
   });
 
   it('criterion 5: off, remind and strict answer as before, and the default is off', async () => {

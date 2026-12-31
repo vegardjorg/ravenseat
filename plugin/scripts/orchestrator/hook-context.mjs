@@ -268,9 +268,10 @@ function ackRemind(input) {
 
 /**
  * OWNER-RECEIPT-1: ownerQuestions.ack receipt. An owner message sent while the session works gets a receipt from code:
- * the owner sees one line (a check mark and the local time) and the model is told not to write one. Which messages
- * count: lib/clients/claude/ownerPending.js midTurnOwnerMessages. Each queued message is claimed once, so it never gets
- * two. Null for every other message, in a track, for a client whose answer has no systemMessage, or on any error.
+ * the owner sees one line (a check mark and the local time) and the model is told not to write one. Every owner message,
+ * also to an idle session, tells the model to give one short reply that ends the turn. Which messages count:
+ * lib/clients/claude/ownerPending.js midTurnOwnerMessages, isOwnerMessage. Each queued message is claimed once, so it
+ * never gets two receipts. Null otherwise, in a track, for a client with no systemMessage, or on any error.
  */
 function ackReceipt(input, tail, now) {
   try {
@@ -280,8 +281,10 @@ function ackReceipt(input, tail, now) {
     const receipt = HK.message(OP.receiptLine(now));
     if (!receipt?.systemMessage || require('./lib/ownerWait.js').inTrackSession(input)) return null;
     const waiting = OP.midTurnOwnerMessages(tail, { prompt: input.prompt, now });
-    if (!waiting.length || !claimReceipt(input.session ?? input.transcript, waiting, now - OP.QUEUED_MAX_MS)) return null;
-    return { ...receipt, additionalContext: OP.ACK_RECEIPT_LINE };
+    if (waiting.length && claimReceipt(input.session ?? input.transcript, waiting, now - OP.QUEUED_MAX_MS)) {
+      return { ...receipt, additionalContext: OP.ACK_RECEIPT_LINE };
+    }
+    return OP.isOwnerMessage(tail, input.prompt) ? { additionalContext: OP.ACK_IDLE_LINE } : null;
   } catch {
     return null; // error-ignored: no receipt when it cannot be known or marked, the message goes on
   }
