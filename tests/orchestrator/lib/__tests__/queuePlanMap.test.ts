@@ -45,10 +45,11 @@ const MODULES = [
 ];
 
 describe('the columns and the grid', () => {
-  it('Now goes under the first category (security, before prod, important); otherwise the priority', () => {
-    expect(
-      V.mapColumnFor(entry('PL-A', { priority: 'now', now_category: ['important', 'for-prod'] })),
-    ).toBe('now-for-prod');
+  it('Now goes under the first category (security, important); otherwise the priority', () => {
+    // The "before prod" marker has no column: its plans are under Important.
+    expect(V.mapColumnFor(entry('PL-A', { priority: 'now', now_category: ['for-prod'] }))).toBe(
+      'now-important',
+    );
     expect(V.mapColumnFor(entry('PL-A', { priority: 'now', now_category: ['security'] }))).toBe(
       'now-security',
     );
@@ -57,7 +58,6 @@ describe('the columns and the grid', () => {
     expect(V.mapColumnFor(entry('PL-A', { priority: 'junk' }))).toBeNull();
     expect(V.MAP_COLUMNS.map((k: { id: string }) => k.id)).toEqual([
       'now-security',
-      'now-for-prod',
       'now-important',
       'owner',
       'later',
@@ -72,7 +72,6 @@ describe('the columns and the grid', () => {
     const nr = (id: string) =>
       V.columnRules(P.PRIORITY_RULES, id).map((r: { nr: number }) => r.nr);
     expect(nr('now-security')).toEqual([1]);
-    expect(nr('now-for-prod')).toEqual([2, 3]);
     expect(nr('now-important')).toEqual([2, 4, 5]);
     expect(nr('owner')).toEqual([6]);
     expect(nr('drop')).toEqual([7]);
@@ -176,15 +175,15 @@ describe('draft', () => {
       entry('PL-5', { priority: 'owner' }),
     ];
     const u = {
-      'PL-1': { to: 'now-for-prod' },
-      'PL-2': { to: 'now-for-prod' },
+      'PL-1': { to: 'now-security' },
+      'PL-2': { to: 'now-security' },
       'PL-3': { to: 'drop', reason: 'A.' },
       'PL-4': { to: 'drop', reason: 'B.' },
       'PL-5': { to: 'later' },
     };
     const g = V.draftGroups(V.draftChanges(u, entries).changes);
     expect(g).toEqual([
-      { priority: 'now', category: ['for-prod'], reason: null, ids: ['PL-1', 'PL-2'] },
+      { priority: 'now', category: ['security'], reason: null, ids: ['PL-1', 'PL-2'] },
       { priority: 'drop', category: [], reason: 'A.', ids: ['PL-3'] },
       { priority: 'drop', category: [], reason: 'B.', ids: ['PL-4'] },
       { priority: 'later', category: [], reason: null, ids: ['PL-5'] },
@@ -329,7 +328,7 @@ describe('queue.mjs plan prioritize with the arguments from the map (copy in a t
   it('preview writes nothing; save with the version writes as owner; undo --nr takes it back', () => {
     const entries = readReg().entries.map((p: Post) => entry(p.id, { priority: p.priority }));
     const u = {
-      'PL-A': { to: 'now-for-prod' },
+      'PL-A': { to: 'now-security' },
       'PL-B': { to: 'drop', reason: 'Covered by PL-A.' },
     };
     const { call, error } = V.prioritizeCall(V.draftGroups(V.draftChanges(u, entries).changes));
@@ -354,7 +353,7 @@ describe('queue.mjs plan prioritize with the arguments from the map (copy in a t
     const after = readReg().entries;
     expect(after.find((p: Post) => p.id === 'PL-A')).toMatchObject({
       priority: 'now',
-      now_category: ['for-prod'],
+      now_category: ['security'],
       priority_set_by: 'owner',
     });
     expect(after.find((p: Post) => p.id === 'PL-B')).toMatchObject({
@@ -390,42 +389,21 @@ describe('the deadline band (90 days)', () => {
       ],
     }),
   ];
-  const documents = [
-    {
-      id: 'DOC-TERMS',
-      title: 'Terms',
-      status: 'approved',
-      deadline: '2026-12-01',
-      next_revision: { date: '2026-10-15', days: 0 },
-      planEntries: [{ id: 'PL-A', title: 'x' }],
-    },
-    { id: 'DOC-X', title: 'X', status: 'outdated', deadline: '2026-10-30', planEntries: [] },
-  ];
 
-  it('includes entries, owner actions and documents within 90 days and the overdue ones; never dropped', () => {
-    const e = V.deadlineElements(entries, documents, { now: NOW });
+  it('includes entries and owner actions within 90 days and the overdue ones; never dropped', () => {
+    const e = V.deadlineElements(entries, { now: NOW });
     expect(
       e.map((x: { type: string; id: string; days: number }) => `${x.type}:${x.id}:${x.days}`),
-    ).toEqual([
-      'entry:PL-B:-14',
-      'revision:DOC-TERMS:0',
-      'entry:PL-A:5',
-      'owner:SP-1:31',
-      'doc:DOC-TERMS:47',
-    ]);
+    ).toEqual(['entry:PL-B:-14', 'entry:PL-A:5', 'owner:SP-1:31']);
     expect(e[0]).toMatchObject({ overdue: true, share: 0 });
-    expect(e[2].share).toBeCloseTo(5 / 90);
+    expect(e[1].share).toBeCloseTo(5 / 90);
     expect(e.find((x: { id: string }) => x.id === 'SP-1').entry).toBe('PL-E');
   });
 
-  it('with a selection: only entries in the selection and documents linked to them', () => {
-    const e = V.deadlineElements(entries, documents, { now: NOW, ids: ['PL-A'] });
-    expect(e.map((x: { type: string; id: string }) => `${x.type}:${x.id}`)).toEqual([
-      'revision:DOC-TERMS',
-      'entry:PL-A',
-      'doc:DOC-TERMS',
-    ]);
-    expect(V.deadlineElements(entries, documents, { now: NOW, ids: ['PL-C'] })).toEqual([]);
+  it('with a selection: only entries in the selection', () => {
+    const e = V.deadlineElements(entries, { now: NOW, ids: ['PL-A'] });
+    expect(e.map((x: { type: string; id: string }) => `${x.type}:${x.id}`)).toEqual(['entry:PL-A']);
+    expect(V.deadlineElements(entries, { now: NOW, ids: ['PL-C'] })).toEqual([]);
   });
 
   it('the marks are spread over rows so they do not overlap, the rest batched in +N', () => {

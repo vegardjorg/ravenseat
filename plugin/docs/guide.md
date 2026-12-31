@@ -283,8 +283,7 @@ up again, with the same queue.
 5. **Open the board:** `/ravenseat:board` opens the local board in your browser. Answer questions in Decisions (the tab at the top shows how many wait); an empty queue
    shows the same three steps.
 
-Cloud sessions and follow-up entries are off by default, and so are the Legal, Launch and Documents surfaces in
-Plans. Turn them on with `features` in `queue.config.json` (see [configuration](queue.md#configuration)).
+Cloud sessions and follow-up entries are off by default. Turn them on with `features` in `queue.config.json` (see [configuration](queue.md#configuration)).
 
 ## Daily use
 
@@ -540,7 +539,7 @@ The **Plans** room is the plan register. It opens on the **Roadmap**: the plans 
 Next, Later, Done, and an Inbox for findings nobody has sorted), each with one plain sentence and its status and next
 step in words. A wide screen shows the horizons side by side as columns, a narrow one as a list. A click opens the
 plan page with the plan document first and the technical facts folded under Details. The **Overview** (one card per
-area with priority and maturity, open questions, legal points and stale plans, plus what is being worked on right
+area with priority and maturity, open questions and stale plans, plus what is being worked on right
 now) and the maps below are under **Tools**.
 
 <p align="center"><img src="../../assets/screenshots/light-09-priority-map.jpg" alt="The priority map: plan entries per area and priority column" width="800"></p>

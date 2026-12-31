@@ -26,12 +26,9 @@ const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js')
 const conf = (own: object = {}) => KK.merge(KK.STANDARD, own);
 
 describe('features (pure)', () => {
-  it('has the owner\'s defaults: plans, focus, statistics and plugins on; cloud, follow and the Plans parts off', () => {
+  it('has the owner\'s defaults: plans, focus, statistics and plugins on; cloud and follow off', () => {
     expect(KK.features(conf())).toEqual({
       plans: true,
-      'plans.legal': false,
-      'plans.launch': false,
-      'plans.documents': false,
       // P6: quick capture ("+ New plan" and the Inbox) comes with plans; features.plans.inbox is gone (SETTINGS-CUT-A2)
       focus: true,
       statistics: true,
@@ -45,20 +42,19 @@ describe('features (pure)', () => {
 
   it('merges the project\'s values, and ignores unknown keys and values that are not booleans', () => {
     const f = KK.features(
-      conf({ features: { cloud: true, focus: false, 'plans.legal': true, mystery: true, follow: 'yes' } }),
+      conf({ features: { cloud: true, focus: false, mystery: true, follow: 'yes' } }),
     );
     expect(f.cloud).toBe(true);
     expect(f.focus).toBe(false);
-    expect(f['plans.legal']).toBe(true);
     expect(f.follow).toBe(false); // "yes" is not a boolean: the default stays
     expect(f).not.toHaveProperty('mystery');
     expect(KK.featureOn('mystery', conf({ features: { mystery: true } }))).toBe(false);
   });
 
-  it('turns a part off when its parent is off', () => {
-    const f = KK.features(conf({ features: { plans: false, 'plans.legal': true } }));
-    expect(f.plans).toBe(false);
-    expect(f['plans.legal']).toBe(false);
+  it('an old config that still turns on plans.documents, plans.legal and plans.launch loads, and they are no features', () => {
+    const own = { features: { cloud: true, 'plans.documents': true, 'plans.legal': true, 'plans.launch': true } };
+    const f = KK.features(conf(own));
+    expect(f).toEqual({ ...KK.features(conf()), cloud: true });
   });
 
   it('survives a features value that is not an object', () => {

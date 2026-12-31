@@ -20,13 +20,10 @@ const { CLIENTS, SHIPPED = CLIENTS, useConfig } = require('./clients/table.js');
 /**
  * The modules that can be switched off (`features` in queue.config.json). One line per module: the key and its
  * default. A new switch is one more line here, plus a guard where the module is shown. A dotted key is a part of
- * another module ("plans.legal" is the Legal surface inside Plans) and is only on when its parent is on too.
+ * another module ("<module>.<part>") and is only on when its parent is on too.
  */
 const FEATURES = Object.freeze({
   plans: true, // the Plans room on the board (the CLI plan register is never switched off: skills use it)
-  'plans.legal': false, // the Legal surface in Plans
-  'plans.launch': false, // the Launch surface in Plans
-  'plans.documents': false, // the Documents and agreements surface in Plans
   focus: true, // the Focus tab on the board
   statistics: true, // the Statistics tab on the board
   plugins: true, // the Plugins tab on the board (ravenseat plugins works either way)
@@ -482,13 +479,6 @@ const STANDARD = Object.freeze({
   projectModuleSuggestion: null,
   // Optional path to a script that backs up the plan register (`queue.mjs plan backup`).
   planBackup: null,
-  // The document register: optional list of vendors/subprocessors checked against documents.
-  // One element in vendors: { id, name, word?, documents?: (path | { doc, section?, where? })[] }. Empty = off.
-  documents: {
-    vendors: [],
-    secretsManifest: null, // file listing the vendors actually in use; null = no filtering
-    vendorSwitches: [], // planned switches: { out, in, planEntry?, text? }
-  },
   // The folders the plan register looks for documents in (unregistered documents, the read view, the index).
   documentFolders: ['docs'],
   // The document index make-index.mjs maintains; null turns the index off.
@@ -1362,8 +1352,8 @@ function timeLog(env = process.env, k = config()) {
 
 /**
  * The resolved module switches: FEATURES merged with `features` from the configuration. Only known keys and real
- * booleans count (an unknown key or a value like "yes" is ignored without an error), and a part ("plans.legal") is
- * off when its parent ("plans") is off.
+ * booleans count (an unknown key or a value like "yes" is ignored without an error), and a part ("<module>.<part>") is
+ * off when its parent ("<module>") is off.
  * @param {object} [cfg] the configuration (default: config())
  * @returns {Record<string, boolean>}
  */
@@ -1507,6 +1497,13 @@ const RETIRED_SETTINGS = Object.freeze({
   'push.verdictAsk': 'on',
   // AGY-HOST-SETUP-1 (owner 27.12): Antigravity is set up with one command, as Codex is.
   'clients.hostSetup': 'on (ravenseat setup --client antigravity --apply needs no setting)',
+  // Documents and agreements, Legal and Launch left Plans, and the vendor check left with the documents.
+  'features.plans.legal': 'off (the page is gone; its data stays in plans.json)',
+  'features.plans.launch': 'off (the page is gone)',
+  'features.plans.documents': 'off (the page is gone; its data stays in plans.json)',
+  'documents.vendors': 'no vendor check',
+  'documents.secretsManifest': 'no vendor check',
+  'documents.vendorSwitches': 'no vendor check',
 });
 
 /**

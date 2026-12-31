@@ -60,7 +60,7 @@ const ROW_KEYS = () => [
   ...INTERNAL.map((key) => ({ key, object: true })),
 ];
 
-/** The STANDARD value at a dotted key ("features.plans.legal" finds the key "plans.legal" under features). */
+/** The STANDARD value at a dotted key ("features.a.b" finds the key "a.b" under features). */
 function at(o: unknown, key: string): unknown {
   if (!isObject(o)) return undefined;
   if (key in o) return o[key];
@@ -349,7 +349,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
     expect(req('learning.dbProbes')).toEqual(['inspection.mode', 'learning.repeats']);
     expect(req('learning.recipeDamping')).toEqual(['inspection.mode', 'learning.repeats']);
     expect(req('learning.recipeMinProposals')).toEqual(['learning.recipeDamping']);
-    expect(req('features.plans.legal')).toEqual(['features.plans']);
     // Read in the code and left out on purpose: the strict mode stops every fix without red on base (doctor warns),
     // the night window also splits the usage in Statistics, the catalog index reads ignoreNames, and
     // `ravenseat instructions` measures against the limits with the advice off. learning.proposals also feeds the
@@ -384,7 +383,6 @@ describe('requires: a row that has an effect only while another one is on (M3)',
       ...one('proposals.autoAccept.enabled', 'proposals.autoAccept.classes', 'proposals.autoAccept.maxEstimateMin', 'proposals.autoAccept.maxValue'),
       ...one('scopeNotes.driftGap', 'scopeNotes.driftGapFiles', 'scopeNotes.driftGapShare'),
       ['catalog.checkStop', ['catalog.checks']],
-      ...one('features.plans', 'features.plans.legal', 'features.plans.launch', 'features.plans.documents'),
       ...one('loadGuard.adaptive', 'loadGuard.minSlots', 'loadGuard.allSlotsFreeMemoryPct', 'loadGuard.allSlotsCpuPct', 'loadGuard.minSlotsCpuPct'),
       ...one('gateQueue.enabled', 'gateQueue.slots', 'gateQueue.heavyAfterSec', 'gateQueue.agingMin', 'gateQueue.staleMin', 'gateQueue.maxWaitMin'),
       ...one('gateQueue.enabled', 'gateQueue.stuckMin', 'gateQueue.fastSlots', 'gateQueue.fastMaxFiles', 'gateQueue.fastMaxMin', 'processGuard.heavyQueue'),
