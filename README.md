@@ -60,6 +60,14 @@ If a task needs your input, independent work can continue. Ask **“What's waiti
 
 </details>
 
+### Plan as far ahead as you need
+
+> Build the smallest useful version first. Ask me before continuing.
+
+In [Full mode](plugin/docs/full-mode.md), a large plan can start with one or two tasks. When they're done, you choose whether to continue, adjust or stop.
+
+Still thinking it over? Save the idea in the plan. No tasks are made and no agent starts.
+
 ### What needs a model?
 
 Agents plan, write code and review changes. Local Node.js scripts handle task selection, Git operations and test runs. A ten-minute test can finish without the model spending tokens checking its progress.
@@ -100,7 +108,7 @@ Switch back with `ravenseat mode lite`. Your existing work stays intact.
 
 Pick the client you already use. Each can run the whole queue on its own. Codex and Antigravity work without Claude Code installed.
 
-You'll need Node.js 20+ and a Git repository with at least one commit. Use Git 2.38+ for the full merge safeguards.
+You'll need Node.js 20+ and a Git repository with at least one commit. Use Git 2.38+ for the full merge safeguards. There's no database or hosted service to set up.
 
 Expand one set of instructions, then [try a change](#try-one-change).
 
@@ -124,7 +132,7 @@ Project installation updates `.claude/settings.json`. Setup creates `queue.confi
 
 Shared setup adds a reference in `CLAUDE.md`. The Local option uses `CLAUDE.local.md` and `.claude/settings.local.json` for personal instructions and settings. The queue configuration and guides remain project files.
 
-To uninstall the plugin, run `claude plugin uninstall ravenseat@ravenseat --scope project`. Review the setup commit separately before removing project files. [Installation options](plugin/docs/guide.md#which-scope)
+To remove Ravenseat from a project, run `ravenseat setup --undo` for a preview and `ravenseat setup --undo --apply` to go ahead. Files you changed stay, and so do your queue and plans. Then run `claude plugin uninstall ravenseat@ravenseat --scope project`. [Installation options](plugin/docs/guide.md#which-scope)
 
 </details>
 
@@ -192,17 +200,19 @@ Hit a usage limit or want another model on the job? End the old session before h
 
 The new session can inspect the queue, branches and deliveries, including work already in progress. In Claude Code, `/ravenseat:queue` starts this handoff. After compaction, active tasks, open questions and next steps come [back into the chat](plugin/docs/clients.md#when-codex-and-antigravity-compact).
 
-### Keep the reasoning behind a decision
+### Keep decisions consistent across agents
 
 Code can tell the next agent that you store dates in UTC. It rarely explains which bug led you to that decision. Save the reasoning in the [project catalog](plugin/docs/catalog.md) along with the files it applies to.
 
 When a task starts, local code selects relevant conventions, decisions, reusable components and [checklists](plugin/docs/queue.md#category-briefs) based on its files and category. A database migration gets the migration checklist. A UI change might get a pointer to the date formatter you already use.
 
+You can attach a check to a decision you've accepted. Ravenseat runs it on the lines each task adds and warns when one breaks it. You can also have it [stop the merge](plugin/docs/catalog.md#check-rules).
+
 The catalog excerpt has a budget of about 1,500 tokens. Up to three checklists share another 600. Agents can look up the full entries when needed. After a refactor, `ravenseat catalog check` flags references to missing files or helpers.
 
 ## Model routing
 
-Use a faster, cheaper model for routine changes and reserve your strongest models for difficult fixes, architecture and independent reviews. Set defaults by role in chat or on the **Routing** tab.
+Project state lives outside the chat, so the agent that plans a feature doesn't have to build or review it. Use a faster, cheaper model for routine changes and reserve your strongest models for difficult fixes, architecture and independent reviews. Set defaults by role in chat or on the **Routing** tab.
 
 Here's one way to split the work across three subscriptions.
 
@@ -259,6 +269,12 @@ Without the fix    FAIL    File missing after save
 
 Check that the test failed for the reason you expected. If every test passes both ways, [Red on base](plugin/docs/queue/checks-and-gates.md#red-on-base) warns you. Set `gates.redOnBaseStrict` to `true` to block fixes without a proven regression test. Only the owner can override this check, and Ravenseat records the override.
 
+### Keep a growing test suite fast
+
+Running every test after every small change gets slow, especially with several agents working at once. Set up targeted tests for each task and keep the full suite for before a push. With Vitest, `ravenseat kickstart gates` can propose that split for you.
+
+Ravenseat warns you when a task adds far more test code than its change calls for. Statistics shows which checks are slow, flaky or haven't failed in 50 runs.
+
 ### When an agent keeps making the same mistake
 
 An agent can overlook “keep UI imports out of the database layer” in `CLAUDE.md` or `AGENTS.md`. Put that rule in your linter and add the lint command to your merge checks. Ravenseat runs it independently of the agent that wrote the code.
@@ -301,6 +317,25 @@ Saving the work on disk let me keep the context window small on a large project.
 
 </details>
 
+## How much gets done without you?
+
+Running more agents helps until reviewing their work becomes your full-time job. Open **Statistics → Quality and autonomy** to see:
+
+- your longest stretch without stepping in, and what got fixed along the way
+- how often you edited a running task, per 10 merged tasks
+- how much work needed another round, and defects found after a merge
+- which reviewers find problems that lead to a fix
+- which checks are slow, flaky or rarely catch anything
+
+Use it to decide how many agents to run, which models to use and which reviews are worth keeping.
+
+<details>
+<summary>See the Quality and autonomy tab</summary>
+
+![Statistics with fix rounds, review findings and work done without the owner](assets/screenshots/light-17-statistics-quality.jpg)
+
+</details>
+
 ## Project management in plain English
 
 > I use Ravenseat to build Ravenseat. I've typed the command to open the board fewer than ten times. That's about it. For almost everything else, I just talk to Claude.
@@ -335,7 +370,7 @@ A confirmed undo creates a local revert commit. [Command reference](plugin/docs/
 
 </details>
 
-## Choose when to push
+## Git and pull requests
 
 Ask **“What's going out if I push now?”** to inspect the local changes.
 
@@ -346,6 +381,12 @@ Ask **“What's going out if I push now?”** to inspect the local changes.
 | `per-merge` | Push after each green merge. |
 
 Ravenseat checks for staged changes and conflicts with uncommitted work before merging. Choose squash merges for one commit per task, or prepare a draft pull request on a separate branch. Check whether a push deploys your app before enabling automatic pushes. [Merge and push settings](plugin/docs/queue/configuration.md#merge-and-push)
+
+### Working with a protected main branch?
+
+> Deliver each task as a pull request.
+
+Your team reviews and merges on GitHub as usual. Failed checks, requested changes and conflicts come back as a fix round, ready to start. The task is done when the pull request is merged. [Set it up](plugin/docs/guide.md)
 
 ## Agent multiplexer: one queue, several machines
 
@@ -380,7 +421,7 @@ Plugins can react to failed checks, add CLI commands and board pages, or change 
 
 Try **“Enable the standup-note plugin for this project.”** Each local merge adds an entry to a daily Markdown log in `.ravenseat/standup/`. It runs without an extra model call.
 
-Browse the [bundled catalog](plugin/docs/queue/plugins.md#the-catalog) for Playwright checks, before-and-after screenshots, worktree setup, issue tracking and notifications. Enable only the plugins you want.
+Browse the [bundled catalog](plugin/docs/queue/plugins.md#the-catalog) for Playwright checks, before-and-after screenshots, worktree setup, issue tracking and notifications. Enable only the plugins you want. `page-shots` saves your pages before and after a UI change, side by side, so you can see what moved.
 
 <details>
 <summary>Examples by workflow</summary>
@@ -390,8 +431,9 @@ Browse the [bundled catalog](plugin/docs/queue/plugins.md#the-catalog) for Playw
 | Browser tests and screenshots | `playwright-check`, `page-shots` |
 | Pre-merge checks | `diff-hygiene`, `migration-safety`, `commitlint`, `bundle-size` |
 | Worktree setup | `bootstrap-codegen`, `direnv-allow`, `sqlite-test-clone` |
-| Notifications | `slack-queue-idle`, `notify-discord`, `ntfy`, `notify-sound` |
-| Issue tracking and daily logs | `linear-sync`, `jira-sync`, `standup-note` |
+| Questions and answers in chat | `slack`, `discord`, `telegram` |
+| Notifications | `ntfy`, `notify-sound` |
+| Issue tracking and daily logs | `linear`, `jira`, `standup-note` |
 | Rule-based approval of small docs or test changes | `auto-approve-rules` |
 
 The bundled pre-merge checks report findings by default. Enable a supported check with `--block` to stop the merge on failure.
