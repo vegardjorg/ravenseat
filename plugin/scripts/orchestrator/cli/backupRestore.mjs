@@ -47,8 +47,17 @@ function ageOf(time) {
   return h < 1 ? 'less than an hour old' : h < 48 ? `${count(Math.round(h), 'hour')} old` : `${count(Math.round(h / 24), 'day')} old`;
 }
 
+/** The chosen folders, each with its number of files, and the ones git would let into the project's own repo. */
+function folderLines(f, folders) {
+  if (!folders.length) return [];
+  const one = (x) => `${R.show(x.path)} (${count(x.files, 'file')}${x.here ? `, ${x.here} of them here already, which stay as they are` : ''})`;
+  const out = [`chosen folders written into the project: ${folders.map(one).join(', ')}.`];
+  if (f.open.length) out.push(`git does not ignore all of ${f.open.map(R.show).join(', ')} in this clone: add it to .gitignore, or a commit can take it into the project's own repo.`);
+  return out;
+}
+
 /** What was found, for the preview and the end. */
-function foundLines(f, docs) {
+function foundLines(f, docs, folders) {
   const out = [
     `Backup of ${R.show(f.project)} from the computer ${R.show(f.machine)}, ${f.time} (${ageOf(f.time)}), found by ${f.foundBy}.`,
     `It holds ${count(f.counts.tasks, 'task')}, ${count(f.counts.plans, 'plan')} and ${f.counts.archived} in the archive. ${f.complete ? 'The backup is complete.' : `The backup is NOT complete, missing: ${few(f.leftOut.map((x) => `${R.show(x.file)} (${R.show(x.why)})`))}.`}`,
@@ -58,6 +67,7 @@ function foundLines(f, docs) {
   // Named one by one, never "and 3 more": the owner decides on --yes from this.
   if (f.skipped.length) out.push(`not brought back: ${f.skipped.map((x) => `${R.show(x.file)} (${x.why})`).join(', ')}.`);
   if (docs.length) out.push(`plan documents written into the project: ${docs.map(R.show).join(', ')}.`);
+  out.push(...folderLines(f, folders));
   return out;
 }
 
@@ -105,7 +115,7 @@ export async function cmdBackupRestore() {
     const found = await R.look({ ...at, folder: FOLDER, address: o.address, project: o.project, machine: o.machine });
     const folder = R.placeFor({ ...at, found, folder: FOLDER });
     const here = R.hereNow(folder);
-    const lines = [...foundLines(found, R.newDocs({ ...at, found })), ...placeLines(folder), hereLine(here)];
+    const lines = [...foundLines(found, R.newDocs({ ...at, found }), R.newFolders({ ...at, found })),...placeLines(folder), hereLine(here)];
     if (!o.yes) {
       if (found.back.length) lines.push(backLine(found.back));
       if (found.config) lines.push('The backup also has a queue.config.json. It names commands the queue runs, such as the gates; one that is here already stays.');
@@ -121,10 +131,12 @@ export async function cmdBackupRestore() {
     if (r.kept) console.log(`The files from before are in ${r.kept.replace(/\\/g, '/')}.`);
     if (r.config?.placed) console.log(`The settings came back too: ${r.config.placed}. Look through the commands in it.`);
     if (r.config?.beside) console.log(`The settings here stay as they are. The backup's are in ${r.config.beside}.`);
-    if (r.docsKept.length) console.log(`Documents here that differ from the backup's were left as they are: ${few(r.docsKept.map(R.show))}.`);
+    // Each one named: the copy in the backup may be the newer.
+    if (r.docsKept.length) console.log(`Files here that differ from the backup's were left as they are: ${r.docsKept.map(R.show).join(', ')}.`);
     for (const l of await ignoreLines(folder)) console.log(l);
     if (!found.config && !require('node:fs').existsSync(at.configFile)) console.log(`There is no queue.config.json here or in the backup: run ${CLI} init.`);
     console.log(`Next, turn the backup on for this computer (it gets a folder of its own there): ${CLI} backup on ${quoted(found.remote)} --yes`);
+    if (found.chosen.size) console.log(`No folder is chosen for this computer's own backup yet: ${CLI} backup folders`);
   } catch (e) {
     // A file error (a full disk, a file that is held) comes before the journal, so nothing is replaced then either.
     if (!(e instanceof B.BackupError) && !/^E[A-Z]+$/.test(e?.code ?? '')) throw e;

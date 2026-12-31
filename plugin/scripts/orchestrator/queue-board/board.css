@@ -5361,6 +5361,19 @@ body.with-option-line .board {
   margin-top: var(--distance-sm);
 }
 
+/* A folder to tick, with its second tick and its notes under it. A path has no space to break at. */
+.backup-folder .backup-create + .backup-create,
+.backup-folder .setting-explanation {
+  margin-left: var(--distance-lg);
+}
+
+.backup-folder label,
+.backup-folder .setting-explanation,
+.backup-never {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* What a yes would do, with the yes in it. */
 .backup-explain {
   margin-top: var(--distance-md);

@@ -1176,6 +1176,9 @@ const DRAFT_CSS_FILES = 200;
 /** The UI files a token file at the project root covers (a folder's token file covers its folder). */
 const UI_GLOBS = Object.freeze(['**/*.css', '**/*.scss', '**/*.less', '**/*.tsx', '**/*.jsx', '**/*.vue', '**/*.svelte']);
 
+/** A path in a folder that can be made again (also lib/backupFolders.js, which leaves such a folder out of the backup). */
+const MADE_AGAIN = /(^|\/)(node_modules|dist|build|vendor|\.git)\//;
+
 /**
  * A proposed design entry from the project's token file (`catalog init`, KD-1), or null when there is none. The token
  * file is the first of: a CSS file with :root and --color- custom properties, tailwind.config.*, a tokens.json, a
@@ -1185,7 +1188,7 @@ const UI_GLOBS = Object.freeze(['**/*.css', '**/*.scss', '**/*.less', '**/*.tsx'
  * @param {{ files: string[], readFile: (p: string) => string|null }} x
  */
 function designDraft({ files, readFile }) {
-  const skip = (f) => /(^|\/)(node_modules|dist|build|vendor|\.git)\//.test(f) || require('./reviewSignals.js').isTestPath(f);
+  const skip = (f) => MADE_AGAIN.test(f) || require('./reviewSignals.js').isTestPath(f);
   const all = (files ?? []).filter((f) => typeof f === 'string' && !skip(f));
   const base = (f) => f.split('/').pop();
   const cssTokens = () => {
@@ -1481,6 +1484,7 @@ module.exports = {
   knownValues,
   boardGroups,
   COLOUR_RULE,
+  MADE_AGAIN,
   designDraft,
   STACK_FIELDS,
   stackChoices,

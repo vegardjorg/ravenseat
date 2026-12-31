@@ -600,6 +600,14 @@ button you pressed. **Turn on** first shows what is copied, where to and who can
 **Turn off** leaves the files already in the backup where they are. An open board also starts a backup that is due: it looks
 when it starts and then once a minute, whichever client leads the queue. Demo mode starts none.
 
+**Other folders in the backup** is there once the backup has been set up. **Show the folders** counts the folders and files git
+leaves out of the project, such as notes, and shows each with its size; none goes in until you tick it, and a tick is saved at
+once. A tick takes the text files. A second tick under it takes pictures and other files too, which cannot be checked for
+keys. Key files, private paths, links and other git repos in a folder never go in, and what can be made again, such as
+`node_modules`, is named with the reason and cannot be ticked. Inside a folder you tick, only `node_modules` and caches are
+left out for that reason: a `build` or `vendor` folder there goes in. The count stops after 20,000 files in all, and a
+folder after that says "not counted"; it can be ticked all the same. A folder you untick stays in the older copies in the repo.
+
 **Find a setting** searches every tab at once: the title, the key, the group, the explanation and the plain words a
 new user types for each row (`lib/settings/keywords.json`: "money" finds the daily quota, "timeout" the gate time
 limits, "database" the migration rows, "pull request" the draft PR row). A synonym table adds the words the settings

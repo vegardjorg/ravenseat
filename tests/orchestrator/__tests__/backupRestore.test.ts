@@ -107,6 +107,15 @@ function putInRepo(bare: string, parts: string[], text: string | null, mode = '1
   const commit = git(bare, ['commit-tree', tree('main^{tree}', parts), '-p', 'main', '-m', 'changed']);
   git(bare, ['update-ref', 'refs/heads/main', commit]);
 }
+/** Many files in the repo in one commit, all with one text: through an index of its own, a few git calls whatever their number. */
+function putAll(bare: string, own: string, files: string[], text: string) {
+  const env = cleanGitEnv({ GIT_INDEX_FILE: path.join(tmp('br-index-'), 'index'), GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t.invalid' });
+  const g = (args: string[], input = '') => execFileSync('git', ['--git-dir', bare, ...args], { encoding: 'utf8', env, input, stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const oid = g(['hash-object', '-w', '--stdin'], text);
+  g(['read-tree', 'main']);
+  g(['update-index', '--index-info'], files.map((f) => `100644 ${oid}\t${own}/${f}\n`).join(''));
+  g(['update-ref', 'refs/heads/main', g(['commit-tree', g(['write-tree']), '-p', 'main', '-m', 'changed'])]);
+}
 /** The manifest in the repo with some fields changed (undefined: taken out). */
 function manifest(bare: string, own: string, fields: object) {
   const m = JSON.parse(git(bare, ['show', `main:${own}/${MAN}`]));
@@ -350,7 +359,7 @@ describe('what changes nothing', () => {
     putInRepo(old.bare, [...old.own.split('/'), 'data', 'plans.json'], JSON.stringify({ version: 1, entries: [{ id: 'P-1', title: 'A plan', type: 'plan', sources: docs.map((d) => ({ path: d })) }] }));
     // The backup's own config cannot loosen the list.
     putInRepo(old.bare, [...old.own.split('/'), 'project', 'queue.config.json'], JSON.stringify({ protectedPaths: [] }));
-    for (const d of docs) putInRepo(old.bare, [...old.own.split('/'), 'project', ...d.split('/')], 'planted');
+    putAll(old.bare, old.own, docs.map((d) => `project/${d}`), 'planted');
     const p = newComputer();
     (p.env as Any).QUEUE_FOLDER = path.join(p.repo, 'notes', 'q');
     const ask = p.run('backup', 'restore', old.bare);
@@ -367,6 +376,60 @@ describe('what changes nothing', () => {
     for (const d of good) expect(fs.existsSync(path.join(p.repo, d)), d).toBe(true);
     for (const d of steer) expect(fs.existsSync(path.join(p.repo, d)), d).toBe(false);
     expect(fs.readFileSync(path.join(p.repo, inData), 'utf8')).toBe('the handover note\n');
+  });
+
+  it('chosen folders come back; a file that is here stays and is named, and the list in the repo opens no protected or private place', () => {
+    const old = oldComputer();
+    const good = ['notes/a.md', 'notes/deep/pic.png', 'notes/broken.json'];
+    const never = ['notes/.env', 'notes/CLAUDE.md', 'secret/s.txt', '.claude/settings.json', 'src/other.js'];
+    putAll(old.bare, old.own, [...good, 'notes/mine.txt', 'notes/way/x.txt', ...never].map((f) => `project/${f}`), '{ from the backup\n');
+    const p = plain();
+    fs.rmSync(path.join(p.folder, 'queue.json'));
+    fs.writeFileSync(p.configFile, JSON.stringify({ ...read(p.configFile), privatePaths: ['secret/'] }));
+    fs.mkdirSync(path.join(p.repo, 'notes'));
+    fs.writeFileSync(path.join(p.repo, 'notes', 'mine.txt'), 'mine, newer\n');
+    fs.writeFileSync(path.join(p.repo, 'notes', 'way'), 'a file where the backup has a folder\n');
+
+    // A manifest from before the list: nothing of them is taken, and the restore works.
+    const before = p.run('backup', 'restore', old.bare);
+    expect(before.out).toMatch(/not brought back:.*project\/notes\/deep\/pic\.png/);
+    expect(before.out).not.toMatch(/chosen folders written/);
+
+    manifest(old.bare, old.own, { folders: [{ path: 'notes', all: true }, { path: 'secret' }, { path: '.claude', all: true }, { path: '../up' }] });
+    const ask = p.run('backup', 'restore', old.bare);
+    expect(ask.out).toMatch(/chosen folders written into the project: notes \(5 files, 2 of them here already, which stay as they are\)\./);
+    expect(ask.out).toMatch(/git does not ignore all of notes in this clone/);
+    for (const f of never) expect(ask.out, f).toContain(`project/${f} (`);
+    expect(fs.existsSync(path.join(p.repo, 'notes', 'a.md'))).toBe(false);
+
+    const r = p.run('backup', 'restore', old.bare, '--yes');
+    expect(r.code, r.out).toBe(0);
+    for (const f of good) expect(fs.readFileSync(path.join(p.repo, f), 'utf8'), f).toBe('{ from the backup\n');
+    expect(fs.readFileSync(path.join(p.repo, 'notes', 'mine.txt'), 'utf8')).toBe('mine, newer\n');
+    expect(r.out).toMatch(/left as they are: .*notes\/mine\.txt.*notes\/way\/x\.txt/);
+    for (const f of never) expect(fs.existsSync(path.join(p.repo, f)), f).toBe(false);
+  });
+
+  it('a chosen folder that is a link here is left out and named, nothing is written through it, and the queue and the rest come back', () => {
+    const old = oldComputer();
+    const linked = ['notes/a.md', 'notes/deep/b.md', 'drafts/sub/c.md'];
+    putAll(old.bare, old.own, [...linked, 'drafts/d.md'].map((f) => `project/${f}`), 'from the backup\n');
+    manifest(old.bare, old.own, { folders: [{ path: 'notes' }, { path: 'drafts' }] });
+    const p = newComputer();
+    const drive = tmp('br-drive-');
+    fs.mkdirSync(path.join(p.repo, 'drafts'));
+    for (const at of ['notes', 'drafts/sub']) fs.symlinkSync(drive, path.join(p.repo, at), 'junction');
+    for (const more of [[], ['--yes']]) {
+      const r = p.run('backup', 'restore', old.bare, ...more);
+      expect(r.code, r.out).toBe(more.length ? 0 : 1);
+      expect(r.out).toContain('project/notes/a.md (notes here is a link to another place)');
+      expect(r.out).toContain('project/notes/deep/b.md (notes here is a link to another place)');
+      expect(r.out).toContain('project/drafts/sub/c.md (drafts/sub here is a link to another place)');
+      expect(r.out).toMatch(/chosen folders written into the project: drafts \(1 file\)\./);
+    }
+    expect(p.queue().tasks.map((t: Any) => t.id)).toEqual(OLD_TASKS().map((t) => t.id));
+    expect(fs.readFileSync(path.join(p.repo, 'drafts', 'd.md'), 'utf8')).toBe('from the backup\n');
+    expect(fs.readdirSync(drive)).toEqual([]);
   });
 
   it('the time in the manifest is printed as a time, never as the text the repo holds', () => {

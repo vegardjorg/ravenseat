@@ -17,7 +17,7 @@ const { parseJson } = require('../../lib/stateFile.js');
 
 /** How long the look for gh on PATH is kept: the state is read every few seconds. */
 const GH_MS = 5 * 60_000;
-const EMPTY = { on: false, problem: null, remote: null, everyHours: null, running: false, nextTry: null, lastTry: null, lastSuccess: null, result: null, failure: null, leftOut: [], masked: [], files: null, size: null, large: false };
+const EMPTY = { on: false, problem: null, remote: null, everyHours: null, folders: [], running: false, nextTry: null, lastTry: null, lastSuccess: null, result: null, failure: null, leftOut: [], masked: [], files: null, size: null, large: false };
 
 /** Why the saved results cannot be read, or null. lib/backup.js reads such a file as none, which would look like a new backup. */
 function stateProblem(folder) {
