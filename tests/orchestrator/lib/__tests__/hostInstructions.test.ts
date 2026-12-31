@@ -248,7 +248,7 @@ describe('approvals and the board (acceptance 4)', () => {
   it.each(['codex', 'antigravity'] as const)('%s: says how another branch is sent on the owner\'s word (PUSH-DOCS-2)', (client) => {
     const part = flat(section(texts()[client], 'Approvals'));
     expect(part).toContain('In `push.mode` `owner` (the default) their word that names another branch, or their yes to your question that names it, sends that branch once');
-    expect(part).toContain('A branch in `push.allowBranches` goes on any "push", also again after a CI fix, and also when that word names another branch');
+    expect(part).toContain('A branch in `push.allowBranches` goes on any "push" under 24 hours old, also again after a CI fix, and also when that word names another branch');
     expect(part).not.toContain('is refused with their word too');
   });
 });
