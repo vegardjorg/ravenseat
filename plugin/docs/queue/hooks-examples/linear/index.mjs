@@ -187,7 +187,7 @@ export async function gql(ctx, query, variables) {
   const login = res.status === 401 || is('authenticationerror');
   // Forbidden without that can be about one issue only, such as one in a team the key may not change.
   if (login || res.status === 403 || is('forbidden')) throw new Quiet(`Linear refused the key: ${ENV_KEY} is wrong, has expired or may not do this`, { stop: true, one: !login });
-  // Only its text says so: its code, INPUT_ERROR, is that of every wrong input.
+  // By the text, not yet tried against the real Linear. With another text the task waits: that never gives a second issue.
   const gone = res.status < 500 && errors.some((x) => /^Entity not found\b/i.test(String(x?.message ?? '')));
   if (!res.ok) throw new Quiet(`Linear answered HTTP ${res.status}`, { stop: res.status >= 500, one: true, gone });
   if (errors.length) throw new Quiet('Linear answered with an error', { gone });
