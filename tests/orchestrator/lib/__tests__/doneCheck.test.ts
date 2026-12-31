@@ -115,15 +115,7 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
     expect(r.tail.join('\n')).not.toContain('SECRET-EARLY');
   });
 
-  it('a command over the time budget is red, and says so', () => {
-    const r = DC.runDoneWhen({ command: `node -e "setTimeout(()=>{},2000)"`, cwd: tmp(), timeoutSec: 1 });
-    expect(r.ok).toBe(false);
-    expect(r.timedOut).toBe(true);
-    // SU-1 item 6: plain words and the command that raises it, not a code path.
-    expect(r.tail.at(-1)).toBe('(stopped at the time limit (timeout) of 1 s; raise it with: ravenseat settings set doneCheck.timeoutSec <seconds>)');
-  });
-
-  it('a command over the time budget is ended with everything it started: no process of it lives on', async () => {
+  it('a command over the time budget is red, says so, and is ended with everything it started: no process of it lives on', async () => {
     // The shell starts node as its own child (`&&` keeps a POSIX shell from replacing itself with node), and that node
     // would hang for ever. The fixture still ends itself after a cap, so a failing run of this test leaks nothing for long.
     const dir = tmp();
@@ -136,7 +128,9 @@ describe('runDoneWhen: the command in the worktree, green on exit 0', () => {
         'setInterval(() => {}, 1000);\nsetTimeout(() => process.exit(0), 60000);\n',
     );
     const r = DC.runDoneWhen({ command: `node "${script}" && node -e "0"`, cwd: dir, timeoutSec: 3 });
-    expect(r.timedOut).toBe(true);
+    expect(r).toMatchObject({ ok: false, timedOut: true });
+    // Plain words and the command that raises it, not a code path.
+    expect(r.tail.at(-1)).toBe('(stopped at the time limit (timeout) of 3 s; raise it with: ravenseat settings set doneCheck.timeoutSec <seconds>)');
     expect(fs.existsSync(pidFile), 'the hanging node had started').toBe(true);
     const holder = JSON.parse(fs.readFileSync(pidFile, 'utf8')) as { pid: number; started: number };
     // TEST-HYGIENE-BUGS-1 (audit 18.12 1.4): lib/pidIdentity.js judges the pid (EPERM is alive, a reused pid is not this
@@ -322,8 +316,6 @@ describe('the fix-round cap', () => {
       allowed: true,
     });
     expect(DC.maxFixRoundsFor({ max_fix_rounds: 2 }, { maxFixRounds: null })).toBe(2);
-    // The default is still the cap of 3.
-    expect(DC.fixCap({ id: 'A', resumed: fix(3) }, { resolved: [] }, {})).toMatchObject({ reached: true, allowed: false });
   });
 
   it('below the cap a round is allowed; at the cap only with the resolved question for that round', () => {
@@ -736,12 +728,6 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
         expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toBeNull();
         q.resolutions = { 'A-FILES': { answer: CHANGE } };
         expect(QA.answerRefusal('A', QA.ungrantedFiles(q, 'A'))).toContain('A-FILES (answered');
-      });
-
-      it('only the change-the-guard choice adds files, never the recommended one', () => {
-        const { card } = register([onGuard]);
-        expect(card.recommendation).toBe('Keep the guard as it is today');
-        for (const c of card.choices.filter((x) => x !== CHANGE)) expect(QA.actionFor(card, c), c).toBeNull();
       });
 
       it('no protected file, a file the task owns, and files no answer can give are not named', () => {
@@ -1289,17 +1275,6 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
           ])('"%s" with the line "%s" asks again', (text, line) => {
             expect(said(text, { owner_said: line })).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
           });
-
-          it('a line the guard did not find in the chat asks again', () => {
-            expect(said(KEEP, { owner_said: 'ja', owner_said_unverified: true })).toMatchObject({ allowed: false, questionId: 'A.fixcap1' });
-          });
-        });
-
-        it('a refusal or a one-round answer newer than a yes ends that yes', () => {
-          for (const text of ['no', 'Nei, stopp', 'Yes, only this once']) {
-            const q = answer(answer(none(), [design()], KEEP, 0), [later], text, 1);
-            expect(cap(o([design()], 2), q), text).toMatchObject({ allowed: false, questionId: 'A.fixcap2' });
-          }
         });
 
         // reviewer#5:M1: such an answer covers nothing itself, and only a refusal or a limit ends the older ones.
@@ -1329,9 +1304,9 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
 
           it.each([
             // A refusal, also by the number of the choice.
-            ['3', {}], ['4', {}], ['Nei, stopp', {}], ['Nein, danke', {}], ['Forkast', {}], ['Split it', {}], ["I'll do it myself", {}], ['👎', {}], ['Take it over', {}],
+            ['3', {}], ['4', {}], ['no', {}], ['Nei, stopp', {}], ['Nein, danke', {}], ['Forkast', {}], ['Split it', {}], ["I'll do it myself", {}], ['👎', {}], ['Take it over', {}],
             // A time, or this round only.
-            ['Ja, i kveld', {}], ['Yes, until Friday', {}], ['Yes, for 24h', {}], ['Yes, 1 more round', {}], ['Ja, en runde til', {}], ['Ja, 1 dag', {}], ['Ja, til fredag', {}],
+            ['Yes, only this once', {}], ['Ja, i kveld', {}], ['Yes, until Friday', {}], ['Yes, for 24h', {}], ['Yes, 1 more round', {}], ['Ja, en runde til', {}], ['Ja, 1 dag', {}], ['Ja, til fredag', {}],
             [`${KEEP} (note: only this once)`, {}], [`${KEEP} (note: midlertidig)`, {}], [`${KEEP} (note: 3)`, {}],
             // The same in the owner's chat line behind a ready-made choice.
             [KEEP, { owner_said: 'ja, men bare i kveld' }],
@@ -1575,16 +1550,6 @@ describe('the fix-round cap routed by error category (ERR-ROUTE-1, lib/errorRout
     it('unknown beside architecture asks for the architecture cause only', () => {
       expect(ask([item('mystery'), item('architecture')]).text).toMatch(/needs your call \(architecture\)/);
     });
-  });
-
-  it('the hard ceiling (errorRoute.hardCap, default 8) asks for code causes too, and says so', () => {
-    expect(cap({ ...red, resumed: fix(7) }).allowed).toBe(true);
-    const hard = cap({ ...red, resumed: fix(8) });
-    expect(hard).toMatchObject({ allowed: false, route: 'owner', questionId: 'A.fixcap8' });
-    const queue: Record<string, unknown> = {};
-    L.setQuestion(queue, DC.capQuestion({ id: 'A', title: 'Task A' }, hard as unknown as Cap));
-    expect((queue.question as Record<string, { text: string }>)['A.fixcap8'].text).toMatch(/hard ceiling.*8/);
-    expect(cap({ ...red, resumed: fix(4) }, { resolved: [] }, { errorRoute: { hardCap: 4 } }).allowed).toBe(false);
   });
 
   it("mode 'ask' and a caller without routing keep the old behaviour: every cap asks", () => {

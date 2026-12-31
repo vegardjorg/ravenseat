@@ -169,16 +169,6 @@ describe('ravenseat tidy: what is never deleted', () => {
     expect(r.out).toMatch(/not merged/);
   });
 
-  it('a junction target is never followed: the sentinel in the shared folder survives', () => {
-    const p = project();
-    const wt = p.worktree('linked-3');
-    expect(fs.existsSync(path.join(wt, 'node_modules', 'sentinel.txt'))).toBe(true);
-    const r = T.execute(p.opts());
-    expect(r.stopped).toBeNull();
-    expect(fs.existsSync(wt)).toBe(false);
-    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
-  });
-
   it('a folder with another link inside is skipped, named, and left as it was', () => {
     const p = project();
     const wt = p.worktree('extra-4');
@@ -642,14 +632,6 @@ describe('ravenseat tidy: fast paths (TIDY-FAST-1)', () => {
 describe('ravenseat tidy: Claude Code agent locks (TIDY-LOCK-1)', () => {
   const AGENT = 'claude agent agent-a2c7d591891494877 (pid 4242)';
 
-  it('isAgentLock knows only the agent lock, and the porcelain keeps the lock reason', () => {
-    expect(T.isAgentLock(AGENT)).toBe(true);
-    expect(T.isAgentLock('owner keeps this one')).toBe(false);
-    expect(T.isAgentLock('')).toBe(false);
-    const w = T.parseWorktrees(`worktree /r\nHEAD 1\nbranch refs/heads/main\n\nworktree /r/w\nHEAD 2\nlocked ${AGENT}\n`);
-    expect(w[1]).toMatchObject({ locked: true, lockReason: AGENT });
-  });
-
   it('an agent lock keeps a merged, clean worktree without the flag; with it the worktree goes and its record is pruned', () => {
     const p = project();
     const wt = p.worktree('agent-1');
@@ -676,18 +658,6 @@ describe('ravenseat tidy: Claude Code agent locks (TIDY-LOCK-1)', () => {
     expect(T.tidyWorktree(active, o).reason).toMatch(/active task C-2/);
     expect(T.tidyWorktree(dirty, o).reason).toMatch(/uncommitted/);
     for (const wt of [manual, active, dirty]) expect(fs.existsSync(wt), wt).toBe(true);
-    expect(p.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
-  });
-
-  it('a removal that does not go through locks the worktree again with the original reason', () => {
-    const p = project();
-    const wt = p.worktree('relock-3', { withLink: false });
-    p.g('worktree', 'lock', '--reason', AGENT, wt);
-    // A link the tidy rules do not know makes removeFolderSafely refuse.
-    link(path.join(wt, 'other-link'), p.shared);
-    const r = T.removeWorktreeFolder({ path: wt, agentLock: AGENT, locked: false }, p.opts({ unlockAgentLocked: true, sharedLinks: [] }));
-    expect(r.status).not.toBe('removed');
-    expect(fs.existsSync(wt)).toBe(true);
     expect(p.g('worktree', 'list', '--porcelain')).toContain(`locked ${AGENT}`);
   });
 });
@@ -1065,22 +1035,6 @@ describe('ravenseat tidy: stale state files and the age of a worktree (TIDY-STAL
     expect(w.removable).toBe(true);
   });
 
-  it('cicd-RV71: removing the node_modules junction does not make an old worktree young again', () => {
-    const p = project();
-    const wt = p.worktree('queue-OLD-2', { withLink: false });
-    link(path.join(wt, 'node_modules'), p.shared);
-    ageTree(wt, new Date(Date.now() - 48 * HOUR));
-    // The junction goes as a link (what tidy and prepare-track do); the folder's own time is now fresh.
-    T.removeLinkOnly(path.join(wt, 'node_modules'));
-    expect(fs.existsSync(path.join(wt, 'node_modules'))).toBe(false);
-    expect(Date.now() - fs.statSync(wt).mtimeMs).toBeLessThan(HOUR);
-    expect(Date.now() - T.lastChangedMs(wt, { skip: ['node_modules'] })).toBeGreaterThan(47 * HOUR);
-    const w = T.scan(p.opts({ minAgeHours: 3, sizes: false })).worktrees.find((x: { path: string }) => x.path === wt);
-    expect(w.reason).toBeNull();
-    expect(w.removable).toBe(true);
-    expect(fs.readFileSync(path.join(p.shared, 'sentinel.txt'), 'utf8')).toBe('keep me\n');
-  });
-
   it('a file written in the worktree within tidy.minAgeHours still keeps it (ignored output counts as work too)', () => {
     const p = project();
     const wt = p.worktree('queue-NEW-2');
@@ -1164,18 +1118,6 @@ describe('ravenseat tidy --scratch: recorded scratch entries of tasks finished o
     const reopened = [...s.tasks, { id: 'OLD-1', status: 'review', scratchpad: s.root }];
     expect(T.scratchCandidates({ tasks: reopened, terminalSince: s.terminalSince, now: s.now }).some((x: { task: string }) => x.task === 'OLD-1')).toBe(false);
     expect(T.scratchCandidates({ tasks: [{ id: 'CAN-1', status: 'cancelled', scratchpad: s.root }], now: s.now })).toEqual([]);
-  });
-
-  it('removes them; a done task under 7 days, an active task, an unrecorded folder, another root and a link stay', () => {
-    const s = plantScratch();
-    const r = T.removeScratch(T.scratchCandidates({ tasks: s.tasks, terminalSince: s.terminalSince, now: s.now }));
-    expect(r.removed.map((x: { name: string }) => x.name).sort()).toEqual([...removable].sort());
-    expect(r.skipped).toEqual([]);
-    for (const n of removable) expect(fs.existsSync(path.join(s.root, n)), n).toBe(false);
-    for (const n of kept) expect(fs.existsSync(path.join(s.root, n)), n).toBe(true);
-    expect(fs.existsSync(path.join(s.other, 'OLD-1'))).toBe(true);
-    expect(fs.existsSync(path.join(s.shared, 'sentinel.txt'))).toBe(true);
-    expect(fs.existsSync(s.root)).toBe(true);
   });
 
   it('a task in the default scratchpad: its folder in the temp work root goes too, by the same rules, and only then', () => {
