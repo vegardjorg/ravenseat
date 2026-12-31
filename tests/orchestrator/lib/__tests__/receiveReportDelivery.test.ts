@@ -97,6 +97,45 @@ describe('reportVerdict: the report route reads the report, not the reply (CLW-2
   });
 });
 
+describe("saidResult: the track's reply and its report name one delivery (RECEIVE-ALL-1)", () => {
+  const TIP = 'a1b2c3d4'.repeat(5);
+  const line = (status: string, n: number | null, head: string | null = TIP.slice(0, 12)) =>
+    `RESULT status=${status} branch=queue/A${head ? ` head=${head}` : ''} commits=1${n == null ? '' : ` ownerQuestions=${n}`} edge=-`;
+  const OLD = 'f'.repeat(12);
+
+  it.each([
+    ['same head: PARTIAL in the report', line('DONE', 0), line('PARTIAL', 0), 'PARTIAL', 0],
+    ['same head: PARTIAL in the reply', line('PARTIAL', 0), line('DONE', 0), 'PARTIAL', 0],
+    ['same head, one of them in full: the higher count', line('DONE', 0, TIP), line('DONE', 2), 'DONE', 2],
+    ['each is the stricter one in one field', line('PARTIAL', 0), line('DONE', 1), 'PARTIAL', 1],
+    ['a reply without a count', line('DONE', null), line('DONE', 1), 'DONE', 1],
+    ['the report is of the tip, the reply is old', line('PARTIAL', 1, OLD), line('DONE', 0), 'DONE', 0],
+    ['the reply is of the tip, the report is old', line('DONE', 0), line('PARTIAL', 1, OLD), 'DONE', 0],
+    ['neither head is the tip', line('DONE', 0, OLD), line('PARTIAL', 1, 'e'.repeat(12)), 'PARTIAL', 1],
+    ['a head too short to tell a commit', line('DONE', 0, 'a1b'), line('PARTIAL', 0, OLD), 'PARTIAL', 0],
+    ['one line without a head', line('DONE', 0), line('PARTIAL', 0, null), 'PARTIAL', 0],
+  ])('%s', async (_name, reply, reportText, status, ownerQuestions) => {
+    const { saidResult } = await receive();
+    const r = saidResult({ reply, reportText, tip: TIP, id: 'A', cli: 'rs' });
+    expect(r.result).toMatchObject({ status, ownerQuestions });
+    // The line that is stored and shown says what was recorded.
+    expect(r.result.line).toContain(`status=${status} `);
+    expect(r.result.line).toContain(`ownerQuestions=${ownerQuestions}`);
+    expect(r.note).toMatch(/^NOTE: A's reply says status=.* and track-result\.md says status=.*; .* counts: status=/);
+    expect(r.note.split('\n')).toHaveLength(1);
+  });
+
+  it('the same word twice, one source only, and a draft beside a reply: no line, and the word as it was', async () => {
+    const { saidResult } = await receive();
+    const said = (reply: string | null, reportText: string | null) => saidResult({ reply, reportText, tip: TIP, id: 'A' });
+    expect(said(line('DONE', 0, TIP), line('DONE', 0))).toMatchObject({ note: null, result: { head: TIP } });
+    expect(said(null, line('PARTIAL', 1))).toMatchObject({ note: null, result: { status: 'PARTIAL' } });
+    expect(said(line('DONE', 0), '# notes only')).toMatchObject({ note: null, result: { status: 'DONE' } });
+    expect(said(line('DONE', 0), line('TODO', 0))).toMatchObject({ note: null, result: { status: 'DONE' } });
+    expect(said(null, null)).toEqual({ note: null, result: null });
+  });
+});
+
 describe('the report delivery lines (CLW-2)', () => {
   it('the intake line names the RESULT line, its source, and says there is no gate and no merge', async () => {
     const { reportTakenLine } = await receive();

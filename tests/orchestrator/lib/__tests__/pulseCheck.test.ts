@@ -658,11 +658,11 @@ describe('RECEIVE-ALL-1: no automatic merge while a delivery is PARTIAL or the o
   const t = (id: string, o: object = {}) => ({ id, status: 'review', class: 'K', branch: `queue/${id}`, gate_check: { ok: true, tip: TIP }, ...o });
   // One task per way a question can be open; none has a block, which every path checks already.
   const queue = {
-    question: { 'Q-TRACK': { text: 'x', track: 'TRACK' }, 'Q-OLD': { text: 'x', track: 'ANSWERED' }, 'Q-LATER': { text: 'x', track: 'STAGE', after: ['STAGE'] } },
+    question: { 'Q-TRACK': { text: 'x', track: 'TRACK' }, 'Q-OLD': { text: 'x', track: 'ANSWERED' }, 'Q-LATER': { text: 'x', track: 'STAGE', after: ['STAGE'] }, 'Q-HID': { text: 'x', track: 'HIDDEN', after: ['FREE'] } },
     resolved: ['Q-OLD'],
-    tasks: [t('FREE'), t('ANSWERED', { waiting_on: ['Q-OLD'] }), t('STAGE'), t('TRACK'), t('MERGE', { merge_waiting_on: ['Q-X'] }), t('WAIT', { waiting_on: ['Q-X'] })],
+    tasks: [t('FREE'), t('ANSWERED', { waiting_on: ['Q-OLD'] }), t('STAGE'), t('TRACK'), t('MERGE', { merge_waiting_on: ['Q-X'] }), t('WAIT', { waiting_on: ['Q-X'] }), t('HIDDEN')],
   };
-  const asked = ['TRACK', 'MERGE', 'WAIT'];
+  const asked = ['TRACK', 'MERGE', 'WAIT', 'HIDDEN']; // HIDDEN: its question waits for another task, so the owner has not seen it
   const facts = async () => {
     const { withReports } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as any;
     return withReports(queue.tasks.map((task) => ({ id: task.id, task, tip: TIP, gate: null, blockCode: null })), () => [], {}, queue);
@@ -672,7 +672,7 @@ describe('RECEIVE-ALL-1: no automatic merge while a delivery is PARTIAL or the o
     const f = await facts();
     const r = BM.autoReviewed(f);
     expect(r.facts.map((c: { id: string }) => c.id)).toEqual(['FREE', 'ANSWERED', 'STAGE']);
-    expect(r.left.map((x: { reason: string }) => x.reason)).toEqual(['Q-TRACK', 'Q-X', 'Q-X'].map((q) => `it waits for the owner's answer to ${q}`));
+    expect(r.left.map((x: { reason: string }) => x.reason)).toEqual(['Q-TRACK', 'Q-X', 'Q-X', 'Q-HID'].map((q) => `it waits for the owner's answer to ${q}`));
     const run = (ids: string[], one = false) =>
       BM.autoRunRefusal({ ids, threshold: 1, known: queue.tasks.map((o) => o.id), memory: { key: BM.autoKey(ids, BASE), ...(one ? { one } : {}) }, base: BASE, ...BM.autoRunFacts(f, 'safe') });
     expect(run(['FREE', 'TRACK'])).toMatch(/^TRACK may not merge by itself: it waits for the owner's answer to Q-TRACK$/);

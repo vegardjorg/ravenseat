@@ -1466,15 +1466,20 @@ describe('AUTO-BATCH r3: the run itself (cmdAutoBatchRun, temp repos) refuses wh
     remember(ids);
     const act = path.join(path.dirname(pulse), 'pulse', 'act.mjs');
     const steps = path.join(p.folder, 'auto-steps.mjs');
+    const late = path.join(p.folder, 'late-queue.json');
+    const queueFile = path.join(p.folder, 'queue.json');
     fs.writeFileSync(
       steps,
       [
+        "import fs from 'node:fs';",
         "import { pathToFileURL } from 'node:url';",
         `const m = await import(pathToFileURL(${JSON.stringify(act)}).href);`,
         `const BM = (await import(pathToFileURL(${JSON.stringify(path.resolve(path.dirname(pulse), '..', 'lib', 'batchMerge.js'))}).href)).default;`,
         `const key = ${JSON.stringify(BM.autoKey(ids, p.g(['rev-parse', 'develop'])))};`,
         `BM.takeAutoLock(${JSON.stringify(p.folder)}, { key });`,
-        `m.autoRunSteps(${JSON.stringify(ids)}, { say: (l) => console.log(l), key });`,
+        // A queue in `late` takes the place of the real one between the plan and the first merge.
+        `const say = (l) => { console.log(l); if (l.startsWith('AUTO BATCH plan for') && fs.existsSync(${JSON.stringify(late)})) fs.copyFileSync(${JSON.stringify(late)}, ${JSON.stringify(queueFile)}); };`,
+        `m.autoRunSteps(${JSON.stringify(ids)}, { say, key });`,
         `BM.releaseAutoLock(${JSON.stringify(p.folder)});`,
         '',
       ].join('\n'),
@@ -1485,6 +1490,31 @@ describe('AUTO-BATCH r3: the run itself (cmdAutoBatchRun, temp repos) refuses wh
     expect(p.ranSteps()).toEqual([]);
     for (const id of ids) expect(p.find(id).status).toBe('review');
     await p.run('pause', '--merges', '--off', '--task', 'A');
+    // (e) RECEIVE-ALL-1: the same two moments for a delivery that became PARTIAL and for a question asked since.
+    const before = fs.readFileSync(queueFile, 'utf8');
+    const change = (file: string, f: (q: any) => void) => {
+      const q = JSON.parse(before);
+      f(q);
+      fs.writeFileSync(file, JSON.stringify(q));
+    };
+    const partial = (q: any) => Object.assign(q.tasks.find((o: any) => o.id === 'B'), { delivered_partial: true });
+    const asks = (q: any) => Object.assign(q, { question: { 'Q-B': { type: 'question', text: 'Which one?', track: 'B' } } });
+    for (const [f, why] of [[partial, 'B has a PARTIAL delivery'], [asks, "B waits for the owner's answer to Q-B"]] as const) {
+      change(queueFile, f);
+      remember(ids);
+      expect((await autoRun(ids)).out).toContain(`AUTO BATCH: ${why}. Nothing was done`);
+      expect(memoryKey()).toBeUndefined();
+      fs.writeFileSync(queueFile, before);
+      change(late, f);
+      remember(ids);
+      const r =await spawnAsync(process.execPath, [steps], { env: { ...p.env, QUEUE_STUCK_PIGGYBACK: 'off' }, cwd: p.repo, timeout: 120_000 });
+      expect(r.stdout, r.stderr).toMatch(/VERDICT: BATCH A B C D/); // the plan still had it
+      expect(r.stdout).toContain(`AUTO BATCH left ${why.replace(' ', ': ')}`);
+      expect(memoryKey()).toBeUndefined();
+      expect(p.ranSteps()).toEqual([]);
+      for (const id of ids) expect(p.find(id).status).toBe('review');
+    }
+    fs.writeFileSync(queueFile, before);
     remember(ids);
     // The control: on again, the started set on this base runs, one batch gate.
     const ok = await autoRun(ids);

@@ -42,14 +42,14 @@ const LOCK_FILE = '.lockRunOnce';
 /**
  * The owner questions of a task that have no answer: the ones it waits on (`waiting_on`, `merge_waiting_on`) and the ones
  * its own track registered. Every automatic merge asks here (`run --once`, and the pulse in cli/pulse/act.mjs); a merge by
- * hand is less strict (logic/conflicts.js mergeWaits). A question the owner cannot see yet is left out: a checkpoint after
- * this very task would wait for its merge. Pure.
+ * hand is less strict (logic/conflicts.js mergeWaits). Left out: a checkpoint after this very task, which would wait for
+ * the merge. A question hidden from the owner for any other reason counts. Pure.
  * @returns {string[]}
  */
 function unansweredQuestions(o, queue) {
-  const { registeredQuestions, questionHidden } = require('./logic/questions.js');
+  const { registeredQuestions, questionPending } = require('./logic/questions.js');
   const resolved = new Set(queue?.resolved ?? []);
-  const own = registeredQuestions(queue, o?.id, 0).registered.filter((q) => !questionHidden(queue, q));
+  const own = registeredQuestions(queue, o?.id, 0).registered.filter((q) => !questionPending(queue, q).includes(o.id));
   return [...new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...own])].filter((q) => !resolved.has(q));
 }
 
