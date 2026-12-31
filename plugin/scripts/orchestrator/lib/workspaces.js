@@ -167,4 +167,4 @@ function readWorkspaces({ exists, read, list, max = MAX_PACKAGES }) {
   return { tools, patterns, packages, total: matched.length, more: matched.length - packages.length };
 }
 
-module.exports = { MAX_PACKAGES,readWorkspaces, pnpmPatterns, packageJsonPatterns, managerOf };
+module.exports = { MAX_PACKAGES, readWorkspaces, pnpmPatterns, packageJsonPatterns, managerOf };
