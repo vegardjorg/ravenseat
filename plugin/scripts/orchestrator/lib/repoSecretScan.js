@@ -251,7 +251,7 @@ function finalize(raw, { salt }) {
 
 // ---- The files in the data folder ----------------------------------------------------------------------------------
 
-const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8')));
+const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });

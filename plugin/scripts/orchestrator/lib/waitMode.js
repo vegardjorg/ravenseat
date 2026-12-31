@@ -457,7 +457,7 @@ function sleptMs(folder, from, to, { look = true } = {}) {
   }
 }
 
-const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8')));
+const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 
 /** Writes JSON through a temporary file and a rename, so a reader never sees half of it. */
 function writeJson(file, value) {

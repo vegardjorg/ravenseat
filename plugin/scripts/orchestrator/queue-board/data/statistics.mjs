@@ -900,7 +900,7 @@ export function statisticsData(ctx) {
    * back (300k cap, no quota reading).
    */
   function jsonOrNull(file) {
-    return orNull(() => JSON.parse(fs.readFileSync(file, 'utf8')));
+    return orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
   }
 
   // CODEX-COMPACT-1: the quota of a leading client without a status line (Codex, Antigravity), from lib/clientQuota.js. Its

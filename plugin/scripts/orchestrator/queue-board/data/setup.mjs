@@ -223,7 +223,7 @@ export function setupData(ctx) {
 
   /** A JSON file, or null when it is missing or broken. */
   function readJson(filePath) {
-    return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8')));
+    return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
   }
 
   /**

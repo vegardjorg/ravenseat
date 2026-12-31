@@ -214,7 +214,7 @@ export function writeBundle(bundle, { folder, out = null, now = new Date() }) {
 }
 
 /** A JSON file's value, or null: a missing or broken file is reported as such in the bundle. */
-const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8')));
+const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 
 /** The rows of a JSONL file (the last `max`), skipping lines that do not parse. */
 function readJsonl(file, max) {

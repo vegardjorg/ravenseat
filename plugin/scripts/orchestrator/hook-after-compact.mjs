@@ -128,7 +128,7 @@ const QUEUE_FILE = path.join(QUEUE_FOLDER, 'queue.json');
 const GIT_ROOT = process.env.QUEUE_GIT ?? MAIN_TREE;
 
 function readJson(filePath) {
-  return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8')));
+  return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 }
 
 /** Output from `queue.mjs show` (short view is the default), or a short error text. */

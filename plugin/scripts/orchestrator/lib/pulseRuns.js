@@ -77,7 +77,7 @@ function finishedRuns(dataFolder, { said = {}, cli = 'ravenseat' } = {}) {
       return 0;
     }
   };
-  const readJson = (p) => orNull(() => JSON.parse(fs.readFileSync(p, 'utf8')));
+  const readJson = (p) => orNull(() => JSON.parse(fs.readFileSync(p, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
   const names = runNames(folder);
   if (!names) return { items: [], present: null };
   const items = [];

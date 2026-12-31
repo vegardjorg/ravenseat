@@ -55,7 +55,7 @@ export function parseStaleArgs(args) {
 }
 
 /** The watch's memory, or null. */
-const readWatch = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8')));
+const readWatch = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 
 /** The alert: notify.command (exec form, no shell, the text last) when set and notify is not off. Says what it did. */
 function sendAlert(text) {

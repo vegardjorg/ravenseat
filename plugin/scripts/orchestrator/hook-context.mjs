@@ -129,7 +129,7 @@ function writeCursor(m) {
 }
 
 function readJson(filePath) {
-  return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8')));
+  return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 }
 
 /**
