@@ -26,13 +26,14 @@ describe('testRoom', () => {
     expect(TR.fromDiff(diffs.join('\n'), { fixRounds })).toMatchObject({ room, use, over: use > room });
   });
 
-  it('the message fits in 8 lines and names the three largest new cases; a deleted title is listed, a moved one is not', () => {
+  it('the message fits in 8 lines and names the three largest new cases or files; a deleted title is listed, a moved one is not', () => {
     const block = (name: string, n: number) => [`it('${name}', () => {`, ...many(n, name), '});'];
     const added = [...block('small', 2), ...block('big', 60), ...block('mid', 40), ...block('third', 20)];
-    const r = TR.fromDiff(patch('src/a.test.ts', added, ["  it('gone', () => {", "it('small', () => {"]));
+    const diff = [patch('src/a.test.ts', added, ["  it('gone', () => {", "it('small', () => {"]), patch('tests/data.json', many(50))];
+    const r = TR.fromDiff(diff.join('\n'));
     const lines: string[] = TR.message(r, { stop: true });
     expect(lines.length).toBeLessThanOrEqual(8);
-    expect(lines.filter((l) => l.startsWith('  - ')).map((l) => /'(\w+)'/.exec(l)?.[1])).toEqual(['big', 'mid', 'third']);
+    expect(lines.filter((l) => l.startsWith('  - ')).map((l) => /'(\w+)'|data/.exec(l)?.slice().filter(Boolean).pop())).toEqual(['big', 'data', 'mid']);
     expect(r.deleted).toEqual([{ path: 'src/a.test.ts', name: 'gone' }]);
   });
 });

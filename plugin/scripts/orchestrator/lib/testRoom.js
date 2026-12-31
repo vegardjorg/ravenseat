@@ -101,8 +101,8 @@ function testRoom(files, { fixRounds = 0, testPaths = [] } = {}) {
   const room = Math.max(FLOOR, Math.floor(code * CODE_SHARE)) + PER_FIX_ROUND * rounds;
   return {
     room, use, code, rounds, over: use > room,
-    cases: largest(cases),
-    files: largest(perFile),
+    // A file with no new case in it (test data, a helper) is listed as a whole, so the reader sees what fills the room.
+    largest: largest([...cases, ...perFile.filter((f) => !cases.some((c) => c.path === f.path))]),
     deleted: removedTitles.filter((x) => !stillThere.includes(x.name)).map((x) => ({ path: x.path, name: clean(x.name) })),
   };
 }
@@ -122,12 +122,11 @@ const NOT_CHECKED = 'Test size: not checked (the diff or the queue could not be 
 /** What the reader sees over the room, at most 8 lines: the room and the use, what is largest, and the ways out. */
 function message(r, { stop }) {
   const rounds = r.rounds ? `, plus ${PER_FIX_ROUND} for each of its ${r.rounds} fix round(s)` : '';
-  const list = r.cases.length ? r.cases.map((c) => `  - ${c.lines} lines: '${c.name}' in ${c.path}`) : r.files.map((f) => `  - ${f.lines} lines: ${f.path}`);
   return [
     `${stop ? 'TEST SIZE' : 'WARN test size'}: this task adds ${r.use} lines of tests and has room for ${r.room} (half of its ${r.code} new code lines, but at least ${FLOOR}${rounds}).`,
     `Every line that is not blank counts, in test files and in test folders, also test data; a long line counts once per ${LINE_CHARS} characters.`,
-    `The largest new ${r.cases.length ? 'test cases' : 'test files'}:`,
-    ...list,
+    'The largest new tests:',
+    ...r.largest.map((x) => `  - ${x.lines} lines: ${x.name ? `'${x.name}' in ` : ''}${x.path}`),
     'Ways out: join cases that differ only in values into one table, drop a case nobody asked for, or remove an old test that covers the same.',
     stop ? 'The task is not received before it fits. No flag and no task field gives more room.' : 'This is only a warning; nothing stops on it.',
   ];
