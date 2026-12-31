@@ -804,7 +804,7 @@ function factsOf(o, sha) {
  * changed test file will do (FR-157, changedTest). A --round names no item, so it keeps the stem rule (FR-145).
  * In both forms a changed test (or, for a reviewer-tests finding, a docs change) closes a finding only from a commit newer
  * than the one its review covered (newerThan), and only when the commit still has the test (keptPaths; a rename to
- * another test file keeps it): a test that was there before the review, or is gone, is not the fix, unless the finding
+ * another test file keeps it): a test that was there before the review, or is gone, is not the fix, unless a LOW
  * asks to remove or join tests (removedTest). The key in the message or --fixed-elsewhere still closes it. `facts`, `run`
  * and `filesAt`: git's answers, given by the unit tests.
  * REVIEW-CLOSE-SHORT-1: the short code (L1) in the message counts as the key when one item of the task has it
@@ -1062,7 +1062,7 @@ export function changedTest(x, kept, testPaths = []) {
 }
 
 /**
- * The test file a commit removed for a finding that asks for less (lib/reviewItems.js asksForLess), or null: the
+ * The test file a commit removed for a LOW that asks for less (lib/reviewItems.js asksForLess), or null: the
  * finding's own file or the test of it, and any test file when the caller named the item with the commit (`alone`).
  * `files`: a function that gives the repo's files. Pure.
  */

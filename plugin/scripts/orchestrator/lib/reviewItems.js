@@ -85,18 +85,27 @@ const aboutTests = (x) =>
 
 const LESS_TEST =
   /(?<!\b(?:not|never|to|can|could|may|might|will|would|should|must|did|does|do)\s)\b(?:remove|delete|drop|join|merge|fold)\s+(?:[\w./-]+\s+){0,5}(?:tests?|cases?|rows?)\b|\btests?\s+to\s+(?:remove|delete|drop|join|merge)\b/i;
+// The sentence starts with the missing test, or its first clause says that one thing is untested.
 const MORE_TEST =
-  /\b(?:no|missing|without|needs?|lacks?|adds?)\s+(?:[\w-]+\s+){0,3}tests?\b|\buntested\b|\b(?:not|never)\s+(?:[\w-]+\s+)?(?:tested|covered)\b|\bno\s+(?:test\s+)?coverage\b/i;
+  /^\s*(?:there\s+(?:is|are)\s+)?(?:no|missing|add|needs?)\s+(?:[\w-]+\s+){0,3}tests?\b|^(?:(?!\b(?:and|but|so|which|that|because)\b)[^.,;:])*\b(?:is|are|has|have)\s+(?:untested|not\s+(?:tested|covered)|no\s+(?:\w+\s+)?(?:tests?|coverage))\b/i;
+// A test that was lost, or one that proves too little: another finding than a missing test.
+const LOST_TEST = /\b(?:remov(?:es|ed|al)|delet(?:es|ed|ion)|drop(?:s|ped)|skip\w*|disabl\w*|loosen\w*|relax\w*|weak\w*|lost|gone|restor\w*|no longer)\b/i;
+const WEAK_TEST = /\b(?:mislead\w*|mock\w*|stub\w*|fake\w*|prov(?:es?|ing)\s+(?:nothing|little)|would\s+(?:\w+\s+)?(?:fail|pass))\b/i;
 
-/** Does a finding about the tests ask for less: a test to remove or join? "It removes the test; restore it" does not. */
-const asksForLess = (x) => aboutTests(x) && !x.invalid && LESS_TEST.test(String(x.text ?? ''));
+/** Does a LOW about the tests ask for less: a test to remove or join, and no lost one to restore? */
+const asksForLess = (x) =>
+  x?.severity === 'L' && !x.invalid && aboutTests(x) && LESS_TEST.test(String(x.text ?? '')) && !LOST_TEST.test(String(x.text ?? ''));
 
 /**
  * Does a finding only ask for a test, as a LOW the reviewer says can wait? Such a one is closed when it is read
- * (mergeItems), never deferred or packed. One marked before-merge stays open.
+ * (mergeItems), never deferred or packed. In doubt it stays open: before-merge, another class than other or
+ * test-weakening, or a text that names a lost or weak test or one to remove.
  */
-const onlyAsksForTest = (x) =>
-  x?.severity === 'L' && !x.invalid && x.mark !== 'before-merge' && aboutTests(x) && !asksForLess(x) && MORE_TEST.test(String(x.text ?? ''));
+function onlyAsksForTest(x) {
+  if (x?.severity !== 'L' || x.invalid || x.mark === 'before-merge' || !aboutTests(x)) return false;
+  const text = String(x.text ?? '');
+  return ['other', 'test-weakening'].includes(x.class) && MORE_TEST.test(text) && ![LESS_TEST, LOST_TEST, WEAK_TEST].some((r) => r.test(text));
+}
 
 /** The worst severity a report counts, or null. */
 function worstOf(counts) {

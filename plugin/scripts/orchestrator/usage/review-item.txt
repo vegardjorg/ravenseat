@@ -21,7 +21,7 @@ node scripts/orchestrator/queue.mjs review-item <id> <item> [<item> ...] --commi
      closed, has it. After a green delta review by every chosen reviewer, merge and set done close the LOW and MEDIUM
      findings the fix round's commits name this way or by the whole key. Without any of these the plain refusal stays. A finding about the tests (test-weakening,
      or any reviewer-tests finding) closes with a commit newer than the reviewed one that adds or changes a test file,
-     or removes one when it asks to remove or join tests. A LOW that only asks for a test closes when it is recorded.
+     or removes one when it is a LOW that asks to remove or join tests. A LOW that only asks for a test closes when it is recorded.
      A green delta review of the task's recorded review (its commit and round) closes the findings it names on a line
      FIXED: <key>, <key>, whichever reviewer raised them (a report written as a file: only its own reviewer type).
      A short name with its place, FIXED: M1 (a.js:3). L1 (b.js:9), closes that reviewer's own finding when only one of
