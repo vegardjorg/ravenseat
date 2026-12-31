@@ -339,6 +339,38 @@ comes back is what was written down: tasks, questions, plans, saved decisions an
 (`ravenseat handover show`). Something you only said in the old chat is not among them. Let one chat run the queue at a
 time.
 
+### One main window, and side windows
+
+You can keep several chats open in the same project, for example one for design, one for research and one for code. Let
+one of them run the queue. The others put their results in the same queue and plan register.
+
+- **Main window:** `/ravenseat:queue`. It starts the agents, and receives, reviews and merges what they deliver. Keep it to one.
+- **Design window:** talk the idea through, then say "add it to the queue" (`/ravenseat:add-to-queue`). It adds
+  tasks, and a task can start at once, so add it when the design is settled. A settled change of about 10 minutes or less
+  is not queued: this window makes it on main right away.
+- **Research window:** `/ravenseat:plans`. It looks into a question, saves the result as a plan and commits the plan
+  document. It builds nothing. When you want it built, say "add it to the queue".
+- **Code window:** `/ravenseat:pick T-012` takes that one task and does it in this chat, in its own worktree and on its
+  own branch. When it is delivered, the main window receives and merges it. Without an id, it suggests tasks to take.
+
+These are ways to use a window, not settings: any window can do any of them. A new window tells you when another one ran
+the queue a short while ago. Say "take over the queue" there only when the old one is closed.
+
+**Two windows that edit the same file on main can overwrite each other.** They share one folder, and Ravenseat does not
+see it happen. `/ravenseat:pick` avoids it, because each picked task has its own folder. If two tasks change the same
+lines, you get a merge conflict to solve instead of lost work.
+
+To edit files on main yourself, use one window for it and keep the agents away from them:
+
+- `ravenseat pick --area "src/auth/**" --until tomorrow`: ready tasks that would change those files wait. Tasks that
+  already run go on, and it does not stop another window.
+- `ravenseat release <area id>`: ends it sooner. The answer to the first command gives you the id.
+
+Commit when you are done. A merge stops when a file is staged on main, or when the task changes a file you have not committed.
+
+A side window costs only what you use it for. A second window that runs the queue costs more and is not faster, since
+both share the same slots.
+
 ### More ways to work
 
 Other skills: `/ravenseat:pick` to take one task and do it yourself in the current chat, `/ravenseat:parallel-wave` for the full
