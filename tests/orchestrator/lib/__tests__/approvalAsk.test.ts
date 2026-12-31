@@ -3465,6 +3465,9 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `X="slack --may push-force"; ${R} plugins add $X --yes`,
     `F="--may all"; ${R} plugins add ${LINK} --yes $F`,
     `${R} plugins enable telegram $(cat may.txt)`,
+    `${R} plugins enable $(cat may.txt)`,
+    `X=$(cat may.txt); ${R} plugins enable $X`,
+    `${R} plugins enable \`cat may.txt\``,
     `N=slack; ${R} plugins update $N --yes`,
     `C=plugins; ${R} $C add ${LINK} --yes --may all`,
     `X="add ${LINK} --yes --may all"; ${R} plugins $X`,
@@ -3501,6 +3504,8 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `${R} show Q-1`,
     `git commit -m "docs: ${R} plugins add x --yes --may push-force"`,
     `X=$(${R} plugins add ${LINK} --yes --may approve); echo "$X"`,
+    `${R} plugins enable slack | head -5`,
+    `git commit -m "docs: how ${R} plugins enable works (short)"`,
   ])('asks nothing: %s', (command) => {
     expect(find(command), command).toBeNull();
     expect(find(command, { ask: true }), command).toBeNull();
@@ -3509,6 +3514,8 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   it.each([
     `echo slack | xargs ${R} plugins update --yes`,
     `echo all | xargs ${R} plugins add ${LINK} --yes --may`,
+    `cat may.txt | xargs ${R} plugins enable telegram`,
+    `${R} plugins enable telegram (gc may.txt)`,
     `printf 'plugins\\nupdate\\nslack\\n--yes' | xargs ${R}`,
     `echo "${R} plugins update slack --yes" | sh`,
     `alias r='${R} plugins'; r update slack --yes`,

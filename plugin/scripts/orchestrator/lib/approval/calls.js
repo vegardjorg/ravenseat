@@ -308,7 +308,8 @@ function pluginPowerOf(words, { line = '', held = () => [] } = {}) {
   // Its help pairs nobody (cli/hooks.mjs parseHooksArgs reads the same two words first).
   if (may(sub, ['pair']) && !built(sub) && ![target, ...rest].some((w) => w === '--help' || w === '-h')) powers.add('owner-answer');
   if (may(sub, ['add', 'update', 'enable'])) {
-    unread ||= rest.some(built);
+    // A name the shell fills in can bring --may with it. enable needs no --yes, so there it asks at once.
+    unread ||= rest.some(built) || (may(sub, ['enable']) && built(target));
     if (may(sub, ['update']) && (rest.includes('--yes') || [sub, target, ...rest].some(built))) {
       try {
         for (const w of held(built(sub) || built(target) ? null : target)) if (ASKED_POWERS.includes(w)) powers.add(w);
