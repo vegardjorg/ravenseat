@@ -1293,7 +1293,6 @@ describe('The Settings page', () => {
   const T = require('../../../../plugin/scripts/orchestrator/lib/queueBoard.js') as {
     board: (queue: unknown, option?: unknown) => any;
     settings: (queue: unknown, option?: unknown) => any[];
-    settingsGroups: (queue: unknown, option?: unknown) => any;
   };
   const PR = require('../../../../plugin/scripts/orchestrator/lib/queueProposals.js');
   const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.js');
@@ -1400,7 +1399,7 @@ describe('The Settings page', () => {
               ok: true,
               mode: 'full',
               field: T.settings(queue, { migrations: false, mode: 'full' }),
-              registry: T.settingsGroups(queue, { config, migrations: false }),
+              registry: SV.settingsView({ config, queue, migrations: false }),
               usageToday: 0,
               night: { active: false },
               setup: { rules: [], rulesSource: 'docs/orchestration.md' },

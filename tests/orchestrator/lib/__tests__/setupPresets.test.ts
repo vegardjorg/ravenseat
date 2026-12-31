@@ -19,13 +19,10 @@ const R = require('../../../../plugin/scripts/orchestrator/lib/settingsRegistry.
 
 describe('preset keys', () => {
   it('every key a preset names exists in the settings registry', () => {
-    expect(SP.missingKeys()).toEqual([]);
     for (const p of Object.values(SP.PRESETS) as { values: { key: string }[] }[])
-      for (const v of p.values) expect(R.rowFor(v.key), v.key).not.toBeNull();
-  });
-
-  it('a preset key with no registry row is named (so the test above fails on a renamed key)', () => {
-    expect(SP.missingKeys({ x: { values: [{ key: 'no.such.key', value: 'on' }], next: [] } })).toEqual(['x: no.such.key']);
+      for (const v of p.values) expect(R.rowFor(v.key), v.key).toBeTruthy();
+    // A renamed key has no row, so the check above fails on it.
+    expect(R.rowFor('no.such.key')).toBeFalsy();
   });
 
   it('solo keeps the defaults and writes nothing', () => {

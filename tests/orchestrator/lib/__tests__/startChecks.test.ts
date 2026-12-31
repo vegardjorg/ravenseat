@@ -401,10 +401,8 @@ describe('ASK-LESS-1: a sentence that only describes something is no ban', () =>
     expect(banned(`Never edit ${X} on Fridays. Change ${X}. Do not name the refusal in ${X}.`)).toBe(false);
   });
 
-  it('strict reads every "do not" as before, and the files question still recommends to leave such a file out', () => {
+  it('strict reads every "do not" as before', () => {
     expect(banned(`Do not print ${X}.`, { strict: true })).toBe(true);
-    const q = SC.filesQuestion({ id: 'T1', mission: 'Do not print config/secrets.json.' }, ['config/secrets.json']);
-    expect(q.question.recommendation).toBe(q.question.choices[1]);
   });
 });
 

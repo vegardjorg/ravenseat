@@ -2,7 +2,7 @@
 // readGuardFailClosed.test.ts: SEC-EASE-3A (owner 17.12, "As recommend" on SEC-EASE-3). The read guard fails closed
 // whatever guards.onHookFailure says (a broken read guard must not let a private file reach an agent); the push and
 // write guards follow the setting. Pure functions of lib/hookFailure.js: the onFailure value a vendored install gets
-// (applyOnFailure, which setup writes) and the setting a guard's own error and timer paths read (settingFor).
+// (applyOnFailure, which setup writes) and what each guard gets for a config object (settingOf, wantFor, FAIL_CLOSED).
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -49,11 +49,12 @@ describe('guards.onHookFailure allow (acceptance 1 and 2)', () => {
     expect(byScript(h)).toEqual({ 'hook-push-guard.mjs': 'continue', 'hook-write-guard.mjs': 'continue', 'hook-read-guard.mjs': 'block' });
   });
 
-  it("the guards' own error and timer paths: the read guard reads block, push and write read allow", () => {
-    const cfg = { guards: { onHookFailure: 'allow' } };
-    expect(HF.settingFor('hook-read-guard.mjs', cfg)).toBe('block');
-    expect(HF.settingFor('hook-push-guard.mjs', cfg)).toBe('allow');
-    expect(HF.settingFor('hook-write-guard.mjs', cfg)).toBe('allow');
+  it('from a config with allow: the read guard blocks, push and write continue', () => {
+    const setting = HF.settingOf({ guards: { onHookFailure: 'allow' } });
+    expect(setting).toBe('allow');
+    expect(HF.wantFor('hook-read-guard.mjs', setting)).toBe('block');
+    expect(HF.wantFor('hook-push-guard.mjs', setting)).toBe('continue');
+    expect(HF.wantFor('hook-write-guard.mjs', setting)).toBe('continue');
     expect(HF.FAIL_CLOSED).toEqual(['hook-read-guard.mjs']);
   });
 
@@ -116,13 +117,13 @@ describe('guards.onHookFailure block (acceptance 2)', () => {
     const h = installed('continue');
     expect(HF.applyOnFailure(h, 'block')).toEqual(['hook-push-guard.mjs', 'hook-read-guard.mjs', 'hook-write-guard.mjs']);
     expect(Object.values(byScript(h))).toEqual(['block', 'block', 'block']);
-    for (const s of HF.GUARD_SCRIPTS) expect(HF.settingFor(s, { guards: { onHookFailure: 'block' } }), s).toBe('block');
+    for (const s of HF.GUARD_SCRIPTS) expect(HF.wantFor(s, HF.settingOf({ guards: { onHookFailure: 'block' } })), s).toBe('block');
   });
 
   it('a missing or unknown setting reads as block for every guard', () => {
     for (const s of HF.GUARD_SCRIPTS) {
-      expect(HF.settingFor(s, {}), s).toBe('block');
-      expect(HF.settingFor(s, { guards: { onHookFailure: 'continue' } }), s).toBe('block');
+      expect(HF.wantFor(s, HF.settingOf({})), s).toBe('block');
+      expect(HF.wantFor(s, HF.settingOf({ guards: { onHookFailure: 'continue' } })), s).toBe('block');
     }
   });
 });

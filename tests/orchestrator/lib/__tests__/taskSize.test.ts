@@ -86,8 +86,4 @@ describe('linesPerContentMin', () => {
     expect(S.linesPerContentMin({ diff_lines: 100 })).toBeNull();
     expect(S.linesPerContentMin({ diff_lines: 100, content_min: 0 })).toBeNull();
   });
-
-  it('exports the review threshold', () => {
-    expect(S.ROUND_RISK_RATE).toBe(10);
-  });
 });

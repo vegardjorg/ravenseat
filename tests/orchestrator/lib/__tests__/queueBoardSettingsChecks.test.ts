@@ -86,7 +86,7 @@ describe('UXD-5 Settings: four balanced tabs and one Diagnostics & config file f
     expect(parts).not.toContain('help');
     expect(parts.filter((p: string) => p === 'demo')).toHaveLength(1);
     const draw = code(part(SETTINGS, 'drawSettings'));
-    expect(draw).not.toMatch(/helpSection\(\)|demoSettingsSection\(\)/);
+    expect(draw).not.toMatch(/demoSettingsSection\(\)/);
     expect(draw).toMatch(/settingsHelpButton\(\)/);
     expect(part(SETTINGS, 'settingsHelpButton')).toMatch(/id: 'settings-open-help'/);
   });

@@ -25,7 +25,6 @@ const TE = require('../../../../plugin/scripts/orchestrator/lib/queueTaskEdit.js
   cancelError: (o: Task | undefined) => string | null;
   cancelTask: (o: Task, option?: { remark?: string | null; now?: string }) => { error: string | null };
   cancelRemark: (reason: unknown, option?: { declined?: boolean }) => string;
-  cliCancelHint: (o: Task) => string | null;
   editFields: (form: unknown) => { error: string[]; field: Record<string, unknown> };
   editPlan: (queue: unknown, id: string, form: unknown) => { error: string[]; field?: Record<string, unknown> };
   formFiles: (x: unknown, max?: number) => { files: string[]; error: string[] };
@@ -91,7 +90,6 @@ describe('queue.mjs: a JSON file the user saved', () => {
     [['plan', 'prioritize-many', '--file', 'FILE'], []],
     [['plan', 'capture', '--file', 'FILE'], { title: 'An idea' }],
     [['plan', 'propose', 'PL-1', '--file', 'FILE'], {}],
-    [['plan', 'doc', 'new', '--file', 'FILE'], []],
     [['question', '--file', 'FILE'], {}],
     [['follow', 'add', '--file', 'FILE'], {}],
   ];
@@ -290,12 +288,6 @@ describe('the rules (pure)', () => {
     expect(TE.cancelRemark('', { declined: true })).toBe('declined');
     expect(TE.cancelRemark(undefined)).toBe('cancelled');
     expect(TE.cancelRemark('a\nb')).toBe('cancelled: a b');
-  });
-
-  it('the CLI hint is for running, picked and review only', () => {
-    expect(TE.cliCancelHint(task('A', 'running'))).toContain('ravenseat set A cancelled --remark');
-    expect(TE.cliCancelHint(task('A', 'review'))).toContain('ravenseat set A cancelled');
-    expect(TE.cliCancelHint(task('A', 'waiting'))).toBeNull();
   });
 
   it('editFields: value 1-10, content minutes 1-1000, class K/D/D+/U; empty fields are left as they are', () => {
