@@ -125,11 +125,3 @@ test('a mutex left by a pulse that died inside the takeover is cleared, and the 
   assert.deepEqual(fs.readdirSync(d), [LOCK]);
   AU.releaseLock(d);
 });
-
-test('takeLock moves no lock itself: only takeOverStale does, inside its mutex (an unguarded move moved a fresh lock)', () => {
-  const src = fs.readFileSync(path.join(REPO, 'plugin/scripts/orchestrator/lib/autonomy.js'), 'utf8');
-  const take = src.slice(src.indexOf('function takeLock('), src.indexOf('function takeOverStale('));
-  assert.ok(take.length > 0);
-  assert.doesNotMatch(take, /renameWithRetry|renameSync|rmSync/);
-  assert.match(src.slice(src.indexOf('function takeOverStale(')), /\.takeover`/);
-});

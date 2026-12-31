@@ -621,6 +621,23 @@ describe('hook-read-guard.mjs: guards.secretReads covers Read tool calls (3.2)',
     expect(readProject({ guards: { secretReads: 'block' } }).run('.env', null).decision).toBeNull();
   }, 30_000);
 
+  // The hook turns the throw into a deny (writeGuardFailClosed.test.ts), so block mode must not swallow it.
+  it('an error in the file rule: block mode throws (fails closed), log mode lets the read go on', async () => {
+    const { decideRead } = (await import('../../../../plugin/scripts/orchestrator/hook-read-guard.mjs')) as unknown as { decideRead: (input: object, ctx: object) => unknown };
+    const root = path.join(os.tmpdir(), 'ravenseat-secretreads-none');
+    const ask = (mode: string) => decideRead({ cwd: root, tool: { name: 'Read', input: { file_path: path.join(root, 'a.txt') } } }, { config: () => ({ root, guards: { secretReads: mode } }), dataFolder: () => root });
+    const fileRule = SR.fileRule;
+    SR.fileRule = () => {
+      throw new TypeError('broken rule');
+    };
+    try {
+      expect(() => ask('block')).toThrow('broken rule');
+      expect(ask('log')).toBeNull();
+    } finally {
+      SR.fileRule = fileRule;
+    }
+  });
+
   it('globRule catches .env and key globs while ignoring templates and code globs', () => {
     expect(SR.globRule('.env')).toBe('env-file-read');
     expect(SR.globRule('**/.env*')).toBe('env-file-read');

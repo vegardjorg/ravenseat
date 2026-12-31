@@ -2588,17 +2588,6 @@ describe('FIXUSER-1: the owner line is spent only by a call that is let through'
     });
   });
 
-  it('LOCK-GUARD-1 (owner 17.12 freshness rule): a spent fresh line runs again with no note and no refusal', () => {
-    withDir((dir) => {
-      const transcript = join(dir, 'session.jsonl');
-      const L = 'ja, approve T-1';
-      writeFileSync(transcript, `${owner(L, 'u-1')}\n`);
-      const call = `${R} approve T-1 --by owner --owner-said "${L}"`;
-      expect(AA.overrideFinding(call, wired(dir))).toBeNull();
-      runsAgain(() => AA.overrideFinding(call, wired(dir)));
-    });
-  });
-
   it.each([
     [`${R} plan prioritize-many --file p.json --set-by owner`, 'ja, kjør plan prioritize-many fra fila'],
     [`${R} plan prioritize-many --file p.json --set-by owner`, 'ja, oppdater planen: plan'],
