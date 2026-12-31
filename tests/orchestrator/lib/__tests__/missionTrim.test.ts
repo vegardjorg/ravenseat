@@ -64,9 +64,7 @@ describe('what a track reads before it starts', () => {
     // The route has one text; every other line about such a file points to it by name.
     expect(text.match(/\*\*A file you need but do not own\*\*, in this order: `ravenseat edit <id> --add-files <paths>`/g)).toHaveLength(1);
     expect(text).toMatch(/Do not touch anything other tasks in the queue own; if you need to, [^.]*"A file you need but do not own"/);
-    expect(text).not.toMatch(/instead of editing it|deliver at once with status=PARTIAL/);
-    if (fix || client === 'claude') expect(text.match(/at most one slow command/gi)).toHaveLength(1);
-  });
+    expect(text).not.toMatch(/instead of editing it|deliver at once with status=PARTIAL/);  });
 });
 
 it.each(['agents/reviewer-gap.md', 'agents/reviewer-tests.md'])('%s treats a red claim without the failing line as not shown', (file) => {

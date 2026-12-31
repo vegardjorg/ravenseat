@@ -159,10 +159,9 @@ yourself<CLIENT_EVIDENCE_GUARD>.
 <OWNERSHIP>
 
 - Change only what you own. **A file you need but do not own**, in this order: `ravenseat edit <id> --add-files <paths>`.
-  Refused because another task or a hotspot has it: one `WIRE <file> | <anchor and the exact line to add>` line per
-  change in `wire` in `judgement.json`. Refused with `For the owner` (hooks, settings, agents, CI): never a `WIRE` line,
-  but an owner question that names the file (`--category technical --action`). You cannot deliver without it:
-  status=PARTIAL. Never edit it.
+  Held by another task: one `WIRE <file> | <anchor and the exact line to add>` line per change in `wire` in `judgement.json`.
+  Refused `For the owner` (hooks, settings, agents, CI): never `WIRE`, but status=PARTIAL and an owner question that
+  names the file (`--category technical --action`). Never edit it.
 - A hotspot (`hotspots` in queue.config.json) always takes the `WIRE` line, unless your task has it in `hotspot_patch`.
 <!-- class: K D D+ -->
 <!-- when: !fix -->
