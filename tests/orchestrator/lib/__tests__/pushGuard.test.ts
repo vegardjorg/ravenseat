@@ -1823,7 +1823,7 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       const reason = (c: string) => assess(c, { ...STD, ...RELAXED })?.reason;
       expect(reason(`${R} ${name} test after.merge`)).toMatch(/runs the user's hooks/);
       expect(reason(`${R} ${name} enable commitlint`)).toMatch(/writes queue\.config\.json/);
-      for (const c of [`${R} ${name} enable commitlint`, `${R} ${name} enable commitlint --block`, `${R} ${name} disable commitlint`, `${R} ${name} list enable`, `${R} ${name} en${String.fromCharCode(92)}able x`, `${R} ${name} test after.merge`])
+      for (const c of [`${R} ${name} enable commitlint`, `${R} ${name} enable commitlint --block`, `${R} ${name} enable commitlint --may approve`, `${R} ${name} enable team --decides order --yes`, `${R} ${name} disable commitlint`, `${R} ${name} list enable`, `${R} ${name} en${String.fromCharCode(92)}able x`, `${R} ${name} test after.merge`])
         for (const ctx of [TRACK, RELAXED]) expect(answer(c, ctx), c).toBe('deny queue-command');
       // The owner's own session is not a queue agent.
       expect(answer(`${R} ${name} enable commitlint`, { agentType: null, branch: STD.baseBranch, tool: 'Bash' })).toBeNull();
@@ -1840,7 +1840,7 @@ describe('FR-7: queue agents may run the read-only queue commands', () => {
       const parts = fs.readFileSync(path.join(orch, 'cli', module), 'utf8').split(/^(?=(?:export )?(?:async )?function )/m);
       // The config path given to the start of a backup (lib/backup.js startDue) is only read there: it is copied.
       const fns = parts.map((text) => ({ name: /^(?:export )?(?:async )?function (\w+)/.exec(text)?.[1] ?? '', text: text.replace(/\.startDue\(\{.*\}\)/g, '') })).filter((f) => f.name);
-      const found = new Set(fns.filter((f) => /\bconfigFile\b/.test(f.text) && /\b(?:writeFileSync|writeText|writeConfigAtomic|writeMode|enableSample)\(/.test(f.text)).map((f) => f.name));
+      const found = new Set(fns.filter((f) => /\bconfigFile\b/.test(f.text) && /\b(?:writeFileSync|writeText|writeConfigAtomic|writeMode|enableSample|turnOn)\(/.test(f.text)).map((f) => f.name));
       for (let size = -1; size !== found.size; ) {
         size = found.size;
         for (const f of fns) if ([...found].some((n) => n !== f.name && new RegExp(`\\b${n}\\(`).test(f.text))) found.add(f.name);

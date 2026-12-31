@@ -120,9 +120,11 @@ const wholeWord = (words, before = '') => new RegExp(`(?:^|[\\s({\\[,;&|=${befor
 const POWER_WORDS = {
   cli: wholeWord(`(?:${NAMES.CLI_PATTERN})(?:\\.mjs|\\.cmd)?|queue\\.mjs`, '\\\\/'),
   name: wholeWord('plugins|hooks'),
-  gives: wholeWord('update|--may'),
-  asks: wholeWord('add|update'),
+  gives: wholeWord('update|enable|--may'),
+  asks: wholeWord('add|update|enable'),
 };
+/** PowerShell's `(command)` as an argument, which the reading ends at: its words are known only at run time. Quoted text is out first. */
+const PAREN_ARG = /\b(?:plugins|hooks)\s[^;&|\n(]*(?<!\$)\(/i;
 /** A brace list glued to a word: `updat{e,}` and `--ma{y,}` make any word, so it counts as one that gives. */
 const GLUED_LIST = /[\w-]\{[^{}\s]*,[^{}\s]*\}|\{[^{}\s]*,[^{}\s]*\}[\w-]/;
 /** Programs that give the command they start a terminal: as a command word, and in any text for the names no prose has. */
@@ -219,7 +221,7 @@ function withoutDataText(text, read) {
  * PLUGIN-PUSH-1: a line that may give a plugin an ASKED_POWERS word in a part the reading cannot see into: why, as the step
  * that is missing, or null. (1) It is not read in full (SC.fullyRead), and names the CLI, plugins or hooks, and update or
  * --may: a brace list, xargs, a pipe into a shell, an alias, or a heredoc withoutDataText left in it: SC.fullyRead takes a
- * cat into a file as text, also when make or git commit on the line can run that file. (2) An add or update that something
+ * cat into a file as text, also when make or git commit on the line can run that file. (2) An add, update or enable that something
  * gives a terminal: its questions are then answered by the line, so no --yes and no --may stands in it. Whole words only, so
  * a path is none.
  */
@@ -229,8 +231,9 @@ function powerUnread(line, lineRead) {
   const has = (re) => forms.some((s) => re.test(s));
   if (!has(POWER_WORDS.cli) || !has(POWER_WORDS.name)) return null;
   const inFull = !text.includes('<<') && SC.fullyRead(text, read);
+  if (PAREN_ARG.test(text.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => (/^[\w-]*$/.test(a ?? b) ? (a ?? b) : 'Q')))) return 'write each word out, with no command in parentheses';
   if ((has(POWER_WORDS.gives) || has(GLUED_LIST)) && !inFull && !onlyLiteralCalls(text, read)) return 'write the command out on its own line, with nothing around it';
-  if (has(POWER_WORDS.asks) && (read.commands.some((c) => TERMINALS.has(c.word)) || (TERMINAL_WORD.test(text) && !onlyLiteralCalls(text, read)))) return 'run it with no terminal around it, with --yes and each power in --may';
+  if (has(POWER_WORDS.asks) && (read.commands.some((c) => TERMINALS.has(c.word)) || (TERMINAL_WORD.test(text) && !onlyLiteralCalls(text, read)))) return 'run it with no terminal around it, with each power in --may, and --yes for add and update';
   return null;
 }
 

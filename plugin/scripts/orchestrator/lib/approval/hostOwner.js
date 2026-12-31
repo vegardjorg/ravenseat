@@ -143,6 +143,20 @@ function namesOwner(name, args) {
 }
 
 /**
+ * Does `plugins enable` ask in the terminal about a power that is the owner's to give (as the same power in --may would be)? Not
+ * when an option is its answer already. One that cannot be looked up counts as one that asks.
+ */
+function asksForPower([, plugin = '', ...rest], config) {
+  if (!plugin || rest.some((x) => ['--may', '--decides', '--help', '-h'].includes(x))) return false;
+  try {
+    const asked = require('../pluginFetch.js').askedAtEnable(plugin, config, config.root);
+    return pluginPowerOf(['plugins', 'enable', plugin, '--may', asked.join(',')]) !== null;
+  } catch {
+    return true; // error-ignored: fail closed
+  }
+}
+
+/**
  * What in one call is the owner's to say, as words for the refusal (never a value's free text), or null.
  * @param {{ name?: string, args?: string[], config?: object, queue?: () => object,
  *   interactive?: boolean }} call name: the command word; args: the words after it, without --owner-said; config: the
@@ -166,6 +180,7 @@ function ownerCallOf({ name = '', args = [], config = {}, queue, interactive = f
   if (power) return `${name} ${power.sub} with ${power.powers.join(', ') || 'a power that cannot be read'}`;
   // Without --yes, add and update ask for the powers in the terminal, which an agent can also have.
   if (interactive && ['plugins', 'hooks'].includes(name) && ['add', 'update'].includes(args[0]) && !args.includes('--yes')) return `${name} ${args[0]}, which asks for the plugin's powers`;
+  if (interactive && ['plugins', 'hooks'].includes(name) && args[0] === 'enable' && asksForPower(args, config)) return `${name} enable, which asks for the plugin's powers`;
   if (name === 'settings' && weakensGuard(args, { config, queue })) return `settings set ${args[1]}, which weakens a guard`;
   return namesOwner(name, args);
 }

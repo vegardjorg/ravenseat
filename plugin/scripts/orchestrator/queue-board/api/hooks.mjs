@@ -279,7 +279,7 @@ export function hooksToggle(b, { root, configFile, write, sampleDir = HC.SAMPLE_
   if (block && !s.blockable) return no(`${name} never blocks`);
   const opts = { root, configFile, sampleDir, ...(write ? { write } : {}) };
   const r = b.on ? HC.enableSample(name, { ...opts, block }) : HC.disableSample(name, opts);
-  const message = r.lines.join('\n');
+  const message = [...r.lines, ...(b.on && r.code === 0 ? PF.placeLines(name, { root, configFile }) : [])].join('\n');
   return r.code === 0
     ? { status: 200, answer: { ok: true, message } }
     : { status: r.code === 2 ? 400 : 409, answer: { ok: false, message } };
@@ -545,7 +545,8 @@ function switchPlugin(b, on, { root, configFile }) {
   if (b.block != null && typeof b.block !== 'boolean') return bad('block must be true or false');
   const { write, notes } = PF.switchWriter(b.name, on, { root, configFile });
   const r = on ? HC.enableSample(b.name, { root, configFile, write, block: b.block === true }) : HC.disableSample(b.name, { root, configFile, write });
-  const message = [...r.lines, ...(r.code === 0 ? notes : [])].join('\n');
+  // The board asks about no place, so its answer names the command that gives one.
+  const message = [...r.lines, ...(r.code === 0 ? notes : []), ...(on && r.code === 0 ? PF.placeLines(b.name, { root, configFile }) : [])].join('\n');
   return { status: r.code === 0 ? 200 : r.code === 2 ? 400 : 409, answer: { ok: r.code === 0, message } };
 }
 

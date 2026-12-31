@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { cmdHooks, hooksMain } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
-import { pluginAction } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
+import { hooksToggle, pluginAction } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -1425,7 +1425,7 @@ describe('an update says which option it did not use', () => {
     const no = await cli(p, ['update', NAME, '--yes', '--may', 'push,answer'], oneCommit(m));
     expect(no.code).toBe(1);
     expect(no.text).toMatch(/up to date/);
-    expect(no.text).toMatch(/--may push was not used: .*answered no/);
+    expect(no.text).toMatch(/--may push was not used: .*answered no.*\(ravenseat plugins enable slack-merged --may push gives it\)/);
     expect(no.text).toMatch(/--may answer was not used: the plugin does not ask for it/);
     expect(readConfig(p).plugins[NAME].may).toEqual(['approve']);
     const has = await cli(p, ['update', NAME, '--yes', '--may', 'approve'], oneCommit(m));
@@ -1444,6 +1444,299 @@ describe('an update says which option it did not use', () => {
     expect(mine.text).toMatch(/--discard-edits was not used: there is no new version.*still there/);
     expect(fs.readFileSync(path.join(pluginDir(p), 'index.mjs'), 'utf8')).toBe('// mine\n');
     expect((await cli(p, ['update', NAME], oneCommit(m))).text).not.toMatch(/not used/);
+  });
+});
+
+// PLUG-POWER-1: the power and the place come with enable and pair, and only what the user said yes to.
+describe('enable gives a plugin its powers and its place', () => {
+  const wants = ['approve', { power: 'push', why: 'to publish' }, 'push-force', 'fly'];
+  /** A plugin folder the user made; it has no record. */
+  const own = (manifest: Any = { ...base, wants }, config?: Any) => {
+    const p = project(config);
+    fs.mkdirSync(pluginDir(p, manifest.name), { recursive: true });
+    for (const [rel, text] of Object.entries(treeOf(manifest))) fs.writeFileSync(path.join(pluginDir(p, manifest.name), rel), text as string);
+    return p;
+  };
+  const mayNow = (p: Any, event = 'after.merge') => readConfig(p).hooks?.[event]?.[0]?.may ?? [];
+  const closed = [null] as Any;
+
+  it.each([
+    ['Enter gives the ticked ones', '', ['approve', 'push']],
+    ['a number takes one away', '1', ['push']],
+    ['all numbers give nothing, and it is on', '1,2,3', []],
+    ['push-force only by its own +', '1,2,+3', ['push-force']],
+  ])('in a terminal: %s', async (_what, answer, may) => {
+    const p = own();
+    const r = await cli(p, ['enable', NAME], null, [answer]);
+    expect(r.code, r.text).toBe(0);
+    expect(r.asked).toHaveLength(1);
+    expect(r.text).toMatch(/\[x\].*push: .*\n?/);
+    expect(readConfig(p).hooks['after.merge']).toHaveLength(1);
+    expect(mayNow(p)).toEqual(may);
+  });
+
+  it.each([
+    ['a number that is not in the list', ['9']],
+    ['a word', ['yes']],
+    ['a closed input', closed],
+  ])('in a terminal: %s changes nothing', async (_what, answers) => {
+    const p = own();
+    const before = fs.readFileSync(p.configFile, 'utf8');
+    const r = await cli(p, ['enable', NAME], null, answers);
+    expect(r.code).toBe(1);
+    expect(r.text).toMatch(/Nothing was changed/);
+    expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+  });
+
+  it('asks nothing when --may is the answer, or when it has all it asks for', async () => {
+    const p = own({ ...base, wants: ['push'] });
+    expect(await cli(p, ['enable', NAME, '--may', 'push'], null, [])).toMatchObject({ code: 0, asked: [] });
+    expect(mayNow(p)).toEqual(['push']);
+    expect(await cli(p, ['enable', NAME], null, [])).toMatchObject({ code: 0, asked: [] });
+    expect(mayNow(p)).toEqual(['push']);
+  });
+
+  it('without a terminal: none is given without --may, and the output has the whole command', async () => {
+    const p = own();
+    const r = await cli(p, ['enable', NAME], null);
+    expect(r).toMatchObject({ code: 0, asked: [] });
+    expect(mayNow(p)).toEqual([]);
+    expect(r.text).toContain(`ravenseat plugins enable ${NAME} --may approve,push,push-force`);
+    const one = await cli(p, ['enable', NAME, '--may', 'push', '--by', 'owner'], null);
+    expect(one.code, one.text).toBe(0);
+    expect(mayNow(p)).toEqual(['push']);
+    expect(one.text).toContain(`ravenseat plugins enable ${NAME} --may approve,push-force`);
+  });
+
+  it.each([
+    [['--may', 'push', '--may', 'approve'], ['approve', 'push']],
+    [['--may', 'push,push-force'], ['push', 'push-force']],
+  ])('%j gives exactly those', async (args, may) => {
+    const p = own();
+    expect((await cli(p, ['enable', NAME, ...args], null)).code).toBe(0);
+    expect([...mayNow(p)].sort()).toEqual(may);
+  });
+
+  it.each([
+    [['--may', 'queue'], 1],
+    [['--may', 'push,owner-answer'], 1],
+    [['--may', 'all'], 1],
+    [['--may', 'fly'], 1],
+    [['--may'], 2],
+    [['--may', '--block'], 2],
+    [['--may', 'push', '--by', 'claude'], 2],
+    [['--yes'], 2],
+    [['--decides', 'launch'], 2],
+    [['--decides', 'order'], 1],
+  ])('%j is refused and changes nothing', async (args, code) => {
+    for (const answers of [null, ['']]) {
+      const p = own();
+      const before = fs.readFileSync(p.configFile, 'utf8');
+      const r = await cli(p, ['enable', NAME, ...args], null, answers);
+      expect(r.code, r.text).toBe(code);
+      expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+    }
+  });
+
+  it('a track is refused with the new options too, and so is a plugin', async () => {
+    const p = own();
+    const before = fs.readFileSync(p.configFile, 'utf8');
+    const PA = require(`${LIB}/pluginActions.js`);
+    const hooks = { 'after.merge': [{ plugin: NAME, cmd: ['node', `.ravenseat/hooks/${NAME}/index.mjs`], may: ['all'] }] };
+    for (const more of [[], ['--may', 'push'], ['--may', 'push', '--by', 'owner'], ['--decides', 'order', '--yes']]) {
+      const r = await cli(p, ['enable', NAME, ...more], null, [''], { trackHere: 'queue/A-1' });
+      expect(r).toMatchObject({ code: 1, asked: [] });
+      expect(r.text).toMatch(/track worktree/);
+      for (const word of ['plugins', 'hooks'])
+        expect(PA.admit({ args: [word, 'enable', NAME, ...more], name: NAME, cwd: p.root, root: p.root, main: p.root, folder: p.root, hooks }).refuse).toMatch(/only you can/);
+    }
+    expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+  });
+
+  it('another orchestrator cannot answer the question for the owner', () => {
+    const HO = require(`${LIB}/approval/hostOwner.js`);
+    const strong = own();
+    const weak = own({ ...base, wants: ['approve', 'push'] });
+    const said = (p: Any, args: string[], interactive = true, config: Any = { ...readConfig(p), root: p.root }) => HO.ownerCallOf({ name: 'plugins', args, config, interactive });
+    expect(said(strong, ['enable', NAME])).toMatch(/asks for the plugin's powers/);
+    expect(said(strong, ['enable', NAME], false)).toBeNull();
+    expect(said(weak, ['enable', NAME])).toBeNull();
+    expect(said(strong, ['enable', NAME, '--may', 'push'])).toBeNull();
+    expect(said(strong, ['enable', NAME, '--may', 'push-force'])).not.toBeNull();
+    expect(said(strong, ['enable', NAME], true, { get root() { throw new Error('fake-unreadable'); } })).toMatch(/asks for/);
+  });
+
+  it('one that is on gets the power and keeps --block, and its record says so', async () => {
+    const p = project();
+    const m = { ...base, events: ['before.merge'], canBlock: true, wants: ['approve', 'push'] };
+    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit(m));
+    await cli(p, ['enable', NAME, '--block'], null);
+    const r = await cli(p, ['enable', NAME, '--may', 'approve'], null);
+    expect(r.code, r.text).toBe(0);
+    expect([...mayNow(p, 'before.merge')].sort()).toEqual(['approve', 'push']);
+    expect(readConfig(p).hooks['before.merge'][0].cmd).toContain('--block');
+    expect([...readConfig(p).plugins[NAME].may].sort()).toEqual(['approve', 'push']);
+  });
+
+  const CHANGED = /The files of [\w-]+ are not as they were added/;
+  it.each([
+    ['the number: not given back', 'off', '1', []],
+    ['Enter: given, and said before the question', 'off', '', ['push']],
+    ['Enter, for one that is on', 'on', '', ['approve', 'push']],
+  ])('files that are not the ones added, %s', async (_what, state, answer, may) => {
+    const p = project();
+    const wanted = state === 'on' ? ['approve', 'push'] : ['push'];
+    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants: wanted }));
+    if (state === 'off') await cli(p, ['disable', NAME], null);
+    fs.appendFileSync(path.join(pluginDir(p), 'index.mjs'), '// edited\n');
+    const r = await cli(p, ['enable', NAME], null, [answer]);
+    expect(r.asked).toHaveLength(1);
+    expect(r.text.split('asks for:')[0]).toMatch(CHANGED);
+    expect(r.text.split('asks for:')[1]).toMatch(CHANGED);
+    expect([...mayNow(p)].sort()).toEqual(may);
+    if (!may.length) expect(r.text).toContain(`ravenseat plugins enable ${NAME} --may push`);
+    const named = await cli(p, ['enable', NAME, '--may', wanted.join(',')], null);
+    expect(named.code).toBe(0);
+    expect(named.text).toMatch(CHANGED);
+    expect([...mayNow(p)].sort()).toEqual(wanted);
+  });
+
+  it('pair says that the files are not the ones added, before it asks', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit({ ...base, events: ['question.opened'], wants: ['owner-answer'] }));
+    expect((await cli(p, ['pair', NAME], null, ['n'], { folder: p.root })).text).not.toMatch(CHANGED);
+    fs.appendFileSync(path.join(pluginDir(p), 'index.mjs'), '// edited\n');
+    expect((await cli(p, ['pair', NAME], null, ['n'], { folder: p.root })).text).toMatch(CHANGED);
+  });
+
+  it('"only you can give" names just the powers that Claude has to ask about', async () => {
+    const weak = await cli(own({ ...base, wants: ['approve', 'push', 'queue'] }), ['enable', NAME], null);
+    expect(weak.text).toContain(`--may approve,push,queue`);
+    expect(weak.text).not.toMatch(/only you can/i);
+    expect((await cli(own(), ['enable', NAME], null)).text).toMatch(/--may approve,push,push-force \(only you can give push-force\)/);
+  });
+
+  it('a sample that is one file, and a chat plugin that ships', async () => {
+    const p = project();
+    const sample = await cli(p, ['enable', 'auto-approve-rules'], null);
+    expect(sample.text).toContain('ravenseat plugins enable auto-approve-rules --may approve');
+    expect(mayNow(p, 'before.merge')).toEqual([]);
+    expect((await cli(p, ['enable', 'auto-approve-rules', '--may', 'approve'], null)).code).toBe(0);
+    expect(mayNow(p, 'before.merge')).toEqual(['approve']);
+    expect((await cli(p, ['enable', 'telegram'], null, ['+1'])).code).toBe(0);
+    expect(mayNow(p, 'question.opened')).toEqual(['owner-answer']);
+    expect((await cli(project(), ['enable', 'telegram'], null, [''])).text).toMatch(/\[ \].*owner-answer/);
+  });
+
+  it.each([
+    ['fair-share', 'slots', []],
+    ['team', 'order', ['queue']],
+  ])('%s gets its place on a yes, by question or by option', async (name, point, may) => {
+    const place = (p: Any) => readConfig(p).pluginDecides;
+    const asked = project();
+    const r = await cli(asked, ['enable', name], null, ['']);
+    expect(r.code, r.text).toBe(0);
+    expect(r.asked).toHaveLength(1);
+    expect(place(asked)).toEqual({ [point]: name });
+    const got = Object.values(readConfig(asked).hooks as Record<string, Any[]>).flat().flatMap((e) => e.may ?? []);
+    expect([...new Set(got)]).toEqual(may);
+    const no = project();
+    expect((await cli(no, ['enable', name], null, [String(may.length + 1)])).code).toBe(0);
+    expect(place(no)).toBeUndefined();
+    const piped = project();
+    expect((await cli(piped, ['enable', name], null)).text).toContain(`ravenseat plugins enable ${name} --decides ${point}`);
+    expect(place(piped)).toBeUndefined();
+    expect((await cli(piped, ['enable', name, '--decides', point], null)).code).toBe(0);
+    expect(place(piped)).toEqual({ [point]: name });
+    const off = await cli(piped, ['disable', name], null);
+    expect(off.text).toMatch(/no longer decides/);
+    expect(place(piped)?.[point]).toBeUndefined();
+    // The board has no question, so its answer names the command, from the Plugins tab and from the Hooks panel.
+    const { root, configFile } = piped;
+    const tab = async (on: boolean) => ((await pluginAction({ do: on ? 'on' : 'off', name }, { root, configFile, env: {} })) as Any).answer;
+    const panel = async (on: boolean) => hooksToggle({ name, on }, { root, configFile }).answer as Any;
+    for (const turn of [tab, panel]) {
+      expect(await turn(true)).toMatchObject({ ok: true, message: expect.stringContaining(`ravenseat plugins enable ${name} --decides ${point}`) });
+      expect((await cli(piped, ['enable', name, '--decides', point], null)).code).toBe(0);
+      expect((await turn(true)).message).not.toMatch(/--decides/);
+      expect((await turn(false)).message).toMatch(/no longer decides/);
+    }
+  });
+
+  it('the place of another plugin is named, and is taken only on a yes', async () => {
+    const mine = { baseBranch: 'main', pluginDecides: { slots: 'my-slots', order: 'my-order' } };
+    const place = (p: Any) => readConfig(p).pluginDecides;
+    const p = project(mine);
+    const plain = await cli(p, ['enable', 'fair-share'], null, ['']);
+    expect(plain.code, plain.text).toBe(0);
+    expect(plain.text).toMatch(/\[ \].*my-slots decides that now/);
+    expect(place(p)).toEqual(mine.pluginDecides);
+    const held = await cli(p, ['enable', 'fair-share', '--decides', 'slots'], null);
+    expect(held.code).toBe(1);
+    expect(held.text).toMatch(/my-slots decides .* --decides slots --yes/);
+    expect(place(p)).toEqual(mine.pluginDecides);
+    // Off and on again takes nothing from the plugin that decides.
+    await cli(p, ['disable', 'fair-share'], null);
+    expect(place(p)).toEqual(mine.pluginDecides);
+    expect((await cli(p, ['enable', 'fair-share'], null, ['+1'])).code).toBe(0);
+    expect(place(p)).toEqual({ slots: 'fair-share', order: 'my-order' });
+    const q = project(mine);
+    expect((await cli(q, ['enable', 'fair-share', '--decides', 'slots', '--yes'], null)).code).toBe(0);
+    expect(place(q)).toEqual({ slots: 'fair-share', order: 'my-order' });
+    expect((await cli(q, ['enable', 'fair-share', '--decides', 'order', '--yes'], null)).code).toBe(1);
+    expect(place(q)).toEqual({ slots: 'fair-share', order: 'my-order' });
+  });
+
+  it('every other text in the config stays as the user wrote it', async () => {
+    const p = own({ ...base, needs: ['decide'], wants });
+    const text = ['{', '  "_comment": "do not touch:  two  spaces",', '  "baseBranch":   "main",', '  "maxConcurrent" : 3,', '  "hooks": {', '    "gate.failed": [ {"cmd": ["node","mine.mjs"], "required": false} ]', '  },', '  "focus": { "ids": ["A-1",   "A-2"] }', '}', ''].join('\n');
+    const kept = text.split('\n').filter((l) => l.includes(':'));
+    fs.writeFileSync(p.configFile, text);
+    for (const args of [['enable', NAME, '--may', 'push', '--decides', 'order'], ['disable', NAME]]) {
+      expect((await cli(p, args, null)).code).toBe(0);
+      const now = fs.readFileSync(p.configFile, 'utf8');
+      for (const line of kept) expect(now, args[0]).toContain(line.replace(/,$/, ''));
+    }
+    expect(readConfig(p)).toMatchObject(JSON.parse(text));
+    // A power for one that is on can change the layout of the file, never what it says.
+    await cli(p, ['enable', NAME], null);
+    expect((await cli(p, ['enable', NAME, '--may', 'push,approve'], null)).code).toBe(0);
+    expect(readConfig(p)).toMatchObject(JSON.parse(text));
+    // A file with // comments is no JSON: it is refused, and not touched.
+    const odd = `// mine\n${text}`;
+    fs.writeFileSync(p.configFile, odd);
+    const lines: string[] = [];
+    expect(await hooksMain(['enable', NAME, '--may', 'push'], { ...p, cfg: {}, env: {}, trackHere: null, interactive: false, out: (l: string) => lines.push(l) } as Any)).not.toBe(0);
+    expect(lines.join('\n')).toMatch(/queue\.config\.json/);
+    expect(fs.readFileSync(p.configFile, 'utf8')).toBe(odd);
+  });
+
+  it('pair gives a missing power on a yes, or prints the whole command', async () => {
+    const chat = { ...base, name: 'chat', events: ['question.opened'], wants: ['owner-answer'] };
+    const at = (p: Any) => ({ folder: p.root });
+    const p = own(chat);
+    await cli(p, ['enable', 'chat'], null);
+    const before = fs.readFileSync(p.configFile, 'utf8');
+    for (const [answers, args] of [[[''], []], [['n'], []], [null, []], [null, ['--may', 'owner-answer']]] as [string[] | null, string[]][]) {
+      const r = await cli(p, ['pair', 'chat', ...args], null, answers, at(p));
+      expect(r.code, r.text).toBe(1);
+      if (!answers) expect(r.text).toMatch(/ravenseat plugins enable chat --may owner-answer\n.*ravenseat plugins pair chat --may owner-answer/);
+      expect(r.text).not.toMatch(/Send this code/);
+      expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
+    }
+    const yes = await cli(p, ['pair', 'chat'], null, ['y'], at(p));
+    expect(yes.code, yes.text).toBe(0);
+    expect(yes.text).toMatch(/Send this code to the bot of chat/);
+    expect(mayNow(p, 'question.opened')).toEqual(['owner-answer']);
+    // One that is off is turned on with it, and one that does not ask for the power never gets it.
+    const off = own(chat);
+    const on = await cli(off, ['pair', 'chat'], null, ['yes'], at(off));
+    expect(on.asked[0]).toMatch(/and turn it on/);
+    expect(on.code, on.text).toBe(0);
+    const never = own({ ...chat, wants: ['push'] });
+    const no = await cli(never, ['pair', 'chat'], null, [], at(never));
+    expect(no).toMatchObject({ code: 1, asked: [] });
+    expect(readConfig(never).hooks).toBeUndefined();
   });
 });
 
