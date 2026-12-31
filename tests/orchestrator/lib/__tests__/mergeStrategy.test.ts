@@ -75,7 +75,6 @@ describe('GITFLOW-2: the conventional subject', () => {
     expect(BM.conventionalType({ title: 'Guide', files: ['docs/a.md', 'README.md'] })).toBe('chore');
     expect(BM.conventionalType({ title: 'Guide', files: ['docs/a.md', 'lib/a.js'] })).toBe('feat');
     expect(BM.conventionalType({ title: 'Guide', files: [] })).toBe('feat');
-    expect(BM.CONVENTIONAL_TYPES).toEqual(['feat', 'fix', 'chore']);
   });
 
   it('at most 72 characters: the title is cut, the type, area and id are kept', () => {

@@ -24,7 +24,6 @@ import {
   reposOf,
   repoDepErrors,
   repoDepBlocker,
-  repoDepLookup,
   readOtherQueue,
   repoFolder,
   clearCache,
@@ -182,14 +181,6 @@ describe('repoDepBlocker: met only when done', () => {
     expect(repoDepBlocker('repo-b:T-012', { root, repos, now: 2 })).toBeNull();
   });
 
-  it('repoDepLookup gives one entry per external dep for a pure caller', () => {
-    writeQueue({ tasks: [{ id: 'T-012', status: 'done' }, { id: 'T-013', status: 'running' }] });
-    const m = repoDepLookup([{ depends_on: ['A-1', 'repo-b:T-012'] }, { depends_on: ['repo-b:T-013', 'repo-b:T-012'] }], { root, repos });
-    expect([...m.keys()]).toEqual(['repo-b:T-012', 'repo-b:T-013']);
-    expect(m.get('repo-b:T-012')).toBeNull();
-    expect(m.get('repo-b:T-013')?.text).toBe('waiting on repo-b:T-013 (running)');
-  });
-
   it('never writes to the other repo', () => {
     writeQueue({ tasks: [{ id: 'T-012', status: 'waiting' }] });
     const before = fs.readdirSync(other, { recursive: true }).sort();
@@ -228,9 +219,6 @@ describe('isRepoDep is as strict as parseRepoDep (review r0 L2)', () => {
     expect(looksLikeRepoDep('T-1')).toBe(false);
     for (const d of ['C:\\repo', 'Repo-B:T-1', 'repo-b:', 'a:b:c'])
       expect(repoDepErrors({ depends_on: [d] }, repos)[0]).toBe(`depends_on ${d} is not <repo>:<id>`);
-  });
-  it('repoDepLookup only takes parsed entries', () => {
-    expect([...repoDepLookup([{ depends_on: ['C:\\repo', 'repo-b:T-012'] }], { root, repos }).keys()]).toEqual(['repo-b:T-012']);
   });
 });
 

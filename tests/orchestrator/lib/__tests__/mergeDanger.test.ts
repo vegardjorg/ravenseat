@@ -4,7 +4,7 @@
 // Locks: (1) "Door: one-way / two-way" and "Blast radius: <one word>" are read from the report, then the reply, in the
 // usual spellings (bold, a list dash, "one way", a short explanation after the word); (2) a missing or malformed line
 // (the template copied as is, a placeholder, a sentence instead of one word) is null, shown as "not stated", never an
-// error; (3) the reviewer's own call is read from its answer, and a disagreement is listed, not resolved; (4) the
+// error; (3) the reviewer's own call is read from its answer; (4) the
 // package section and the receive line say it is the track's call and never a guard.
 // =============================================================
 import { describe, expect, it } from 'vitest';
@@ -61,23 +61,6 @@ describe('the reviewer', () => {
     expect(calls).toEqual([{ type: 'reviewer', door: 'two-way', blast: 'data' }]);
   });
 
-  it('a disagreement is listed per field, never resolved', () => {
-    const rec = { door: 'one-way', blast: 'data', reviewers: [{ type: 'reviewer', door: 'two-way', blast: 'data' }] };
-    expect(MD.disagreements(rec)).toEqual([{ type: 'reviewer', field: 'door', track: 'one-way', reviewer: 'two-way' }]);
-    // The stored values are untouched: code does not pick a side.
-    expect(rec.door).toBe('one-way');
-  });
-
-  it('a reviewer call where the track stated none is a disagreement too', () => {
-    const rec = { door: null, blast: null, reviewers: [{ type: 'reviewer-light', door: 'one-way', blast: null }] };
-    expect(MD.disagreements(rec)).toEqual([{ type: 'reviewer-light', field: 'door', track: null, reviewer: 'one-way' }]);
-  });
-
-  it('agreement and no reviewer give none', () => {
-    expect(MD.disagreements({ door: 'two-way', blast: 'small', reviewers: [{ type: 'reviewer', door: 'two-way', blast: 'small' }] })).toEqual([]);
-    expect(MD.disagreements({ door: 'two-way', blast: 'small' })).toEqual([]);
-    expect(MD.disagreements(null)).toEqual([]);
-  });
 });
 
 describe('who is told to write the lines', () => {

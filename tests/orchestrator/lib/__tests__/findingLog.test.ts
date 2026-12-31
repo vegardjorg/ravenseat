@@ -5,7 +5,7 @@
 // cannot fill); L and `other` never count; the excerpt is capped, has no code and never keeps a key; the area comes from
 // the module list or the folder; append creates the file in the data folder, gives sequential F-<n> ids and rotates by
 // month like the time log; read covers the archives on request; two writer processes at once give whole lines and unique
-// ids; setFixedBy is a follow-up row (old lines never change) and the reader merges the latest state; a broken line is
+// ids; the reader merges the latest fixed_by follow-up row of older files; a broken line is
 // skipped with a warning.
 // =============================================================
 import { spawn } from 'node:child_process';
@@ -273,33 +273,32 @@ describe('append and read', () => {
   });
 });
 
-describe('setFixedBy and the merged state', () => {
-  it('appends a follow-up row, never rewrites, and the reader merges the latest state', () => {
+describe('the fixed_by follow-up rows of older files', () => {
+  /** A follow-up row as older versions wrote it: the commit that fixed `item`. */
+  const fixedRow = (item: string, fixed_by: string, o: { task?: string } = {}) =>
+    fs.appendFileSync(FL.fileOf(root), `${JSON.stringify({ update: 'fixed_by', item, ...o, fixed_by, time: '2026-11-16T10:02:12Z' })}\n`);
+
+  it('the reader merges the latest state into the row', () => {
     FL.append(root, review(), { now: NOW });
     FL.append(root, review({ item: 'reviewer-code#1:L1', severity: 'L' }), { now: NOW });
-    const before = fs.readFileSync(FL.fileOf(root), 'utf8');
-    FL.setFixedBy(root, 'reviewer-security#2:M1', 'a1b2c3d', { now: NOW + 1000 });
-    FL.setFixedBy(root, 'reviewer-security#2:M1', 'b2c3d4e', { now: NOW + 2000 });
-    const after = fs.readFileSync(FL.fileOf(root), 'utf8');
-    expect(after.startsWith(before)).toBe(true);
+    fixedRow('reviewer-security#2:M1', 'a1b2c3d');
+    fixedRow('reviewer-security#2:M1', 'b2c3d4e');
     const { rows } = FL.read(root);
     expect(rows).toHaveLength(2);
     expect(rows[0].fixed_by).toBe('b2c3d4e');
     expect(rows[1].fixed_by).toBeNull();
   });
 
-  it('also targets a row by its id, and refuses a bad sha or an empty item', () => {
+  it('also targets a row by its id', () => {
     FL.append(root, { class: 'other', caught_by: 'gate', severity: 'H', excerpt: 'x' }, { now: NOW });
-    FL.setFixedBy(root, 'F-1', 'abcdef1', { now: NOW });
+    fixedRow('F-1', 'abcdef1');
     expect(FL.read(root).rows[0].fixed_by).toBe('abcdef1');
-    expect(() => FL.setFixedBy(root, 'F-1', 'nope')).toThrow(/sha/);
-    expect(() => FL.setFixedBy(root, '', 'abcdef1')).toThrow(/item/);
   });
 
-  it('RV-RECURSION-STOP-1: task-scoped setFixedBy never collides with another task sharing the same item key', () => {
+  it('RV-RECURSION-STOP-1: a task-scoped row never collides with another task sharing the same item key', () => {
     FL.append(root, review({ task: 'TASK-A', item: 'reviewer-security#2:M1' }), { now: NOW });
     FL.append(root, review({ task: 'TASK-B', item: 'reviewer-security#2:M1' }), { now: NOW });
-    FL.setFixedBy(root, 'reviewer-security#2:M1', 'a1b2c3d', { task: 'TASK-A', now: NOW + 1000 });
+    fixedRow('reviewer-security#2:M1', 'a1b2c3d', { task: 'TASK-A' });
     const { rows } = FL.read(root);
     expect(rows).toHaveLength(2);
     expect(rows.find((r: { task: string }) => r.task === 'TASK-A').fixed_by).toBe('a1b2c3d');
@@ -371,7 +370,7 @@ describe('setStages (GF-1 import)', () => {
   });
 });
 
-describe('byClass and byArea', () => {
+describe('byClass', () => {
   it('groups rows with a total and the counted number', () => {
     const rows = [
       FL.makeRow(review({ severity: 'M' })),
@@ -382,9 +381,6 @@ describe('byClass and byArea', () => {
     expect(c['unchecked-error'].total).toBe(2);
     expect(c['unchecked-error'].counts).toBe(1);
     expect(c.other.counts).toBe(0);
-    const a = FL.byArea(rows);
-    expect(a['src/api'].total).toBe(2);
-    expect(a.lib.total).toBe(1);
   });
 });
 

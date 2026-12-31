@@ -103,8 +103,6 @@ describe('the soft checkpoint', () => {
   const S = KV as unknown as {
     TRACK_SOFT_CONTEXT: number;
     TRACK_SOFT_TURNS: number;
-    SOFT_ON_CONTEXT: number;
-    SOFT_ON_TURNS: number;
     KEY_SOFT: string;
     trackSoft: (env: object, cfg: object) => Soft;
     countTurns: (text: string, last?: string | null) => { n: number; last: string | null };
@@ -126,8 +124,6 @@ describe('the soft checkpoint', () => {
     // Fix round 1: the measurement was net negative over all tracks, so the defaults are 0 (off).
     expect(S.TRACK_SOFT_CONTEXT).toBe(0);
     expect(S.TRACK_SOFT_TURNS).toBe(0);
-    expect(S.SOFT_ON_CONTEXT).toBe(150_000);
-    expect(S.SOFT_ON_TURNS).toBe(80);
     expect(S.trackSoft({}, {})).toEqual(off);
     expect(S.trackSoft({}, { trackContext: { partialK: 280 } })).toEqual(off);
     expect(S.trackSoft({}, onCfg)).toEqual(on);

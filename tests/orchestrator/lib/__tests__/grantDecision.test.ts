@@ -1180,6 +1180,10 @@ describe('ASK-LESS-1: a sentence that only describes something gives no question
 });
 
 describe('call site: the start and fill question (startChecks)', () => {
+  /** The named files the decision leaves to the owner. */
+  const needsOwner = (task: object, files: string[], o: object = {}): string[] =>
+    GD.splitNamed(task, files, { config: { protectedPaths: STANDARD }, tasks: [], protectedPaths: STANDARD, ...o }).ask;
+
   it('a folder word in a mission (Plugin, plugin/, tests, docs) never raises an owned-files question', () => {
     const t = { id: 'GF-2', class: 'K', owned_files: ['src/a.js'], mission: 'Fix Plugin, plugin/, tests, docs, migrations/ and scripts/orchestrator so they work.' };
     expect(SC.protectedNamedPaths(t, STANDARD)).toEqual([]);
@@ -1199,15 +1203,14 @@ describe('call site: the start and fill question (startChecks)', () => {
     const hard = { ...plain, mission: 'Change plugin/scripts/orchestrator/cli/inspection.mjs and .github/workflows/ci.yml.' };
     expect(SC.warningLines(hard, { config: { protectedPaths: STANDARD } }).some((l: string) => l.startsWith('OWNER QUESTION'))).toBe(false);
     // Receive asks from the diff; the decision for the named files is the same as before.
-    expect(SC.filesNeedingOwner(hard, SC.protectedNamedPaths(hard, STANDARD), { config: { protectedPaths: STANDARD } })).toEqual(['.github/workflows/ci.yml']);
+    expect(needsOwner(hard, SC.protectedNamedPaths(hard, STANDARD))).toEqual(['.github/workflows/ci.yml']);
   });
 
   it('a named file another active task owns, or a hotspot, is refused, not asked (review L1, round 2)', () => {
     const hard = { id: 'GF-3', class: 'K', status: 'running', owned_files: ['src/a.js'], mission: 'Change .github/workflows/ci.yml.' };
     const files = ['.github/workflows/ci.yml'];
-    const config = { protectedPaths: STANDARD };
-    expect(SC.filesNeedingOwner(hard, files, { config })).toEqual(files);
-    expect(SC.filesNeedingOwner(hard, files, { config, tasks: [{ id: 'B-1', status: 'running', owned_files: files }] })).toEqual([]);
-    expect(SC.filesNeedingOwner(hard, files, { config, isHotspot: (p: string) => p === '.github/workflows/ci.yml' })).toEqual([]);
+    expect(needsOwner(hard, files)).toEqual(files);
+    expect(needsOwner(hard, files, { tasks: [{ id: 'B-1', status: 'running', owned_files: files }] })).toEqual([]);
+    expect(needsOwner(hard, files, { isHotspot:(p: string) => p === '.github/workflows/ci.yml' })).toEqual([]);
   });
 });

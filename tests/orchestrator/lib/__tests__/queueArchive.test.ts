@@ -427,9 +427,10 @@ describe('ARCHIVE-RUN-1: resolved questions and their resolutions move to the ar
       task('M', { status: 'review', done: undefined, merge_waiting_on: ['OLDQ'] }),
       task('B', { status: 'running', done: undefined, blocks: [{ code: 'owner-question', registered: ['WAITQ'] }] }),
     ]);
-    expect(QA.questionCandidates(q, { days: 1, now: NOW })).toEqual(['UNLOG']);
+    const due = (queue: any) => QA.dueQuestions(queue, { days: 1, now: NOW }).map((d: any) => d.id);
+    expect(due(q)).toEqual(['UNLOG']);
     const done: any = qQueue([task('D', { waiting_on: ['OLDQ'] })]);
-    expect(QA.questionCandidates(done, { days: 1, now: NOW })).toEqual(['OLDQ', 'WAITQ', 'UNLOG']);
+    expect(due(done)).toEqual(['OLDQ', 'WAITQ', 'UNLOG']);
   });
 
   it('a later pass that moves only tasks keeps the archived questions; an open task naming one brings it back', () => {
@@ -459,7 +460,7 @@ describe('ARCHIVE-RUN-1: resolved questions and their resolutions move to the ar
     expect(off.question.OLDQ).toBeDefined();
   });
 
-  // KS-S35 (cicd-RV57 gap L2): the two helpers on their own, not only through questionCandidates and archiveDone.
+  // KS-S35 (cicd-RV57 gap L2): the two helpers on their own, not only through dueQuestions and archiveDone.
   it('namedQuestions: waiting_on, merge_waiting_on and a block\'s registered of open tasks only; junk is skipped', () => {
     const q: any = { tasks: [
       task('W', { status: 'waiting', done: undefined, waiting_on: ['Q1'], merge_waiting_on: ['Q2'] }),

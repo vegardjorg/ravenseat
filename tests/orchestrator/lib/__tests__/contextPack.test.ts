@@ -77,7 +77,10 @@ describe('exportNames', () => {
   });
 });
 
-describe('importSpecs and resolveSpec', () => {
+/** The paths resolveRanked finds for a specifier, best first. */
+const resolved = (...args: any[]): string[] => CP.resolveRanked(...args).map((r: any) => r.path);
+
+describe('importSpecs and resolveRanked', () => {
   it('uses the injected scanner when there is one, else a regex', () => {
     const scan = () => ({ specs: ['./from-scanner.js'], strings: [], computed: [] });
     expect(CP.importSpecs("require('./x.js')", scan)).toEqual(['./from-scanner.js']);
@@ -88,9 +91,9 @@ describe('importSpecs and resolveSpec', () => {
   it('resolves relative specifiers with extensions, also from the folders above (the cli/context rule)', () => {
     const files = new Set(['lib/x.js', 'a/lib/y.js', 'a/b/z.ts']);
     const exists = (p: string) => files.has(p);
-    expect(CP.resolveSpec('a/b/c.mjs', './z', exists)).toEqual(['a/b/z.ts']);
-    expect(CP.resolveSpec('a/b/c.mjs', './lib/y.js', exists)).toEqual(['a/lib/y.js']);
-    expect(CP.resolveSpec('a/b/c.mjs', 'node:fs', exists)).toEqual([]);
+    expect(resolved('a/b/c.mjs', './z', exists)).toEqual(['a/b/z.ts']);
+    expect(resolved('a/b/c.mjs', './lib/y.js', exists)).toEqual(['a/lib/y.js']);
+    expect(resolved('a/b/c.mjs', 'node:fs', exists)).toEqual([]);
   });
 });
 
@@ -280,9 +283,9 @@ describe('AUD-B1-2 missed start points', () => {
     ]);
     const files = new Set(['src/z.ts', 'src/y.mts', 'src/w.tsx']);
     const exists = (p: string) => files.has(p);
-    expect(CP.resolveSpec('src/a.ts', './z.js', exists)).toEqual(['src/z.ts']);
-    expect(CP.resolveSpec('src/a.ts', './y.mjs', exists)).toEqual(['src/y.mts']);
-    expect(CP.resolveSpec('src/a.ts', './w.js', exists)).toEqual(['src/w.tsx']);
+    expect(resolved('src/a.ts', './z.js', exists)).toEqual(['src/z.ts']);
+    expect(resolved('src/a.ts', './y.mjs', exists)).toEqual(['src/y.mts']);
+    expect(resolved('src/a.ts', './w.js', exists)).toEqual(['src/w.tsx']);
   });
 });
 

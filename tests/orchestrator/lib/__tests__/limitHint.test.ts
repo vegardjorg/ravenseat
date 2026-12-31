@@ -19,10 +19,8 @@ type Hint = {
 };
 /* eslint-disable @typescript-eslint/no-require-imports */
 const MH = require('../../../../plugin/scripts/orchestrator/lib/limitHint') as {
-  DEFAULT_ALL_SLOTS_PCT: number;
   ceilingLines: (kind?: string, o?: { cli?: string; queueOwn?: boolean }) => string[];
   hasChangeLines: (text: unknown) => boolean;
-  limitedLines: (x: { reason: string; kind?: string; cli?: string; queueOwn?: boolean }) => string[];
   overTimeHint: (
     rows: unknown[],
     o?: { now?: number; k?: number; n?: number; windowMin?: number; withCommands?: boolean; printed?: string[]; queueOwn?: boolean },
@@ -62,14 +60,13 @@ describe('a limited round prints the commands (LG-1)', () => {
     expect(LS.loadLine(open, 0)).toBeNull();
   });
 
-  it('limitedLines is the shared message (the gate queue reuses it); the queue\'s own value names the limit command', () => {
-    const lines = MH.limitedLines({ reason: '2 of 4 slots: free memory 12 % (all slots from 15 %)' });
-    expect(lines[0]).toBe('limited: 2 of 4 slots: free memory 12 % (all slots from 15 %).');
-    expect(lines.join('\n')).toContain(SET);
-    expect(lines.join('\n')).toContain(HARD);
-    expect(MH.hasChangeLines(lines.join('\n'))).toBe(true);
+  it('the memory ceiling names both commands; the queue\'s own value names the limit command', () => {
+    const lines = MH.ceilingLines('memory').join('\n');
+    expect(lines).toContain(SET);
+    expect(lines).toContain(HARD);
+    expect(MH.hasChangeLines(lines)).toBe(true);
     expect(MH.hasChangeLines('LOAD: 2 of 4 slots')).toBe(false);
-    const own = MH.limitedLines({ reason: 'x', queueOwn: true }).join('\n');
+    const own = MH.ceilingLines('memory', { queueOwn: true }).join('\n');
     expect(own).toContain('ravenseat limit allSlotsFreeMemoryPct <n>');
     expect(own).not.toContain(SET);
   });
@@ -159,8 +156,9 @@ describe('the over-time hint after K limited rounds, not before (LG-1)', () => {
 
 describe('the shipped default and the doctor check (LG-1)', () => {
   it('the default all-slots line is 15, above the hard limit of 10', () => {
-    expect(MH.DEFAULT_ALL_SLOTS_PCT).toBe(15);
-    expect(MH.lowAllSlotsProblem({ allSlotsPct: MH.DEFAULT_ALL_SLOTS_PCT, hardPct: 10 })).toBeNull();
+    // null on macOS, where the line is off.
+    expect([15, null]).toContain(LS.settingsFrom({}, {}).allSlotsFreeMemoryPct);
+    expect(MH.lowAllSlotsProblem({ allSlotsPct: 15, hardPct: 10 })).toBeNull();
   });
 
   it('doctor warns when allSlots is at or below the hard limit, not above; the queue\'s own values win', () => {
