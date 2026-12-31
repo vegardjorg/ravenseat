@@ -142,6 +142,8 @@ need no agent and turn a check on with one click. A line above the table counts 
 each row's level is a pill: red for high, orange for medium, yellow for low. The guard registry and the failures that
 repeat are under **Guards and failures**. Every part and rule: [The Checks tab](checks.md).
 
+<p align="center"><img src="../../assets/screenshots/light-39-routing.jpg" alt="The Routing tab: one row per kind of work, with the client, model and company that does it" width="800"></p>
+
 **Routing.** Who does what: one row per kind of work (build, investigate, spare, review, security review, plan check,
 external review, check of findings) with the client and the model that does it now, and which company gets the code.
 "Standard" is the client that runs the queue, by name. A client that is not installed or not signed in is shown with the
@@ -153,7 +155,7 @@ tasks, in the same way, when the client that would take them has used 90 % of it
 asks first and then returns every row to its standard. The tab saves with `ravenseat route`, so the chat and the board
 always show the same.
 
-<p align="center"><img src="../../assets/screenshots/light-36-plugins.jpg" alt="The Plugins tab: the installed plugins, adding one from a link and creating your own" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-36-plugins.jpg" alt="The Plugins tab: the catalog with a Turn on button per plugin, and the form for creating your own" width="800"></p>
 
 **Plugins.** The plugins this project has installed, a field for adding one from a link, and a way to create your own.
 What a plugin can do, and what it can reach: [Plugins](queue/plugins.md).
@@ -814,6 +816,8 @@ The board no longer has this bar: it repeated what two other places say. What wa
 **Resume** button.
 
 ## Since you left
+
+<p align="center"><img src="../../assets/screenshots/light-40-since-you-left.jpg" alt="Since you left, expanded: the numbers since the last visit and the latest events" width="800"></p>
 
 A band under the Decisions head. Closed, it is one line with the numbers that are not zero. **Expand** shows the window
 in words ("since 21:40 yesterday (9 h 20 min)"), five numbers (merged, recovered without you, blocked now, waiting on
