@@ -285,7 +285,7 @@ describe('make-mission.mjs writes the static protocol first, then the read-first
       fs.writeFileSync(track, ['=====T1=====', 'TITLE: TRACK T1 (one)', '', '## TRACK T1 (one; class K)', '', 'Do it.', '=====T2=====', 'TITLE: TRACK T2 (two)', '', '## TRACK T2 (two; class K)', '', 'Do that.', ''].join('\n'));
       fs.writeFileSync(
         path.join(root, 'queue.json'),
-        JSON.stringify({ tasks: [{ id: 'T1', owned_files: ['src/own.ts'], reads: ['src/base.ts'], acceptance: ['it works'], done_when: 'npm run check' }, { id: 'H', status: 'running', owned_files: ['src/held.ts'] }] }),
+        JSON.stringify({ tasks: [{ id: 'T1', owned_files: ['src/own.ts'], acceptance: ['it works'], done_when: 'npm run check' }, { id: 'H', status: 'running', owned_files: ['src/held.ts'] }] }),
       );
       const r = spawnSync(process.execPath, [SCRIPT, '--common', common, '--track', track, '--head', 'abc1234'], {
         encoding: 'utf8',
@@ -296,7 +296,7 @@ describe('make-mission.mjs writes the static protocol first, then the read-first
       const t1 = fs.readFileSync(path.join(root, 'prompt-T1.md'), 'utf8').trimEnd();
       const end = t1.slice(t1.indexOf('## Before you deliver (checklist)'));
       expect(t1.indexOf('Do it.')).toBeLessThan(t1.indexOf('## Before you deliver'));
-      for (const w of ['src/own.ts', 'src/base.ts', '1. it works', 'gates --precheck', 'npm run check']) expect(end, w).toContain(w);
+      for (const w of ['src/own.ts', '1. it works', 'gates --precheck', 'npm run check']) expect(end, w).toContain(w);
       expect(end).toContain('go straight to a WIRE line: src/held.ts.'); // FRICTION-CUT-2: what another running task holds
       expect(t1.split('\n').at(-1)).toMatch(/^- \[ \] /); // the checklist is the very end
       const t2 = fs.readFileSync(path.join(root, 'prompt-T2.md'), 'utf8');

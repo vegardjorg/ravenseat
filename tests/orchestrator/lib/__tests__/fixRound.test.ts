@@ -195,24 +195,24 @@ describe('continueBrief and continueMessage', () => {
   it('gateLines never asks for the quick gates: receive runs them once (FIX-RERUN-1)', () => {
     const withQuick = FR.gateLines({ quick: ['npm run lint', 'node scripts/test-changed.mjs --gate'], done: null });
     expect(withQuick).toBe(
-      'Run before you report: the test files that failed or that your fix touches (`npx vitest run <files>`) and the precheck ' +
+      'Run before you report: the test files that failed or that your fix touches (the command in "Tools here") and the precheck ' +
         '(`ravenseat gates --precheck`). Do not run the quick gate yourself: `ravenseat receive` runs it once on your delivered tip.',
     );
     expect(withQuick).not.toContain('test-changed.mjs --gate');
     expect(FR.gateLines({ quick: [], done: 'c' })).toBe(
-      'Run before you report: the test files that failed or that your fix touches (`npx vitest run <files>`), the precheck ' +
+      'Run before you report: the test files that failed or that your fix touches (the command in "Tools here"), the precheck ' +
         '(`ravenseat gates --precheck`) and the done command `c`.',
     );
     expect(FR.continueMessage({ id: 'A', round: 1, briefFile: 'f' })).not.toMatch(/rerun the gates/i);
-    // BYO-WIRING-CLEANUP-1: custom runFiles or empty string avoids hardcoding npx vitest on non-Node repos.
-    expect(FR.gateLines({ quick: [], done: null, runFiles: 'pytest {files}' })).toContain('(`pytest <files>`)');
-    expect(FR.gateLines({ quick: [], done: null, runFiles: '' })).not.toContain('vitest');
+    // The project's own command is in "Tools here", wrapped for the heavy guard: a second form here disagreed with it.
+    expect(FR.gateLines({ quick: [], done: null, runFiles: 'pytest {files}' })).toContain('(the command in "Tools here")');
+    expect(FR.gateLines({ quick: [], done: null, runFiles: '' })).not.toMatch(/vitest|Tools here/);
   });
 
   // LANG-LOCKS-1 (bonus): one answer for a new agent and a continued one (cli/run.mjs `gates`).
   describe('roundRunFiles', () => {
     const line = (o: object) => FR.gateLines({ quick: [], done: null, runFiles: FR.roundRunFiles(o) });
-    const VITEST = '(`npx vitest run <files>`)';
+    const VITEST = '(the command in "Tools here")';
 
     it('a project without Vitest or Jest names no command', () => {
       for (const o of [{}, { rootFiles: ['Cargo.toml', 'src'] }, { rootFiles: ['package.json'], packageText: '{"devDependencies":{"mocha":"10"}}' }]) {
@@ -230,20 +230,18 @@ describe('continueBrief and continueMessage', () => {
     });
 
     // general-RV38 (reviewer#1:L4): a bare `npx jest <file>` is a heavy run to the guard, warned about or refused in a track.
-    it('the command it names for one Jest or Vitest file is one the heavy guard lets through, and heavy --now takes', () => {
+    it('the command it names for one Jest file is one the heavy guard lets through, and heavy --now takes', () => {
       const HC = require('../../../../plugin/scripts/orchestrator/lib/heavyCommand.js');
       const GQ = require('../../../../plugin/scripts/orchestrator/lib/gateQueue.js');
       const named = (o: object) => /\(`([^`]+)`/.exec(line(o))![1].replace('<files>', 'src/a.test.js');
       const jest = named({ packageText: '{"devDependencies":{"jest":"29"}}' });
       expect(HC.heavyMatch(jest)).toBeNull();
       expect(GQ.isTargetedRun(jest.split(' -- ')[1].split(' '), HC.TARGETED_MAX)).toBe(true);
-      expect(HC.heavyMatch(named({ rootFiles: ['vitest.config.ts'] }))).toBeNull();
     });
 
-    it('tests.runFiles names that command, also in a project with Vitest; an empty one names none', () => {
-      expect(line({ runFiles: 'pytest {files}' })).toContain('(`pytest <files>`)');
-      expect(line({ runFiles: 'npm test -- {files}', rootFiles: ['vitest.config.ts'] })).toContain('(`npm test -- <files>`)');
-      expect(line({ runFiles: ' ', rootFiles: ['vitest.config.ts'] })).not.toContain('vitest');
+    it('tests.runFiles wins, also in a project with Vitest; an empty one names none', () => {
+      expect(FR.roundRunFiles({ runFiles: 'npm test -- {files}', rootFiles: ['vitest.config.ts'] })).toBe('npm test -- {files}');
+      expect(line({ runFiles: ' ', rootFiles: ['vitest.config.ts'] })).not.toMatch(/vitest|Tools here/);
     });
 
     it('a project with Vitest is unchanged: any vitest or vite config, or the dependency', () => {

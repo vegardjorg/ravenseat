@@ -160,7 +160,7 @@ describe('HN-10: the readers that named no client read the host', () => {
       const block = EXT.trackBlock({ id: 'P', title: 't', class: 'K', client: 'bogus' }, { tasks: [] }, { text: 'x', catalog: [], briefs: [] });
       return String(block).split('\n').find((l: string) => l.startsWith('**Ownership in the queue:**')) ?? '';
     };
-    expect(owner('antigravity')).toContain('report the problem to the orchestrator instead of expanding ownership.');
+    expect(owner('antigravity')).toContain('follow "A file you need but do not own" in the protocol.');
     expect(owner('nope')).toContain('if you need to, say it in the report instead of editing it.');
     const common = (h: string) => {
       host(h);

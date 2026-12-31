@@ -117,8 +117,7 @@ function makeQueueCommon(template, scratch, k = {}, missionAddendum = defaultAdd
     s,
     '<OWNERSHIP>',
     [
-      'Your ownership is listed in the track block. Other tasks run at the same time and own their files',
-      `(\`${require('./lib/projectRoot.js').cliCommand()} show\`, works from the worktree). Never touch what they own.`,
+      `The track block lists what you own; \`${require('./lib/projectRoot.js').cliCommand()} show\` (works from the worktree) lists what other tasks own.`,
       '',
       // Here and not in the template: a project keeps its own copy of the template, and this reaches it with the plugin update.
       // TOKEN-15: a fix round gets the one-line form (filterClass, flag fix); the full syntax stays for first rounds.
@@ -1150,14 +1149,13 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, r
     .sort();
   const code = (x) => CODE + x + CODE;
   return [
-    '**Tools here** (they run locally, without a download; `npx` of any other package is denied for queue agents):',
+    '**Tools here** (they run without a download; `npx` of any other package is denied, so name a missing tool in the report):',
     ...(scripts.length ? [`- npm run: ${capped(scripts)}`] : []),
     ...(dev.length ? [`- devDependencies: ${capped(dev)}`] : []),
     ...(bins.length ? [`- node_modules/.bin: ${capped(bins)}`] : []),
     `- gates: ${code(`${cli} gates --precheck`)} (every class; receive runs the quick gate, its commands in the line above)`,
     ...(shown ? [`- targeted tests: ${code(shown)}${wrap ? ` (at most ${HC.TARGETED_MAX} files per call; more: the same with ${code('heavy --')})` : ''}`] : []),
     `- always: ${code('node --check <file>')}, read-only git (${code('status')}, ${code('diff')}, ${code('log')}, ${code('show')}, ${code('grep')}, ${code('blame')})`,
-    '- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.',
     '',
   ].join('\n');
 }

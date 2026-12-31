@@ -81,13 +81,10 @@ describe('the reviewer', () => {
 });
 
 describe('who is told to write the lines', () => {
-  it('the mission template, both track agents and both main reviewers name both lines', () => {
-    const plugin = path.resolve(__dirname, '..', '..', '..', '..', 'plugin');
-    for (const f of ['docs/mission-template.md', 'agents/track.md', 'agents/track-d.md', 'agents/reviewer.md', 'agents/reviewer-light.md']) {
-      const text = fs.readFileSync(path.join(plugin, f), 'utf8');
-      expect(text, f).toMatch(/Door: one-way/);
-      expect(text, f).toMatch(/Blast radius: <one word>/);
-    }
+  it('the track by the judgement fields in the mission template, both main reviewers by the lines', () => {
+    const text = (f: string) => fs.readFileSync(path.resolve(__dirname, '..', '..', '..', '..', 'plugin', f), 'utf8');
+    expect(text('docs/mission-template.md')).toMatch(/`door` is `one-way`.*`two-way`, `blast` one word/);
+    for (const f of ['agents/reviewer.md', 'agents/reviewer-light.md']) expect(text(f), f).toMatch(/Door: one-way[\s\S]*Blast radius: <one word>/);
   });
 });
 

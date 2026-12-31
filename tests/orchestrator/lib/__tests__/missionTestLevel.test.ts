@@ -62,7 +62,7 @@ function mission(trackBlock: string): string {
   const flags = MT.missionFlags({ task: TASK, body, cls: 'K', testLevel: level });
   const { prefix, rest } = MT.splitProtocol(COMMON, 'K', flags);
   const lint = level === 'lint' ? MT.lintLevelBlock({ lint: CONFIG.gates.quick.filter((c) => /\blint\b/.test(c)) }) : '';
-  const checklist = MT.missionChecklist(TASK, { tests: 'npx vitest run {files}', cls: 'K', testLevel: level });
+  const checklist = MT.missionChecklist(TASK, { cls: 'K', testLevel: level });
   return [prefix, rest, lint, body, checklist].filter(Boolean).join('\n\n');
 }
 
@@ -84,44 +84,15 @@ describe('toolCatalog: the targeted test line asks the heavy guard (SETTINGS-STA
     }
   });
 
-  it('a command the guard never counts as heavy is not wrapped; a vitest run keeps its two forms', () => {
+  it('a command the guard never counts as heavy is not wrapped; a vitest run goes through heavy --now', () => {
     expect(line({ runFiles: 'pytest -q {files}', heavy: true })).toBe('- targeted tests: `pytest -q <files>`');
-    const vitest = '- targeted tests: `npx vitest run <files>` (short output, no slot: `ravenseat heavy --now -- npx vitest run <files>`; at most 10 files; more: `ravenseat heavy -- npx vitest run <files>`)';
+    const vitest = '- targeted tests: `ravenseat heavy --now -- npx vitest run <files>` (at most 10 files per call; more: the same with `heavy --`)';
     expect(line({ runFiles: 'npx vitest run {files}', heavy: true })).toBe(vitest);
     expect(line({ pkg: { devDependencies: { vitest: '1' } }, heavy: true })).toBe(vitest);
   });
 
   it('no tests.runFiles and no vitest: no test line', () => {
     expect(line({ pkg: {}, heavy: true })).toBeNull();
-  });
-});
-
-// PL-FINDING-280: the plain command started tests outside the shared slots.
-describe('the Verify line runs the tests through ravenseat heavy exactly once', () => {
-  const verify = (tests: string, cli = 'ravenseat') =>
-    MT.missionChecklist(TASK, { tests, cls: 'K', cli }).split('\n').find((l) => l.startsWith('- [ ] Verify')) ?? '';
-
-  it("a plain command is wrapped, with the project's own way to call ravenseat", () => {
-    expect(verify('npx vitest run {files}')).toContain('targeted tests (`ravenseat heavy -- npx vitest run <files>`) green');
-    expect(verify('pytest -q {files}')).toContain('(`ravenseat heavy -- pytest -q <files>`)');
-    expect(verify('npx jest {files}', 'node scripts/orchestrator/ravenseat.mjs')).toContain('(`node scripts/orchestrator/ravenseat.mjs heavy -- npx jest <files>`)');
-  });
-
-  it('a command that already runs through ravenseat heavy is not wrapped twice', () => {
-    for (const own of [
-      'ravenseat heavy -- npx vitest run {files}',
-      'ravenseat heavy --now -- npx vitest run {files}',
-      'node scripts/orchestrator/ravenseat.mjs heavy -- npx jest {files}',
-      'cd app && ravenseat heavy -- npx vitest run {files}',
-    ]) {
-      const line = verify(own);
-      expect(line, own).toContain('(`' + own.replace('{files}', '<files>') + '`)');
-      expect(line.split(' heavy ').length, own).toBe(2);
-    }
-  });
-
-  it('a line the shell would split goes in quotes, so all of it runs in the slot', () => {
-    expect(verify('cd app && npx vitest run {files}')).toContain('(`ravenseat heavy -- "cd app && npx vitest run <files>"`)');
   });
 });
 
@@ -145,7 +116,7 @@ describe('test level lint (HOTFIX-LEVEL-1)', () => {
     for (const step of [
       'ravenseat gates',
       'gates --precheck',
-      'Targeted tests while working',
+      'Targeted tests: only',
       '- targeted tests:',
       '- gates:',
       'heavy --',
@@ -168,13 +139,13 @@ describe('test level lint (HOTFIX-LEVEL-1)', () => {
     expect(plain).not.toContain('TEST-LEVEL');
     expect(plain).toContain('ravenseat gates --precheck');
     const text = mission(plain);
-    expect(text).toContain('**Gates:** NEVER your own check script');
+    expect(text).toContain('**Gates:** Never your own check script');
     expect(text).not.toContain('Test level lint');
     expect(text).toContain('Verify: `ravenseat gates --precheck` green');
     // The first-round form: the whole tools block, in its order, with no marker left.
     const first = MT.splitProtocol(COMMON, 'K', MT.missionFlags({ task: TASK, cls: 'K' }));
     expect(`${first.prefix}\n\n${first.rest}`).toContain(TOOLS.trimEnd());
     expect(`${first.prefix}\n\n${first.rest}`).not.toContain('<!--');
-    expect(`${first.prefix}\n\n${first.rest}`).toContain('- Precheck first, every time');
+    expect(`${first.prefix}\n\n${first.rest}`).toContain('- Before delivery (every class)');
   });
 });

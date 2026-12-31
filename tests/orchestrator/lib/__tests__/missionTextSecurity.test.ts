@@ -75,11 +75,11 @@ describe('the security flag follows the owned guard files (PROC-GUARD-1, proposa
     expect(MT.guardFileHit(null, CFG)).toBe(null);
   });
 
-  it('a D task with a guard file gets its self-review 1-7 and item 8 once; a D task without one ends at 7', () => {
+  it('a D task with a guard file gets its self-review 1-7 and item 8 once; a D task with a migration ends at 7', () => {
     const text = MT.filterClass(COMMON, 'D', MT.missionFlags({ task: GUARD_TASK, cls: 'D', ...CFG }));
     expect(text).toContain('**Self-review (D and D+):**');
     expect(text.match(/^8\. /gm)).toHaveLength(1);
-    const plain = MT.filterClass(COMMON, 'D', MT.missionFlags({ task: PLAIN_TASK, cls: 'D', ...CFG }));
+    const plain = MT.filterClass(COMMON, 'D', MT.missionFlags({ task: { ...PLAIN_TASK, migr_tens: 1 }, cls: 'D', ...CFG }));
     expect(plain).toMatch(/^7\. Are internal helper functions closed/m);
     expect(plain).not.toMatch(/^8\. /m);
   });
