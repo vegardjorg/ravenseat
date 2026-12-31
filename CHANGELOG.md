@@ -69,6 +69,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Take Ravenseat's setup out of a project again with `ravenseat setup --undo`: it lists what goes, `--apply` does it, and your queue and everything you changed stay.
 - A track sees its minutes used against the estimate ("Time: 42 of about 90 min") in its own precheck, heavy, show and prepare-track calls.
 - `ravenseat plugins enable` asks about the powers a plugin wants and does not have, and lets `fair-share` and `team` decide the number of tracks or the task order, so you no longer edit `queue.config.json` by hand. Without a terminal, `--may` and `--decides` do the same, and `plugins pair` offers the missing power.
+- The queue backup also holds the fetched issues with your marks and checks, the log of what was posted to GitHub, the approved project direction and the false alarms of the secret scan, so a restore knows them; a backup that is on already says so once, and an issue source you had trusted without a check is checked again until you choose it again.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

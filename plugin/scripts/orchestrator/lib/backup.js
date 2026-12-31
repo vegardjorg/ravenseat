@@ -1033,7 +1033,7 @@ async function turnOn({ folder, root, remote, make, everyHours, git, env, host }
       names = chooseNames({ manifests, project: path.basename(root), machine: os.hostname(), projectId: await firstCommit(c, root), place: placeOf(root) });
     }
     const asks = confirmedHost && !require('./repoVisibility.js').parseRemote(remote);
-    const choice = { on: true, remote, everyHours, ...names, confirmedHost: asks ? confirmedHost : null, ...(old?.folders ? { folders: old.folders } : {}) };
+    const choice = { on: true, remote, everyHours, ...names, confirmedHost: asks ? confirmedHost : null, issuesToo: true, ...(old?.folders ? { folders: old.folders } : {}) };
     if (fresh) write(folder, STATE_FILE, {});
     write(folder, CHOICE_FILE, choice);
     return choice;
@@ -1131,11 +1131,29 @@ function status({ folder, now = Date.now() }) {
 
 const sizeText = (bytes) => (bytes >= LARGE_BYTES ? `${(bytes / LARGE_BYTES).toFixed(1)} GB` : `${Math.max(0.1, bytes / 2 ** 20).toFixed(1)} MB`);
 
-/** The lines a leader command shows now: a new kind of failure, files left out and a large repo, each said once. */
+/** What went in after the first version, in the words `backup on` explains it with. */
+const ISSUES_TOO =
+  'the fetched issues with their texts (written by others), your marks on them and their checks, the log of what was posted to GitHub, ' +
+  'the approved project direction, and the false alarms of the secret scan (as hashes, with the salt they are made with)';
+
+/** For a backup turned on before ISSUES_TOO went in (no issuesToo in backup.json): one line that says so, once. */
+function newInside({ folder, cli }) {
+  const { choice } = readChoice(folder);
+  if (choice?.on !== true || choice.issuesToo || readState(folder).saidIssues) return [];
+  try {
+    patchState(folder, { saidIssues: true });
+  } catch {
+    // error-ignored: the line is shown now, and once more next time
+  }
+  return [`BACKUP: it now also includes ${ISSUES_TOO}. Keys found in them are masked. To stop the backup: ${cli} backup off.`];
+}
+
+/** The lines a leader command shows now: what is new in it, a new kind of failure, files left out and a large repo, each once. */
 function notice({ folder, cli }) {
   if (readChoice(folder).choice?.on !== true) return [];
+  const lines = newInside({ folder, cli });
+  const said = lines.length;
   const s = readState(folder);
-  const lines = [];
   const mark = {};
   if (s.failure && s.said !== s.failure.kind) {
     lines.push(`BACKUP FAILED: ${s.failure.text}. It is tried again by itself; ${cli} backup status shows it.`);
@@ -1150,7 +1168,7 @@ function notice({ folder, cli }) {
     lines.push(`BACKUP LARGE: the backup repo is ${sizeText(s.sizeBytes)}. Turn it on with a new repo to start again small; the old one keeps its copies.`);
     mark.saidLarge = true;
   }
-  if (lines.length)
+  if (lines.length > said)
     try {
       patchState(folder, mark);
     } catch {
@@ -1162,7 +1180,7 @@ function notice({ folder, cli }) {
 module.exports = {
   CHOICE_FILE, STATE_FILE, CLONE_DIR, LOCK_NAME, EVERY_HOURS, BackupError,
   readChoice, changeChoice, isDue, nextTry, dataFiles, namedDocs, maskFile, addressProblem, targetProblem, hostOf, chooseNames, runGit, ownKeys, decode,
-  plan, turnOn, runBackup, blockedHere, startDue, status, sizeText, notice, configProblem, MAX_FILE, LARGE_BYTES,
+  plan, turnOn, runBackup, blockedHere, startDue, status, sizeText, notice, newInside, ISSUES_TOO, configProblem, MAX_FILE, LARGE_BYTES,
   // For lib/backupRestore.js, which reads the same repo with the same git rules.
   MANIFEST, FORMAT, DOC, caller, openClone, lookAt, fetchTip, firstCommit, localPath, leftAlone, slug, said,
 };

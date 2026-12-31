@@ -66,6 +66,7 @@ function foundLines(f, docs, folders) {
   if (f.masked.length) out.push(`Keys were masked in the copy, and do not come back: ${few(f.masked.map((x) => R.show(x.file)))}.`);
   // Named one by one, never "and 3 more": the owner decides on --yes from this.
   if (f.skipped.length) out.push(`not brought back: ${f.skipped.map((x) => `${R.show(x.file)} (${x.why})`).join(', ')}.`);
+  if (f.untrusted.length) out.push(`The security check of issues was turned off for ${few(f.untrusted)} on the other computer. That choice does not come back: turn it off again on the board's Issues page, or with ${CLI} issues security-check <source> off.`);
   if (docs.length) out.push(`plan documents written into the project: ${docs.map(R.show).join(', ')}.`);
   out.push(...folderLines(f, folders));
   return out;

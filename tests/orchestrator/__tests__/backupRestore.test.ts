@@ -275,6 +275,129 @@ describe('what comes back (acceptance)', () => {
   });
 });
 
+describe('the issues, the posted reports and the owner\'s choices', () => {
+  const IC = require('../../../plugin/scripts/orchestrator/lib/issueCheck.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+  const ST = require('../../../plugin/scripts/orchestrator/lib/issueStore.js'); // eslint-disable-line @typescript-eslint/no-require-imports
+  const AT = '2026-12-01T10:00:00.000Z';
+  const issue = (key: string, more: object = {}) => ({ source: 'github', key, title: `Issue ${key}`, author: 'someone', createdAt: AT, updatedAt: AT, open: true, state: 'new', ...more });
+  const check = { at: '2026-12-02T10:00:00.000Z', commit: 'a1'.repeat(20), readAll: true, textHash: 'b2'.repeat(32), type: 'bug', severity: 'low', suspicious: false, status: 'real', places: ['src/a.js:1'], summary: 'It is so', task: 'Fix it' };
+  const storeOf = (...items: Any[]) => JSON.stringify({ version: 1, sources: { github: { repo: 'acme/tool' } }, items: Object.fromEntries(items.map((x) => [`github:${x.key}`, x])) });
+  const write = (folder: string, files: Record<string, string>) => {
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(folder, rel)), { recursive: true });
+      fs.writeFileSync(path.join(folder, rel), text);
+    }
+  };
+  const settings = (file: string, issues: object) => fs.writeFileSync(file, JSON.stringify({ ...(fs.existsSync(file) ? read(file) : {}), issues }, null, 2));
+  /** The old computer with these files and issue settings in its backup. */
+  function withIssues(files: Record<string, string>, issues: object | null = null, tasks?: Any[]) {
+    const old = oldComputer(tasks ? { tasks } : {});
+    write(old.folder, files);
+    if (issues) settings(old.configFile, issues);
+    const r = old.run('backup', 'now');
+    if (r.code !== 0) throw new Error(r.out);
+    return old;
+  }
+  const line = (out: string, start: string) => out.split('\n').find((l) => l.startsWith(start)) ?? '';
+
+  it('acceptance 1: in an empty folder a dismissed issue stays dismissed, a checked one is not checked again and a posted report is not offered again', () => {
+    const p = newComputer();
+    // Both computers have the project's first commit, so it stands for the merge that was pushed.
+    const sha = p.g(['rev-parse', 'HEAD']);
+    const files = {
+      'issues/issue-store.json': storeOf(issue('12', { state: 'dismissed' }), issue('13', { check }), issue('14')),
+      'issue-reports.json': JSON.stringify({ reported: { [`FIXED@${sha}`]: { at: AT, target: 'acme/tool#12' } } }),
+      'direction-approved.json': JSON.stringify({ version: 1, approved: { fields: { what: 'A queue' }, by: 'owner', at: AT }, settled: {} }),
+      'secret-scan-ignore.json': JSON.stringify({ version: 1, salt: 'c3'.repeat(16), ignored: [{ hash: 'd4'.repeat(8), at: AT }] }),
+    };
+    const old = withIssues(files, { onPush: 'comment' }, [{ ...task('FIXED'), status: 'done', merge_commit: sha, issue: { repo: 'acme/tool', number: 12 } }]);
+    const r = p.run('backup', 'restore', old.bare, '--yes');
+    expect(r.code, r.out).toBe(0);
+    for (const [f, text] of Object.entries(files)) expect(fs.existsSync(path.join(p.folder, f)) && fs.readFileSync(path.join(p.folder, f), 'utf8'), f).toBe(text);
+    expect(ST.readStore(p.folder).items['github:12'].state).toBe('dismissed');
+    const due = IC.due({ folder: p.folder, config: { issues: { check: { enabled: true } } }, sources: ['github'], now: Date.now() });
+    expect(due.map((x: Any) => x.key)).toEqual(['14']);
+
+    const gh = path.join(tmp('br-gh-'), 'gh.mjs');
+    fs.writeFileSync(gh, 'export default () => ({ code: 0, out: \'{"visibility":"PRIVATE"}\', err: \'\' });\n');
+    (p.env as Any).QUEUE_GH = gh;
+    p.g(['remote', 'set-url', 'origin', 'https://github.com/acme/tool.git']);
+    p.g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    expect(p.run('issues', 'report').out).toMatch(/nothing to report/);
+    fs.rmSync(path.join(p.folder, 'issue-reports.json'));
+    expect(p.run('issues', 'report').out).toContain('acme/tool#12'); // without the restored log it would be
+  });
+
+  it('acceptance 3: a source trusted without a check is not trusted after a restore, one line says so, and the settings here keep their own', () => {
+    const old = withIssues({}, { onPush: 'off', check: { enabled: true, trusted: ['github', 'tracker'] } });
+    const p = newComputer();
+    const says = 'The security check of issues was turned off for github, tracker on the other computer.';
+    expect(line(p.run('backup', 'restore', old.bare).out, says)).toMatch(/does not come back.*issues security-check/);
+    const r = p.run('backup', 'restore', old.bare, '--yes');
+    expect(r.code, r.out).toBe(0);
+    expect(r.out.split(says)).toHaveLength(2);
+    expect(read(p.configFile).issues).toEqual({ onPush: 'off', check: { enabled: true } });
+
+    const own = newComputer();
+    settings(own.configFile, { check: { trusted: ['mine'] } });
+    const before = fs.readFileSync(own.configFile, 'utf8');
+    expect(own.run('backup', 'restore', old.bare, '--yes').code).toBe(0);
+    expect(fs.readFileSync(own.configFile, 'utf8')).toBe(before);
+    expect(read(path.join(own.folder, 'queue.config.from-backup.json')).issues.check).toEqual({ enabled: true });
+  });
+
+  it('an older backup without these files restores as before: what is here of them stays', () => {
+    const old = oldComputer();
+    const p = plain([task('MINE')]);
+    const mine = { 'issues/issue-store.json': storeOf(issue('12', { state: 'dismissed' })), 'issue-reports.json': '{"reported":{}}', 'direction-approved.json': '{"version":1}', 'secret-scan-ignore.json': '{"version":1}' };
+    write(p.folder, mine);
+    const r = p.run('backup', 'restore', old.bare, '--yes');
+    expect(r.code, r.out).toBe(0);
+    expect(p.queue().tasks).toHaveLength(5);
+    expect(all(p.folder)).toMatchObject(mine);
+  });
+
+  it('the log of posts here and the one in the backup are joined, so nothing posted from either is offered again', () => {
+    const row = (n: number, url = 'here') => ({ at: AT, target: `acme/tool#${n}`, url });
+    const old = withIssues({ 'issue-reports.json': JSON.stringify({ reported: { 'A@1': row(1, 'there'), 'B@2': row(2, 'there') } }) });
+    const p = plain([task('MINE')]);
+    const mine = JSON.stringify({ reported: { 'B@2': row(2), 'C@3': row(3) } });
+    write(p.folder, { 'issue-reports.json': mine });
+    const r = p.run('backup', 'restore', old.bare, '--yes');
+    expect(r.code, r.out).toBe(0);
+    const joined = { reported: { 'A@1': row(1, 'there'), 'B@2': row(2), 'C@3': row(3) } };
+    expect(read(path.join(p.folder, 'issue-reports.json'))).toEqual(joined);
+    const kept = path.join(p.folder, 'before-restore');
+    expect(fs.readFileSync(path.join(kept, fs.readdirSync(kept)[0], 'issue-reports.json'), 'utf8')).toBe(mine);
+
+    // One here that cannot be read has nothing to join: the backup's comes back.
+    write(p.folder, { 'issue-reports.json': '[' });
+    expect(p.run('backup', 'restore', old.bare, '--yes').code).toBe(0);
+    expect(Object.keys(read(path.join(p.folder, 'issue-reports.json')).reported)).toEqual(['A@1', 'B@2']);
+  });
+
+  it('a broken issue store, check list or log of posts in the repo: each is named, the rest is restored, the issues start empty and the log here stays', () => {
+    const old = withIssues({ 'issues/issue-store.json': storeOf(issue('12')), 'issues/acme-tool-12.md': 'Their text\n' });
+    const own = [...old.own.split('/'), 'data'];
+    putInRepo(old.bare, [...own, 'issues', 'issue-store.json'], '{ "items": {');
+    // It parses, and the reader of the checks stops on it: no issue would ever be checked.
+    putInRepo(old.bare, [...own, 'issues', 'issue-checks.json'], '{}');
+    putInRepo(old.bare, [...own, 'issue-reports.json'], '[');
+    const p = plain([task('MINE')]);
+    const posted = JSON.stringify({ reported: { 'C@3': { at: AT, target: 'acme/tool#3' } } });
+    write(p.folder, { 'issues/issue-store.json': storeOf(issue('99')), 'issue-reports.json': posted });
+    const r = p.run('backup', 'restore', old.bare, '--yes');
+    expect(r.code, r.out).toBe(0);
+    expect(line(r.out, 'not brought back:')).toMatch(/data\/issues\/issue-store\.json \(it cannot be read, so the issues start empty\)/);
+    for (const f of ['data/issues/issue-checks.json', 'data/issue-reports.json']) expect(line(r.out, 'not brought back:'), f).toContain(`${f} (it cannot be read`);
+    expect(p.queue().tasks).toHaveLength(5);
+    expect(fs.readFileSync(path.join(p.folder, 'issues', 'acme-tool-12.md'), 'utf8')).toBe('Their text\n');
+    expect(all(p.folder)['issue-reports.json']).toBe(posted);
+    expect(ST.readStore(p.folder).items).toEqual({});
+    expect(IC.readRuns(p.folder).runs).toEqual([]);
+  });
+});
+
 describe('what changes nothing', () => {
   /** Runs a restore with --yes over a queue of one task, and checks it is refused with nothing changed. */
   const refused = (bare: string, ...more: string[]) => {
