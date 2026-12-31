@@ -4,7 +4,7 @@
 // The list is asked inside share.change(), on the newest list and in the same send that says I have started. So of two people
 // who start at the same time, the one git refuses is asked again and then sees the other.
 // Each function gets c, which index.mjs makes (context): the list, the clock, and what it may ask of the queue and do there.
-import { Fault, core, isEnded, isStarted, recordOf, take, when } from './share.mjs';
+import { Fault, core, isEnded, isStarted, recordOf, take, updated, when } from './share.mjs';
 
 const DAY_MS = 24 * 60 * 60_000;
 const LATE_MS = 10 * 60_000; // a task that has run this long has been through its check at start, or never will
@@ -25,15 +25,21 @@ const cut = (s, max, keepEnd = false) => {
 const sharedIdOf = (localId) => (/^TEAM-[a-z0-9]{8}$/.test(localId) ? `t-${localId.slice(5)}` : null);
 
 /**
- * No sign of life for a day. A person's file is written every 8 hours, so what counts is how long this computer has seen the
- * same time there, by its own clock: the other clock may be wrong. Before the first look there is only the time itself.
+ * Since when a person has shown no sign of life, if that is over a day, or null. A person's file is written every 8 hours, so
+ * what counts is how long this computer has seen the same time there, by its own clock: the other clock may be wrong. So at
+ * first sight nobody is away. person undefined: started a task and is not among the people, which is no news either.
+ * One whose file is of a newer version is never away, since their time cannot be read here.
  */
-export function isOld(person, seen, now) {
-  if (!person) return true;
-  const at = Date.parse((!seen ? person.updatedAt : seen.updatedAt === person.updatedAt ? seen.at : null) ?? '');
-  return Number.isFinite(at) && now - at > DAY_MS;
+export function awaySince(person, seen, now) {
+  if (person?.state === 'newer') return null;
+  const at = Date.parse(seen && seen.updatedAt === (person?.updatedAt ?? null) ? seen.at : '');
+  return Number.isFinite(at) && now - at > DAY_MS ? seen.at : null;
 }
-const seenNow = (seen, people, at) => Object.fromEntries(people.map((p) => [p.name, seen[p.name]?.updatedAt === p.updatedAt ? seen[p.name] : { updatedAt: p.updatedAt, at }]));
+export const isOld = (person, seen, now) => awaySince(person, seen, now) !== null;
+function seenNow(seen, { people, tasks }, at) {
+  const times = { ...Object.fromEntries(tasks.filter(isStarted).map((t) => [t.startedBy, null])), ...Object.fromEntries(people.map((p) => [p.name, p.updatedAt])) };
+  return Object.fromEntries(Object.entries(times).map(([name, updatedAt]) => [name, seen[name]?.updatedAt === updatedAt ? seen[name] : { updatedAt, at }]));
+}
 
 /** What two tasks both change, by the queue's own rules for two tasks here. hot: only the project's hotspots, which many share. */
 export function common(a, b, hotspots = []) {
@@ -103,6 +109,9 @@ const lineOf = (c, row) => `${said(c, row)}${row.old ? ` (no sign of life from $
 const waiting = (c, r, row) => (r.waitsFor?.id === row.with.id && r.waitsFor.name === row.who ? r : { ...r, waitsFor: { id: row.with.id, name: row.who, since: iso(c) } });
 const stopNote = (c, row) => ({ with: { id: row.with.id, title: row.with.title, name: row.who, since: row.with.since, status: row.with.status }, files: row.files, db: row.db });
 
+/** The words of a task in my queue, for the list. */
+const textOf = ({ local }, localId) => ({ title: local.title || localId, description: local.description });
+
 /**
  * The start of a task of mine: stops when someone has it or what it changes, else says to the team that I have started it.
  * late: why the timer does it instead. Then nothing stops it, since the work goes on already.
@@ -132,8 +141,13 @@ export async function start(c, localId, { late = null } = {}) {
           // Dropped before, or another person's: that record is left as it is, and my work gets one of its own.
           if (old && (isEnded(old) || rows.some((x) => x.own))) return AGAIN;
           const { branch, files, db, shared } = facts;
-          const mine = old ?? share.draft(facts.local.title || localId);
-          if (!stop) return take(share.me(), { localId, branch, files, db, shared }, iso(c))(mine);
+          const mine = old ?? share.draft(textOf(facts, localId));
+          if (!stop) {
+            const next = take(share.me(), { localId, branch, files, db, shared }, iso(c))(mine);
+            // Noted before the send, which may be cut off: so notMine() knows the list as it was before this start.
+            if (next?.startedBy && old?.since) share.memory((x) => (x.before[localId] = [...new Set([...(x.before[localId] ?? []), old.since])].slice(-20)));
+            return next;
+          }
           const next = waiting(c, mine, stop);
           return next === old ? null : { ...next, localId, branch, files, db, shared };
         },
@@ -148,8 +162,9 @@ export async function start(c, localId, { late = null } = {}) {
   }
   const lines = [...(late ? [late] : []), ...rows.filter((x) => x !== stop && (x.old || (!x.own && !x.files.length && !x.db.length))).map((x) => lineOf(c, x)), ...unreadLines(view)];
   share.memory((x) => {
-    x.seen = seenNow(x.seen, view.people, iso(c));
-    for (const k of ['stops', 'lines', 'late']) delete x[k][localId];
+    x.seen = seenNow(x.seen, view, iso(c));
+    for (const k of ['stops', 'lines', 'late', 'lost']) delete x[k][localId];
+    if (!stop) x.sent[localId] = recordOf(r.record);
     if (stop) x.stops[localId] = { ...stopNote(c, stop), at: iso(c), free: false };
     else if (lines.length) x.lines[localId] = lines.join('. ');
   });
@@ -173,9 +188,13 @@ export async function allow(c, id) {
   }
   const facts = c.ask(id);
   if (!facts) throw new Fault(`there is no task ${id} in your queue`);
+  const ended = (await share.picture()).tasks.filter(isEnded).map((t) => t.id);
   share.memory((m) => {
     m.allowed[id] = iso(c);
     delete m.stops[id];
+    // One the team took off the list while I was away gets a new record at the next look.
+    if (m.lost[id] && ended.includes(m.ids[id])) delete m.ids[id];
+    delete m.lost[id];
   });
   const done = `${id} is not stopped by the team's list any more.`;
   if (!isOurs(facts)) return done;
@@ -236,6 +255,29 @@ function whyLate(c, t, m) {
   return Number.isFinite(at) && c.now() - at > LATE_MS ? 'it began, or went on after a pause, without a check against the team' : null;
 }
 
+/**
+ * The tasks started here that the list does not have as started by me. send: gone, or with a time from before my start, so the
+ * list was set back: again as they last were. lost: { local id: shared id }, any other change is a colleague's and stays. A
+ * record's time is that of its last start, whoever made it. One whose start never arrived is in neither: the late check has it.
+ */
+function notMine(c, list, { sent, before }) {
+  const me = c.share.me();
+  const [send, lost] = [[], {}];
+  for (const [id, localId] of Object.entries(c.share.here())) {
+    const t = list.tasks.find((x) => x.id === id);
+    if (t && (t.state !== 'ok' || (t.startedBy === me && t.status !== 'dropped'))) continue;
+    const facts = c.ask(localId);
+    if (facts && isEnded(facts)) continue;
+    const was = sent[localId];
+    const open = t?.status === 'open' && (t.responsible === null || t.responsible === me);
+    const back = !!t && (before[localId] ?? []).includes(t.since);
+    if (!t || (open && back)) {
+      if (was) send.push(updated(was, facts));
+    } else if (back ? was : !open || t.localId !== localId) lost[localId] = id; // else I parked it myself, in a look that was cut off
+  }
+  return { send, lost };
+}
+
 /** Gets the list, sends what is new in my tasks, lets go what is free again, and takes in what I was given. */
 export async function look(c) {
   const { share } = c;
@@ -245,7 +287,7 @@ export async function look(c) {
   const unsaid = live.filter((t) => !known.has(t.id)).flatMap((t) => { const why = whyLate(c, t, before); return why ? [[t.id, why]] : []; });
   if (unsaid.length) {
     const ended = new Set((await share.picture()).tasks.filter(isEnded).map((t) => t.id)); // `team drop` was my word on it
-    for (const [id, late] of unsaid.filter(([id]) => !ended.has(before.ids[id])).slice(0, AT_ONCE)) await start(c, id, { late });
+    for (const [id, late] of unsaid.filter(([id]) => !before.lost[id] && !ended.has(before.ids[id])).slice(0, AT_ONCE)) await start(c, id, { late });
   }
 
   const m = share.memory();
@@ -253,9 +295,19 @@ export async function look(c) {
   const facts = Object.fromEntries(Object.keys({ ...m.ids, ...m.allowed }).filter((id) => !started.has(id)).map((id) => [id, c.ask(id)]).filter(([, f]) => f));
   const found = {};
   const view = await share.tick(
-    async (id) => c.ask(id),
-    (list) =>
-      Object.entries(facts).flatMap(([localId, f]) => {
+    async (id) => {
+      const f = c.ask(id);
+      // The words too, when the record began in this queue: a colleague's are theirs, whatever my queue calls the task.
+      const own = f?.local.title && m.ids[id] && m.ids[id] !== sharedIdOf(id);
+      if (!own) return f;
+      const { title, description } = share.draft(textOf(f, id));
+      return { ...f, title, description };
+    },
+    (list) => {
+      const { send, lost } = notMine(c, list, m);
+      // Noted before the task leaves here.json: else a look that is cut off in between would take it for one that was never told.
+      if (Object.keys(lost).length) share.memory((x) => Object.assign(x.lost, lost));
+      return [...send, ...Object.entries(facts).flatMap(([localId, f]) => {
         const ended = isEnded(f);
         const stop = ended || f.local.parked || m.allowed[localId] ? null : stopOf(holders(c, list, share.here(), m, localId, f));
         // What stopped it cannot be read now, so nobody knows that it is free: the stop stays as it is.
@@ -266,15 +318,22 @@ export async function look(c) {
         // One that a colleague added stays on the list when I do not do it.
         const next = stop && m.stops[localId] ? waiting(c, r, stop) : { ...r, waitsFor: null, status: f.status === 'delivered' || (ended && r.addedBy === share.me()) ? f.status : r.status };
         return JSON.stringify(recordOf(next)) === JSON.stringify(recordOf(r)) ? [] : [next];
-      }),
+      })];
+    },
   );
 
-  const mine = new Set(Object.values(share.here()));
+  const here = Object.entries(share.here());
+  const mine = new Set(here.map(([, localId]) => localId));
   const runs = new Set(live.filter((t) => ['picked', 'running', 'review'].includes(t.status)).map((t) => t.id));
   const after = share.memory((x) => {
-    x.seen = seenNow(x.seen, view.people, iso(c));
+    x.seen = seenNow(x.seen, view, iso(c));
+    x.sent = Object.fromEntries(here.flatMap(([id, localId]) => {
+      const t = view.tasks.find((r) => r.id === id && r.state === 'ok' && isStarted(r) && r.startedBy === share.me());
+      const r = t ? recordOf(t) : x.sent[localId];
+      return r ? [[localId, r]] : [];
+    }));
     for (const [id, { ended, stop, unread }] of Object.entries(found)) {
-      if (ended) for (const k of ['ids', 'stops', 'allowed']) delete x[k][id];
+      if (ended) for (const k of ['ids', 'stops', 'allowed', 'lost', 'before']) delete x[k][id];
       else if (!unread && x.stops[id] && x.stops[id].at === m.stops[id]?.at) Object.assign(x.stops[id], stop ? stopNote(c, stop) : {}, { free: !stop });
     }
     for (const id of Object.keys(x.lines)) if (!mine.has(id)) delete x.lines[id];

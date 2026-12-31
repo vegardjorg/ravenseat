@@ -241,9 +241,13 @@ describe('a long list', () => {
   it('is dealt out over the panels, and what does not fit is counted', async () => {
     const p = open();
     p.give(await panels(many(70)));
-    expect(p.titles()[0]).toBe('Nobody yet, 57 tasks'); // 60 rows less the first one and two people
+    expect(p.titles()[0]).toBe('Nobody yet, 70 tasks'); // 57 of them are shown
     expect(p.state()).toContain('13 more rows are not shown here. See all with: ravenseat team status');
     expect((await shownFor(many(40))).state()).not.toContain('not shown');
+    const s = many(140);
+    s.tasks.forEach((t: Obj, i: number) => (t.responsible = i % 2 ? 'kari' : 'ola'));
+    s.tasks[1].status = 'dropped';
+    expect((await shownFor(s)).titles()).toEqual(['ola (you), 70 tasks', 'kari, 69 tasks']);
   });
 
   it('20 rows of the longest texts, in a script of 3 bytes a letter, are within what the board takes', async () => {
@@ -331,6 +335,9 @@ describe('the commands to copy', () => {
     const p = await shownFor(FULL());
     expect(p.find('t-aaaaaaaa-who')).toBeNull();
     expect(p.part('kari')).toContain('kari has started this, so who is responsible cannot be changed.');
+    const s = FULL();
+    s.tasks[0].old = true; // no sign of life from kari for a day
+    expect((await shownFor(s)).find('t-aaaaaaaa-who')).not.toBeNull();
   });
 
   it('an id or a name that is more than plain letters never gets into a command', async () => {
