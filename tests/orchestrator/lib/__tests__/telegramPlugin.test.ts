@@ -86,17 +86,17 @@ function fakeTelegram(clock: { now: number }) {
 }
 
 /** A project with the plugin on, a queue in memory and a paired owner. */
-async function project({ paired = true, may = ['owner-answer'] as string[] } = {}) {
+async function project({ paired = true, may = ['owner-answer'] as string[], tasks = [{ id: 'A-1', status: 'running', title: 'One' }] as Any[], log = [] as Any[] } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-telegram-')));
   temps.push(root);
   const folder = path.join(root, 'q');
   fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, 'times.jsonl'), '');
+  fs.writeFileSync(path.join(folder, 'times.jsonl'), log.map((r) => `${JSON.stringify(r)}\n`).join(''));
   const dir = path.join(root, '.ravenseat', 'hooks', 'telegram');
   fs.cpSync(path.join(HC.SAMPLE_DIR, 'telegram'), dir, { recursive: true });
   const entry = { plugin: 'telegram', cmd: ['node', '.ravenseat/hooks/telegram/index.mjs'], timeoutSec: 45, required: false, may };
   const hooks = Object.fromEntries(manifest.events.map((e: string) => [e, [entry]]));
-  const p: Any = { root, folder, now: START, env: { TELEGRAM_BOT_TOKEN: TOKEN }, ran: [], outs: [], errs: [], batches: [], queue: { tasks: [{ id: 'A-1', status: 'running', title: 'One' }], question: {}, resolved: [], resolutions: {} } };
+  const p: Any = { root, folder, now: START, env: { TELEGRAM_BOT_TOKEN: TOKEN }, ran: [], outs: [], errs: [], batches: [], queue: { tasks, question: {}, resolved: [], resolutions: {} } };
   const tg = fakeTelegram(p);
   p.tg = tg;
   /** The queue command of a message, done on the queue in memory. */
@@ -646,6 +646,163 @@ describe('acceptance 7 and 8: no power but owner-answer, and no token anywhere',
     p.tg.say('/resume');
     await p.look(4 * MIN);
     expect(p.ran.map((a: string[]) => a[0])).toEqual(['resume']);
+  });
+});
+
+describe('news: ready for review, a red merge or CI, and idle', () => {
+  const write = (p: Any, row: Any) => fs.appendFileSync(path.join(p.folder, 'times.jsonl'), `${JSON.stringify({ time: new Date(p.now).toISOString(), ...row })}\n`);
+  const set = (p: Any, id: string, status: string) => void (p.queue.tasks.find((x: Any) => x.id === id).status = status);
+  /** What came since the last call. */
+  const news = (p: Any) => {
+    const all = p.tg.shown().map((m: Any) => m.text);
+    const fresh = all.slice(p.told ?? 0);
+    p.told = all.length;
+    return fresh;
+  };
+  const go = (p: Any, batch: Any, env = p.env): Promise<Any> => TG.run(batch, { env, dir: path.join(p.root, '.ravenseat', 'hooks', 'telegram'), send: p.tg.send, now: () => p.now, sleep: async (ms: number) => void (p.now += ms) });
+  const idle = (n: number) => ({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: { waitingOnOwner: n } });
+  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `A-${i + 1}`, status: 'running', title: `Task ${i + 1}` }));
+
+  it('each is one short line, and a start, a step or a finished review says nothing', async () => {
+    const p = await project({ tasks: [{ id: 'A-1', status: 'waiting', title: 'Fix\nthe login' }] });
+    news(p);
+    set(p, 'A-1', 'running');
+    await p.look();
+    expect(news(p)).toEqual([]);
+    set(p, 'A-1', 'review');
+    await p.look();
+    expect(news(p)).toEqual(['Ready for review: A-1 Fix the login']);
+    write(p, { event: 'merge-gate-red', task: 'A-1' });
+    await p.look();
+    expect(news(p)).toEqual(['Merge is red: A-1 Fix the login']);
+    write(p, { event: 'batch-culprit', task: 'A-1' });
+    await p.look();
+    expect(news(p)).toEqual(['Merge is red: A-1 Fix the login']);
+    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', runs: 3, red: 1, task: 'CI-1' });
+    await p.look();
+    expect(news(p)).toEqual(['CI is red. The task that fixes it: CI-1']);
+    for (const verdict of ['green', 'infra', 'none', 'timeout']) write(p, { event: 'ciWatch', sha: 'abd', verdict });
+    set(p, 'A-1', 'done');
+    await p.look();
+    expect(news(p)).toEqual([]);
+    expect(await go(p, idle(2))).toEqual({ code: 0, out: { note: 'telegram: message sent' } });
+    expect(await go(p, idle(0))).toMatchObject({ code: 0 });
+    expect(news(p)).toEqual(['Ravenseat: the queue is idle, nothing active or startable. 2 questions wait on you.', 'Ravenseat: the queue is idle, nothing active or startable.']);
+  });
+
+  it('several in one look are one message, and a restart or the same events again tell nothing twice', async () => {
+    const p = await project({ tasks: many(3) });
+    const batches: Any[] = [];
+    const { run } = p;
+    p.run = (b: Any) => (b.events.length && batches.push(b), run(b));
+    news(p);
+    for (const id of ['A-1', 'A-2']) set(p, id, 'review');
+    write(p, { event: 'merge-gate-red', task: 'A-3' });
+    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' });
+    await p.look();
+    const [text, ...more] = news(p);
+    expect(more).toEqual([]);
+    expect(text.split('\n').sort()).toEqual(['CI is red. The task that fixes it: CI-1', 'Merge is red: A-3', 'Ready for review: A-1 Task 1', 'Ready for review: A-2 Task 2']);
+    p.pump = p.makePump();
+    await p.look();
+    expect(batches.length).toBeGreaterThan(0);
+    for (const b of [...batches]) await run(b); // it was stopped before its position was saved
+    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }); // the same commit was watched again
+    await p.look();
+    expect(news(p)).toEqual([]);
+  });
+
+  it('after a long time without an answer it is one message with counts, without what is no longer true', async () => {
+    const p = await project({ tasks: many(9) });
+    news(p);
+    p.tg.fail = 'down';
+    for (let i = 1; i <= 9; i += 1) {
+      set(p, `A-${i}`, 'review');
+      await p.look();
+    }
+    write(p, { event: 'merge-gate-red', task: 'A-1' });
+    write(p, { event: 'merge-gate-red', task: 'A-2' });
+    set(p, 'A-9', 'running');
+    await p.look();
+    set(p, 'A-2', 'done');
+    await p.look();
+    p.tg.fail = null;
+    await p.look(10 * MIN);
+    expect(news(p)).toEqual(['News from the queue: 7 tasks are ready for review, 1 merge is red. See the board.']);
+  });
+
+  it('nothing is told of what happened before the plugin was on, or before you paired', async () => {
+    const time = new Date(START - MIN).toISOString();
+    const p = await project({ paired: false, tasks: [{ id: 'A-1', status: 'review', title: 'One' }, { id: 'A-2', status: 'running', title: 'Two' }], log: [{ time, event: 'merge-gate-red', task: 'A-1' }, { time, event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }] });
+    set(p, 'A-2', 'review');
+    await p.look();
+    await p.pair();
+    await p.look();
+    expect(p.tg.shown().filter((m: Any) => /is red|Ready|News/.test(m.text))).toEqual([]);
+    set(p, 'A-2', 'running');
+    await p.look();
+    set(p, 'A-2', 'review');
+    await p.look();
+    expect(p.tg.find('Ready for review').map((m: Any) => m.text)).toEqual(['Ready for review: A-2 Two']);
+  });
+
+  it('a state file from the version before still counts: the chat is known and the news comes', async () => {
+    const p = await project();
+    news(p);
+    const { told: _told, titles: _titles, ...old } = p.state();
+    fs.writeFileSync(p.stateFile, JSON.stringify(old));
+    set(p, 'A-1', 'review');
+    await p.look();
+    expect(news(p)).toEqual(['Ready for review: A-1 One']);
+  });
+
+  it('the idle message always ends well: not paired, no token, a wait and no answer are one note, and the state is not written', async () => {
+    const p = await project({ paired: false });
+    expect((await go(p, idle(1))).out!.note).toMatch(/does not know your chat yet.*plugins pair telegram$/);
+    await p.pair();
+    const before = fs.readFileSync(p.stateFile, 'utf8');
+    const n = p.tg.shown().length;
+    expect(await go(p, idle(1), {})).toEqual({ code: 0, out: { note: TG.LINES.noToken } });
+    p.tg.fail = 'down';
+    expect(await go(p, idle(1))).toEqual({ code: 0, out: { note: TG.LINES.down } });
+    p.tg.fail = { status: 429, body: { parameters: { retry_after: 90 } } };
+    expect((await go(p, idle(1))).out!.note).toBe('telegram: Telegram asks to wait 90 s, so the message that the queue is idle was not sent.');
+    p.tg.fail = null;
+    expect(p.tg.shown()).toHaveLength(n);
+    expect(fs.readFileSync(p.stateFile, 'utf8')).toBe(before);
+    fs.writeFileSync(p.stateFile, JSON.stringify({ ...JSON.parse(before), notBefore: p.now + 5_000 }));
+    expect((await go(p, idle(1))).out!.note).toContain('asks to wait 5 s');
+    expect(p.tg.shown()).toHaveLength(n);
+  });
+});
+
+describe('ravenseat telegram check', () => {
+  const answer = (status: number, body: Any) => async () => ({ status, headers: { get: () => null }, json: async () => body });
+  const env = { TELEGRAM_BOT_TOKEN: TOKEN };
+
+  it('is a command of the plugin, and names the bot with one getMe', async () => {
+    expect(PM.checkManifest(manifest).plugin.commands).toMatchObject([{ name: 'check', run: ['node', 'index.mjs', 'check'] }]);
+    const calls: Any[] = [];
+    const send: Any = async (url: string, init: Any) => (calls.push([url, init.body]), answer(200, { ok: true, result: { id: 1, is_bot: true, username: 'my_raven_bot', first_name: 'My\u202e\nRaven' } })());
+    expect(await TG.check({ env, send })).toEqual({ code: 0, line: 'telegram: the token in this terminal belongs to the bot @my_raven_bot (My Raven).' });
+    expect(calls).toEqual([[`https://api.telegram.org/bot${TOKEN}/getMe`, '{}']]);
+  });
+
+  it('says why not in plain words, and never the token', async () => {
+    const no = (status: number, more: Any = {}) => answer(status, { ok: false, error_code: status, description: `no ${TOKEN}`, ...more });
+    const cases: [Any, string][] = [
+      [no(401), TG.CHECK.token],
+      [no(404), TG.CHECK.token],
+      [no(500), TG.CHECK.down],
+      [async () => Promise.reject(new TypeError(`fetch failed for ${TOKEN}`)), TG.CHECK.down],
+      [no(429, { parameters: { retry_after: 7 } }), 'telegram: Telegram asks this bot to wait 7 s. Try again after that.'],
+      [no(400), TG.CHECK.other],
+      [answer(200, { ok: true, result: { username: `x ${TOKEN}` } }), TG.CHECK.other],
+    ];
+    for (const [send, line] of cases) expect(await TG.check({ env, send })).toEqual({ code: 1, line });
+    const never: Any = async () => expect.unreachable('it must not call');
+    for (const token of ['', 'fake-no-token']) expect(await TG.check({ env: { TELEGRAM_BOT_TOKEN: token }, send: never })).toEqual({ code: 1, line: TG.CHECK.noToken });
+    expect(cases.map(([, line]) => line).join()).not.toContain(TOKEN);
   });
 });
 

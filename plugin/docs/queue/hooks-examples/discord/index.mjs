@@ -1,4 +1,4 @@
-// discord 1.0.0: each owner question as a Discord direct message, answered with a reply to it, and a message when the queue is idle.
+// discord 1.1.0: each owner question as a Discord direct message, answered with a reply to it, and short news from the queue.
 // How to set it up: plugin/docs/queue/plugins.md, "Discord". Plain Node 18+, no imports from Ravenseat: edit it freely.
 //
 // THREE KINDS OF RUNS:
@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ENV_TOKEN = 'DISCORD_BOT_TOKEN';
 const ENV_USER = 'DISCORD_USER_ID';
 const API = 'https://discord.com/api/v10';
-const AGENT = 'DiscordBot (https://github.com/vegardjorg/ravenseat, 1.0.0)'; // Discord asks for this form
+const AGENT = 'DiscordBot (https://github.com/vegardjorg/ravenseat, 1.1.0)'; // Discord asks for this form
 
 const RUN_MS = 33_000; // no request starts later than this in a run, under the 45 s in ravenseat-plugin.json
 const SEND_MS = 12_000; // of that, for sending what waits
@@ -55,6 +55,9 @@ const NOTE_MAX = 1_000;
 const ITEMS_MAX = 300;
 const NOTES_MAX = 100;
 const ASKED_MAX = 200;
+const NEWS_LINES = 5; // more news than this is one line with counts
+const TOLD_MAX = 500; // more than two for each of the 200 events of a batch, which can come again
+const TITLES_MAX = 200;
 const NO_EMBEDS = 1 << 2;
 const SILENT = 1 << 12;
 
@@ -70,6 +73,7 @@ export const LINES = {
   other: () => `discord: ${ENV_USER} is not the user you paired, so nothing is sent. Run ravenseat plugins unpair discord, then pair again.`,
   refused: (why) => `discord: Discord refuses a request (${why}).`,
   item: (about, why) => `discord: Discord does not take the message about ${about} (${why}). Answer it on the board.`,
+  news: (why) => `discord: Discord does not take a message with news from the queue (${why}). See the board.`,
   limit: () => 'discord: Discord keeps telling this bot to wait, so messages and answers come late. Use a bot for this project only.',
   long: (secs) => `discord: Discord asks this bot to wait ${Math.ceil(secs / 60)} minutes, so messages and answers come late. Until then, answer on the board.`,
   blocked: (why) => `discord: Discord's network blocks this bot's requests (${why}). It is tried again by itself. Until then, answer on the board.`,
@@ -118,7 +122,8 @@ const plain = (v) => String(v ?? '').trim().replace(/https?:\/\/[^\s<>|`*\\[\]]+
  * to: DISCORD_USER_ID as it was when the messages were sent. channel: the direct message channel with that user. me: the bot's own id.
  * after: the channel is read up to here. user: the paired user's id, or null. greeted: the message about pairing is sent or in notes.
  * items: code -> an open question: { about, text, how, choices, msg, nonce, tries, bad, at, told }, msg: its message, or null before it is sent.
- * notes: other messages to send: { text, re?, about?, greet?, nonce, tries, bad, at, told }, re: the message it replies to. at: not before this time.
+ * notes: other messages to send: { text, re?, about?, greet?, news?, nonce, tries, bad, at, told }, re: the message it replies to. at: not before this time.
+ * news: what one note tells, see takeNews. seen: the ids of the latest events that were read for news. titles: task id -> title.
  * tries: how often it failed; bad: in how many looks where Discord answered another call; told: it was named in the log;
  * walled: the log said that Discord's network blocked it, which says nothing about the message itself.
  * asked: message id -> { user, code } of a message Ravenseat has not answered yet. pending: { cursor, after } of the last answer. noted: the
@@ -128,7 +133,7 @@ const plain = (v) => String(v ?? '').trim().replace(/https?:\/\/[^\s<>|`*\\[\]]+
  */
 const EMPTY = {
   to: null, channel: null, me: null, after: null, user: null, greeted: false, items: {}, notes: [], asked: {}, pending: null, noted: null, taken: [],
-  wait: { send: 0, read: 0 }, limited: null, mark: null, refused: null, trouble: null, tell: [],
+  wait: { send: 0, read: 0 }, limited: null, mark: null, refused: null, trouble: null, tell: [], seen: [], titles: {},
 };
 
 function readState(file) {
@@ -167,6 +172,8 @@ function readState(file) {
     refused: map(s?.refused),
     trouble: typeof s?.trouble === 'string' ? s.trouble : null,
     tell: list(s?.tell).filter((l) => typeof l === 'string'),
+    seen: list(s?.seen),
+    titles: map(s?.titles) ?? {},
   };
 }
 
@@ -200,6 +207,8 @@ function trim(state) {
   state.items = newest(state.items, ITEMS_MAX);
   state.asked = newest(state.asked, ASKED_MAX);
   state.notes = state.notes.slice(-NOTES_MAX);
+  state.seen = state.seen.slice(-TOLD_MAX);
+  state.titles = newest(state.titles, TITLES_MAX);
 }
 
 // ---- What is shown --------------------------------------------------------------------------------------------------------
@@ -262,6 +271,77 @@ function takeEvent(state, e) {
   }
 }
 
+// ---- News from the queue --------------------------------------------------------------------------------------------------
+// The texts are the same in the plugins telegram, slack and discord. They share no code, so change all three.
+
+/** One line of text for a task's id or title, without markdown. */
+const inLine = (v, max) => cut(plain(String(v ?? '').replace(/\s+/g, ' ')), max);
+
+/** The message with the news: a line for each, or one line with counts when there are many. */
+export function newsText(news) {
+  if (news.length > NEWS_LINES) {
+    const some = (kind, one, many) => {
+      const n = news.filter((x) => x.kind === kind).length;
+      return n ? `${n} ${n === 1 ? one : many}` : '';
+    };
+    const counts = [
+      some('ready', 'task is ready for review', 'tasks are ready for review'), some('merge', 'merge is red', 'merges are red'), some('ci', 'CI run is red', 'CI runs are red'),
+      some('proposed', 'task is proposed (approve it on the board)', 'tasks are proposed (approve them on the board)'),
+    ];
+    return `News from the queue: ${counts.filter(Boolean).join(', ')}. See the board.`;
+  }
+  const line = ({ kind, id, title }) => {
+    if (kind === 'ci') return id ? `CI is red. The task that fixes it: ${inLine(id, 60)}` : 'CI is red.';
+    const what = `${inLine(id, 60)}${title ? ` ${inLine(title, 80)}` : ''}`;
+    if (kind === 'proposed') return `Proposed: ${what} (approve it on the board)`;
+    return `${kind === 'ready' ? 'Ready for review' : 'Merge is red'}: ${what}`;
+  };
+  return news.map(line).join('\n');
+}
+
+const newsOf = (state) => state.notes.find((n) => n.news)?.news ?? [];
+
+/**
+ * What is not sent yet is one note, so it is one message also after a long time without an answer. A changed text gets a new nonce: with the
+ * old one Discord would drop it when it took the first try and its answer was lost.
+ */
+function setNews(state, news) {
+  const note = state.notes.find((n) => n.news);
+  if (!news.length) state.notes = state.notes.filter((n) => n !== note);
+  else if (note) Object.assign(note, { news, text: newsText(news), nonce: unsent().nonce });
+  else addNote(state, { news, text: newsText(news) });
+}
+
+/**
+ * Reads an event for news. News that is no longer true before it was sent goes. An event is read once: after a stop the reader can give
+ * the same ones again. A second watch of a commit is another event about the same red CI, so its commit counts too.
+ */
+function takeNews(state, e) {
+  if (!['task.created', 'task.status-changed', 'merge.red', 'merge.culprit', 'ci.finished'].includes(e?.name) || state.seen.includes(e.id)) return;
+  if (e.id) state.seen.push(e.id);
+  const d = isMap(e.data) ? e.data : {};
+  const id = e.task ? String(e.task) : null;
+  if (id && typeof d.title === 'string') {
+    delete state.titles[id]; // it becomes the newest
+    state.titles[id] = d.title.slice(0, 200);
+  }
+  const add = (kind) => setNews(state, [...newsOf(state).filter((n) => n.kind !== kind || n.id !== id), { kind, id, title: own(state.titles, id) ?? null }]);
+  /** The text stays as it is, with its nonce, when nothing goes. */
+  const drop = (gone) => newsOf(state).some(gone) && setNews(state, newsOf(state).filter((n) => !gone(n)));
+  if (e.name === 'ci.finished') {
+    const commit = `ci ${d.sha}`;
+    if (d.verdict === 'green') drop((n) => n.kind === 'ci');
+    if (d.verdict !== 'check' || state.seen.includes(commit)) return; // another failure than a check comes as a question
+    if (d.sha) state.seen.push(commit);
+    add('ci');
+  } else if (id && e.name === 'task.created') {
+    if (d.status === 'proposed') add('proposed');
+  } else if (id && e.name === 'task.status-changed') {
+    drop((n) => n.id === id && (['ready', 'proposed'].includes(n.kind) || (n.kind === 'merge' && ['done', 'cancelled'].includes(d.to))));
+    if (d.to === 'review') add('ready');
+  } else if (id) add('merge');
+}
+
 /** What came of a message. Only the paired user's messages get one, so its sender is the paired user. */
 function takeReply(state, r) {
   const asked = own(state.asked, r?.messageId);
@@ -306,7 +386,10 @@ function takeBatch(state, { events, inbox, to }) {
       state.greeted = true;
     }
   }
-  if (inbox?.paired || (!inbox && state.user)) for (const e of events) takeEvent(state, e);
+  if (inbox?.paired || (!inbox && state.user)) for (const e of events) {
+    takeEvent(state, e);
+    takeNews(state, e);
+  }
   trim(state);
 }
 
@@ -426,7 +509,7 @@ const isOpen = (x) => x.msg !== null;
 /** Discord does not take this message: named in the log once, and tried again after a wait that grows. */
 function blame(state, x, why, now) {
   x.at = now + Math.min(REFUSED_MS * 2 ** (x.tries - 1), REFUSED_MAX_MS);
-  if (!x.told) tell(state, LINES.item(x.about ? `question ${cut(x.about, 100)}` : 'an answer', why));
+  if (!x.told) tell(state, x.news ? LINES.news(why) : LINES.item(x.about ? `question ${cut(x.about, 100)}` : 'an answer', why));
   x.told = true;
 }
 

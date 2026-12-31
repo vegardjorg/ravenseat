@@ -1,12 +1,14 @@
-// telegram 1.0.0: owner questions and proposed tasks in your own private Telegram chat, answered with a tap or a reply.
-// How to set it up: plugin/docs/queue/plugins.md, "Telegram". Plain Node 18+, no imports from Ravenseat: edit it freely.
+// telegram 1.1.0: owner questions and proposed tasks in your own private Telegram chat, answered with a tap or a reply, and short news
+// from the queue. How to set it up: plugin/docs/queue/plugins.md, "Telegram". Plain Node 18+, no imports from Ravenseat: edit it freely.
 //
-// TWO KINDS OF RUNS, one at a time (the background reader starts them):
+// FOUR KINDS OF RUNS. The background reader starts the first two, one at a time:
 //   a batch with events   only puts what is to be shown in the state file. No network, so an event is never lost when
 //                         Telegram is down, and the plugin is not paused for it.
 //   a batch without       a look: sends what waits, then waits up to 20 s for a tap or a message (getUpdates) and prints it
 //                         as { inbox, cursor }. Ravenseat decides what it does: it knows the paired user, the codes and the ids used.
 //                         What came of it is in the next batch, as `replies`.
+//   queue.idle            one message with counts only. It reads the state file but never writes it, since a look may be running.
+//   the word check        `ravenseat telegram check`: asks Telegram which bot the token belongs to.
 // It prints nothing but that, so it can answer as you within the list in plugins.md, and never push or run a command.
 //
 // WHO: only a private chat, and only the user you paired. A batch never says who that is, so the plugin learns it from the first
@@ -45,6 +47,9 @@ const BUTTONS_MAX = 50;
 const ITEMS_MAX = 300;
 const NOTES_MAX = 100;
 const ASKED_MAX = 200;
+const NEWS_LINES = 5; // more news than this is one line with counts
+const TOLD_MAX = 500; // more than two for each of the 200 events of a batch, which can come again
+const TITLES_MAX = 200;
 
 const RESTART = 'restart the background reader (see plugins.md).';
 /** Everything that can be printed about a failure. No text of an error, an address or an answer is ever added. */
@@ -57,8 +62,15 @@ export const LINES = {
   long: `telegram: Telegram asks this bot to wait more than ${WAIT_LONG_SEC / 60} minutes, so messages and answers come late. Until then, answer on the board.`,
   noToken: `telegram: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token. Set it, then ${RESTART}`,
   noPower: 'telegram: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
-  noBatch: 'telegram: the input is not a batch of events.',
+  noBatch: 'telegram: the input is not a batch of events or a queue.idle event.',
   state: 'telegram: its state file could not be read or saved.',
+};
+/** What `ravenseat telegram check` says when it cannot name the bot. The terminal has its own variables, and nothing is tried again. */
+export const CHECK = {
+  noToken: `telegram: ${ENV_TOKEN} is not set in this terminal, or it is not a bot token. Set it, open a new terminal and try again.`,
+  token: LINES.token,
+  down: 'telegram: Telegram does not answer. Check your network and try again.',
+  other: 'telegram: Telegram answers, but does not say which bot this is. Try again later.',
 };
 const HELP = 'Tap a choice, or reply to a question with your own words. Commands: /status, /pause, /resume, /add <title> (a proposal, with the mission on the lines after it).';
 const GREETING = 'To pair, run "ravenseat plugins pair telegram" in your own terminal and send me the code it shows.';
@@ -77,12 +89,13 @@ export function cut(v, max) {
 
 /**
  * chat: the paired user's chat id, or null. items: code -> a question or task shown or to be shown: { kind, id, text, buttons, choices, note,
- * closed, messageId, dirty }; choices: how many a question has; dirty: Telegram has not got it as it is now. notes: plain messages to send: { text, chat?, about? }.
+ * closed, messageId, dirty }; choices: how many a question has; dirty: Telegram has not got it as it is now. notes: plain messages to send: { text, chat?, about?, news? }.
+ * news: what one note tells, see takeNews. told: the ids of the latest events that were read for news. titles: task id -> title.
  * asked: update id -> { chat, code, tap } of a message Ravenseat has not answered yet. taken: the replies of the last batch, as text:
  * after a look that failed they come again. notBefore: when a 429 ends. long: it is a long one. app: a short hash of the token the last
  * batch had, never the token. bot: the id of the bot it is for. trouble: the failure that was printed last, a key of LINES.
  */
-const EMPTY = { chat: null, items: {}, notes: [], asked: {}, taken: [], notBefore: 0, long: false, app: null, bot: null, trouble: null };
+const EMPTY = { chat: null, items: {}, notes: [], asked: {}, taken: [], notBefore: 0, long: false, app: null, bot: null, trouble: null, told: [], titles: {} };
 
 function readState(file) {
   let text;
@@ -109,6 +122,8 @@ function readState(file) {
     app: typeof s?.app === 'string' ? s.app : null,
     bot: typeof s?.bot === 'string' ? s.bot : null,
     trouble: typeof s?.trouble === 'string' ? s.trouble : null,
+    told: Array.isArray(s?.told) ? s.told : [],
+    titles: isMap(s?.titles) ? s.titles : {},
   };
 }
 
@@ -148,6 +163,8 @@ function trim(state) {
   state.items = newest(state.items, ITEMS_MAX, (x) => x.dirty || !x.closed);
   state.asked = newest(state.asked, ASKED_MAX);
   state.notes = state.notes.slice(-NOTES_MAX);
+  state.told = state.told.slice(-TOLD_MAX);
+  state.titles = newest(state.titles, TITLES_MAX);
 }
 
 // ---- What is shown --------------------------------------------------------------------------------------------------------
@@ -213,6 +230,66 @@ function takeEvent(state, e) {
   else if (e?.name === 'task.status-changed' && d.from === 'proposed') closeAll(state, 'task', String(e.task), d.to === 'cancelled' ? 'Declined.' : `Approved. It is ${d.to} now.`);
 }
 
+// ---- News from the queue --------------------------------------------------------------------------------------------------
+// The texts are the same in the plugins telegram, slack and discord. They share no code, so change all three.
+
+/** One line of text for a task's id or title. */
+const inLine = (v, max) => cut(String(v ?? '').replace(/\s+/g, ' '), max);
+
+/** The message with the news: a line for each, or one line with counts when there are many. */
+export function newsText(news) {
+  if (news.length > NEWS_LINES) {
+    const some = (kind, one, many) => {
+      const n = news.filter((x) => x.kind === kind).length;
+      return n ? `${n} ${n === 1 ? one : many}` : '';
+    };
+    const counts = [some('ready', 'task is ready for review', 'tasks are ready for review'), some('merge', 'merge is red', 'merges are red'), some('ci', 'CI run is red', 'CI runs are red')];
+    return `News from the queue: ${counts.filter(Boolean).join(', ')}. See the board.`;
+  }
+  const line = ({ kind, id, title }) => {
+    if (kind === 'ci') return id ? `CI is red. The task that fixes it: ${inLine(id, 60)}` : 'CI is red.';
+    return `${kind === 'ready' ? 'Ready for review' : 'Merge is red'}: ${inLine(id, 60)}${title ? ` ${inLine(title, 80)}` : ''}`;
+  };
+  return news.map(line).join('\n');
+}
+
+const newsOf = (state) => state.notes.find((n) => n.news)?.news ?? [];
+
+/** What is not sent yet is one note, so it is one message also after a long time without an answer. */
+function setNews(state, news) {
+  const note = state.notes.find((n) => n.news);
+  if (!news.length) state.notes = state.notes.filter((n) => n !== note);
+  else if (note) Object.assign(note, { news, text: newsText(news) });
+  else state.notes.push({ news, text: newsText(news) });
+}
+
+/**
+ * Reads an event for news. News that is no longer true before it was sent goes. An event is read once: after a stop the reader can give
+ * the same ones again. A second watch of a commit is another event about the same red CI, so its commit counts too.
+ */
+function takeNews(state, e) {
+  if (!['task.status-changed', 'merge.red', 'merge.culprit', 'ci.finished'].includes(e?.name) || state.told.includes(e.id)) return;
+  if (e.id) state.told.push(e.id);
+  const d = isMap(e.data) ? e.data : {};
+  const id = e.task ? String(e.task) : null;
+  const add = (kind) => setNews(state, [...newsOf(state).filter((n) => n.kind !== kind || n.id !== id), { kind, id, title: own(state.titles, id) ?? null }]);
+  const drop = (gone) => setNews(state, newsOf(state).filter((n) => !gone(n)));
+  if (e.name === 'ci.finished') {
+    const commit = `ci ${d.sha}`;
+    if (d.verdict === 'green') drop((n) => n.kind === 'ci');
+    if (d.verdict !== 'check' || state.told.includes(commit)) return; // another failure than a check comes as a question
+    if (d.sha) state.told.push(commit);
+    add('ci');
+  } else if (id && e.name === 'task.status-changed') {
+    if (typeof d.title === 'string') {
+      delete state.titles[id]; // it becomes the newest
+      state.titles[id] = cut(d.title, 200);
+    }
+    drop((n) => n.id === id && (n.kind === 'ready' || (n.kind === 'merge' && ['done', 'cancelled'].includes(d.to))));
+    if (d.to === 'review') add('ready');
+  } else if (id) add('merge');
+}
+
 /** What came of a message. Only the paired user's messages get a reply, so its sender is the paired user. */
 function takeReply(state, r) {
   const asked = own(state.asked, r?.messageId);
@@ -247,7 +324,10 @@ function takeBatch(state, { events, inbox, app, bot }) {
     for (const r of replies) if (!state.taken.includes(JSON.stringify(r))) takeReply(state, r);
     state.taken = replies.map((r) => JSON.stringify(r));
   }
-  if (inbox?.paired || (!inbox && state.chat)) for (const e of events) takeEvent(state, e);
+  if (inbox?.paired || (!inbox && state.chat)) for (const e of events) {
+    takeEvent(state, e);
+    takeNews(state, e);
+  }
   // Decided before it was ever shown: there is nothing to show.
   for (const [code, x] of Object.entries(state.items)) if (x.closed && !x.messageId) delete state.items[code];
   trim(state);
@@ -429,19 +509,73 @@ async function look(ctx, state, { paired, cursor }) {
   return got.cursor === undefined ? null : { inbox: got.inbox, cursor: got.cursor };
 }
 
+/** The message when the queue is idle: counts only. */
+export function idleText(e) {
+  const n = Number(e?.counts?.waitingOnOwner);
+  return `Ravenseat: the queue is idle, nothing active or startable.${Number.isInteger(n) && n > 0 ? ` ${n} question${n === 1 ? ' waits' : 's wait'} on you.` : ''}`;
+}
+
+/** The queue.idle event. It always ends well: a message that failed is one note in hooks.log. */
+async function idle(e, ctx, file) {
+  const note = (text) => ({ code: 0, out: { note: text } });
+  const late = (secs) => note(`telegram: Telegram asks to wait ${secs} s, so the message that the queue is idle was not sent.`);
+  let state = EMPTY;
+  try {
+    state = readState(file);
+  } catch {
+    // Without it nobody is known to write to, and the next line says so.
+  }
+  if (!state.chat) return note('telegram: it does not know your chat yet, so the message that the queue is idle was not sent. Pair first: ravenseat plugins pair telegram');
+  if (state.app === appOf(ctx.place) && ctx.now() < state.notBefore) return late(Math.ceil((state.notBefore - ctx.now()) / 1000));
+  for (let again = false; ; again = true) {
+    try {
+      await call(ctx, 'sendMessage', { chat_id: state.chat, text: idleText(e) });
+      return note('telegram: message sent');
+    } catch (err) {
+      if (!(err instanceof Trouble)) throw err;
+      if (err.kind !== 'wait') return note(LINES[err.kind]);
+      if (again || ctx.now() - ctx.began + err.after * 1000 >= RUN_MS) return late(err.after);
+      await ctx.sleep(err.after * 1000);
+    }
+  }
+}
+
 /**
- * One run of the plugin, for one batch.
- * @param {object} batch ravenseat.events.v1
+ * `ravenseat telegram check`: one question to Telegram, which changes nothing there or here.
+ * @param {{ env?: object, send?: typeof fetch }} [o]
+ * @returns {Promise<{ code: number, line: string }>}
+ */
+export async function check({ env = process.env, send = fetch } = {}) {
+  const place = placeOf(env);
+  if (!place) return { code: 1, line: CHECK.noToken };
+  try {
+    const me = await call({ place, send }, 'getMe', {});
+    if (!/^\w{1,64}$/.test(me?.username ?? '')) return { code: 1, line: CHECK.other };
+    const name = inLine(String(me.first_name ?? '').replace(/\p{C}/gu, ' '), 64);
+    return { code: 0, line: `telegram: the token in this terminal belongs to the bot @${me.username}${name ? ` (${name})` : ''}.` };
+  } catch (e) {
+    if (e.kind === 'wait') return { code: 1, line: `telegram: Telegram asks this bot to wait ${e.after} s. Try again after that.` };
+    return { code: 1, line: CHECK[e.kind] ?? CHECK.other };
+  }
+}
+
+/**
+ * One run of the plugin, for one batch or one queue.idle event.
+ * @param {object} batch ravenseat.events.v1, or ravenseat.hook.v1 for queue.idle
  * @param {{ env?: object, dir?: string, send?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<void>, rename?: typeof fs.promises.rename }} [o] dir: the plugin's folder
  * @returns {Promise<{ code: number, out?: object|null, err?: string }>} out: the answer; err: one of LINES
  */
 export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN_DIR || path.dirname(fileURLToPath(import.meta.url)), send = fetch, now = Date.now, sleep = pause, rename = fs.promises.rename } = {}) {
   const bad = (kind) => ({ code: 1, err: LINES[kind] });
+  const file = path.resolve(dir, '..', '..', 'telegram', 'state.json'); // dir is .ravenseat/hooks/telegram
+  if (batch?.schema === 'ravenseat.hook.v1' && batch.event === 'queue.idle') {
+    const place = placeOf(env);
+    return place ? idle(batch, { place, send, now, sleep, began: now() }, file) : { code: 0, out: { note: LINES.noToken } };
+  }
   if (batch?.schema !== 'ravenseat.events.v1' || !Array.isArray(batch.events)) return bad('noBatch');
   const inbox = isMap(batch.inbox) ? batch.inbox : null;
   const looks = !batch.events.length;
   if (looks && !inbox) return bad('noPower');
-  const file = path.resolve(dir, '..', '..', 'telegram', 'state.json'); // dir is .ravenseat/hooks/telegram
   try {
     const state = readState(file);
     let saved = JSON.stringify(state);
@@ -490,6 +624,12 @@ export async function run(batch, { env = process.env, dir = env.RAVENSEAT_PLUGIN
 
 /** Reads the batch from stdin, runs, prints. Never throws, and prints no error of its own making. */
 async function main() {
+  if (process.argv[2] === 'check') {
+    const { code, line } = await check();
+    process.stdout.write(`${line}\n`);
+    process.exitCode = code;
+    return;
+  }
   let batch = null;
   try {
     let input = '';

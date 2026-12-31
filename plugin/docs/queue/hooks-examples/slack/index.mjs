@@ -1,4 +1,4 @@
-// slack 1.0.0: each owner question as a Slack message of its own, answered with a reply in its thread, and a message when the queue is idle.
+// slack 1.1.0: each owner question as a Slack message of its own, answered with a reply in its thread, and short news from the queue.
 // How to set it up: plugin/docs/queue/plugins.md, "Slack". Plain Node 18+, no imports from Ravenseat: edit it freely.
 //
 // THREE KINDS OF RUNS:
@@ -59,6 +59,9 @@ const CHOICES_MAX = 50;
 const ITEMS_MAX = 300;
 const NOTES_MAX = 100;
 const ASKED_MAX = 200;
+const NEWS_LINES = 5; // more news than this is one line with counts
+const TOLD_MAX = 500; // more than two for each of the 200 events of a batch, which can come again
+const TITLES_MAX = 200;
 
 /** The background reader gives the plugin the environment it was itself started with. */
 const RESTART = 'restart the background reader (see plugins.md).';
@@ -122,14 +125,15 @@ export function plain(v) {
  * pairing: the message to reply to with a pair code, or null. items: code -> a question shown or to be shown: { id, text, how, choices, note,
  * closed, dirty, tries, at }; dirty: Slack has not got it as it is now; at: it is not sent before this time. An item that was sent, and pairing, is a thread: { channel, ts, oldest, readAt,
  * bad }; oldest: read up to here; bad: the line of the failure it has now, or null, also of a question Slack refuses to post. notes: messages to send: { text, about?, channel?, ts?,
- * tries?, at?, fails? }, with channel and ts in that thread; fails: how many looks it failed in while Slack answered other calls. asked: message id -> { user, code, channel, ts } of a reply Ravenseat has not answered yet. pending: { cursor, marks } of the last answer, marks: the new `oldest`
+ * tries?, at?, fails?, news? }, with channel and ts in that thread; fails: how many looks it failed in while Slack answered other calls; news: what one
+ * note tells, see takeNews. told: the ids of the latest events that were read for news. titles: task id -> title. asked: message id -> { user, code, channel, ts } of a reply Ravenseat has not answered yet. pending: { cursor, marks } of the last answer, marks: the new `oldest`
  * of each thread. taken: the replies of the last batch, as text: after a look that failed they come again. notBefore: when a 429 ends.
  * trouble: the failure that was printed last. check: ask Slack again which bot this is, the token may be another one's. tell: lines to print once
  * each. unchanged: the line of the last chat.update when it was refused. limited: the row of 429s: { n, why, long, said }; long: the seconds of a long one, or null; said: it was logged.
  */
 const EMPTY = {
   to: null, app: null, me: null, user: null, pairing: null, items: {}, notes: [], asked: {}, pending: null, taken: [], notBefore: 0, trouble: null,
-  check: false, tell: [], unchanged: null, limited: null,
+  check: false, tell: [], unchanged: null, limited: null, told: [], titles: {},
 };
 
 function readState(file) {
@@ -166,6 +170,8 @@ function readState(file) {
     tell: list(s?.tell).filter((l) => typeof l === 'string'),
     unchanged: word(s?.unchanged),
     limited: map(s?.limited),
+    told: list(s?.told),
+    titles: map(s?.titles) ?? {},
   };
 }
 
@@ -205,6 +211,8 @@ function trim(state) {
   state.items = newest(state.items, ITEMS_MAX, (x) => x.dirty || !x.closed);
   state.asked = newest(state.asked, ASKED_MAX);
   state.notes = state.notes.slice(-NOTES_MAX);
+  state.told = state.told.slice(-TOLD_MAX);
+  state.titles = newest(state.titles, TITLES_MAX);
 }
 
 // ---- What is shown --------------------------------------------------------------------------------------------------------
@@ -255,6 +263,73 @@ function takeEvent(state, e) {
   }
 }
 
+// ---- News from the queue --------------------------------------------------------------------------------------------------
+// The texts are the same in the plugins telegram, slack and discord. They share no code, so change all three.
+
+/** One line of text for a task's id or title, escaped. */
+const inLine = (v, max) => cut(esc(String(v ?? '').replace(/\s+/g, ' ')), max);
+
+/** The message with the news: a line for each, or one line with counts when there are many. */
+export function newsText(news) {
+  if (news.length > NEWS_LINES) {
+    const some = (kind, one, many) => {
+      const n = news.filter((x) => x.kind === kind).length;
+      return n ? `${n} ${n === 1 ? one : many}` : '';
+    };
+    const counts = [
+      some('ready', 'task is ready for review', 'tasks are ready for review'), some('merge', 'merge is red', 'merges are red'), some('ci', 'CI run is red', 'CI runs are red'),
+      some('proposed', 'task is proposed (approve it on the board)', 'tasks are proposed (approve them on the board)'),
+    ];
+    return `News from the queue: ${counts.filter(Boolean).join(', ')}. See the board.`;
+  }
+  const line = ({ kind, id, title }) => {
+    if (kind === 'ci') return id ? `CI is red. The task that fixes it: ${inLine(id, 60)}` : 'CI is red.';
+    const what = `${inLine(id, 60)}${title ? ` ${inLine(title, 80)}` : ''}`;
+    if (kind === 'proposed') return `Proposed: ${what} (approve it on the board)`;
+    return `${kind === 'ready' ? 'Ready for review' : 'Merge is red'}: ${what}`;
+  };
+  return news.map(line).join('\n');
+}
+
+const newsOf = (state) => state.notes.find((n) => n.news)?.news ?? [];
+
+/** What is not sent yet is one note, so it is one message also after a long time without an answer. */
+function setNews(state, news) {
+  const note = state.notes.find((n) => n.news);
+  if (!news.length) state.notes = state.notes.filter((n) => n !== note);
+  else if (note) Object.assign(note, { news, text: newsText(news) });
+  else state.notes.push({ news, text: newsText(news) });
+}
+
+/**
+ * Reads an event for news. News that is no longer true before it was sent goes. An event is read once: after a stop the reader can give
+ * the same ones again. A second watch of a commit is another event about the same red CI, so its commit counts too.
+ */
+function takeNews(state, e) {
+  if (!['task.created', 'task.status-changed', 'merge.red', 'merge.culprit', 'ci.finished'].includes(e?.name) || state.told.includes(e.id)) return;
+  if (e.id) state.told.push(e.id);
+  const d = isMap(e.data) ? e.data : {};
+  const id = e.task ? String(e.task) : null;
+  if (id && typeof d.title === 'string') {
+    delete state.titles[id]; // it becomes the newest
+    state.titles[id] = d.title.slice(0, 200);
+  }
+  const add = (kind) => setNews(state, [...newsOf(state).filter((n) => n.kind !== kind || n.id !== id), { kind, id, title: own(state.titles, id) ?? null }]);
+  const drop = (gone) => setNews(state, newsOf(state).filter((n) => !gone(n)));
+  if (e.name === 'ci.finished') {
+    const commit = `ci ${d.sha}`;
+    if (d.verdict === 'green') drop((n) => n.kind === 'ci');
+    if (d.verdict !== 'check' || state.told.includes(commit)) return; // another failure than a check comes as a question
+    if (d.sha) state.told.push(commit);
+    add('ci');
+  } else if (id && e.name === 'task.created') {
+    if (d.status === 'proposed') add('proposed');
+  } else if (id && e.name === 'task.status-changed') {
+    drop((n) => n.id === id && (['ready', 'proposed'].includes(n.kind) || (n.kind === 'merge' && ['done', 'cancelled'].includes(d.to))));
+    if (d.to === 'review') add('ready');
+  } else if (id) add('merge');
+}
+
 /** What came of a reply. Only the paired user's replies get one, so its sender is the paired user. */
 function takeReply(state, r) {
   const asked = own(state.asked, r?.messageId);
@@ -300,7 +375,10 @@ function takeBatch(state, { events, inbox, to, app }) {
     state.taken = replies.map((r) => JSON.stringify(r));
     if (inbox.paired) state.pairing = null;
   }
-  if (inbox?.paired || (!inbox && state.user)) for (const e of events) takeEvent(state, e);
+  if (inbox?.paired || (!inbox && state.user)) for (const e of events) {
+    takeEvent(state, e);
+    takeNews(state, e);
+  }
   // Decided before it was ever shown: there is nothing to show. Decided and shown so: it is done with.
   for (const [code, x] of Object.entries(state.items)) if (x.closed && (!x.ts || (x.closed === 'event' && !x.dirty))) delete state.items[code];
   trim(state);
