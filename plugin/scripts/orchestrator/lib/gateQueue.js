@@ -1759,8 +1759,21 @@ function receiveTicket(laneRoot, who, { pid = process.pid, now = Date.now() } = 
 }
 
 /**
- * The cap of a fast-lane run: after lane.maxMs it says one line and calls onOver (the caller ends the command's tree and
- * exits 124). A normal lane has no cap. The timer is unref'd. Returns { stop, overran }.
+ * What startLaneCap takes for a `heavy --now` run (1 to 10 test files). 31.12 a test that looped without ever yielding ran
+ * for 47 min: the test runner's own time limits are timers, and those never fire in such a loop.
+ */
+const NOW_LANE = Object.freeze({
+  fast: true,
+  maxMin: 20,
+  maxMs: 20 * 60_000,
+  over:
+    'DIRECT RUN (--now): this run took longer than 20 min, so it was ended (exit 124). It hangs, or it is too big: look at the last ' +
+    'test named in the full log, run one file at a time, or drop --now to run it in the machine queue.',
+});
+
+/**
+ * The cap of a fast-lane or --now run: after lane.maxMs it says one line and calls onOver (the caller ends the command's
+ * tree and exits 124). A normal lane has no cap. The timer is unref'd. Returns { stop, overran }.
  */
 function startLaneCap(lane, { onOver = () => {}, say = (l) => console.error(l) } = {}) {
   let over = false;
@@ -1769,8 +1782,9 @@ function startLaneCap(lane, { onOver = () => {}, say = (l) => console.error(l) }
     timer = setTimeout(() => {
       over = true;
       say(
-        `FAST LANE: this run took longer than gateQueue.fastMaxMin (${lane.maxMin ?? '?'} min), so it was ended (exit 124). ` +
-          'A run this long belongs in the normal line: run it again with QUEUE_FAST_LANE=off, or name fewer test files.',
+        lane.over ??
+          `FAST LANE: this run took longer than gateQueue.fastMaxMin (${lane.maxMin ?? '?'} min), so it was ended (exit 124). ` +
+            'A run this long belongs in the normal line: run it again with QUEUE_FAST_LANE=off, or name fewer test files.',
       );
       try {
         onOver();
@@ -2102,6 +2116,7 @@ module.exports = {
   heavyLane,
   isTargetedRun,
   targetedStop,
+  NOW_LANE,
   startLaneCap,
   lostLine,
   takesGoneOnly,

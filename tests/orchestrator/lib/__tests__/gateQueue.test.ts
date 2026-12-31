@@ -941,6 +941,9 @@ describe('FAST LANE: a small targeted run never waits behind quick or full gates
     await new Promise((r) => setTimeout(r, 30));
     expect(none.overran()).toBe(false);
     expect(ended).toBe(1);
+    const now = GQ.startLaneCap({ ...GQ.NOW_LANE, maxMs: 20 }, { onOver: () => ended++, say: (l: string) => said.push(l) });
+    await new Promise((r) => setTimeout(r, 80));
+    expect([ended, now.overran(), said[1]]).toEqual([2, true, GQ.NOW_LANE.over]);
     cap.stop();
     none.stop();
   });

@@ -38,7 +38,7 @@
 // Exit codes: the command's, unchanged; 2 for a usage error (no `--` or no command) or a line too long to start; 127 for
 // a program path that does not exist; 1 when the shell could not start the command yet the line ended 0.
 // TOKEN-16: `ravenseat heavy --now -- npx vitest run <files>` (a targeted run: 1 to HC.TARGETED_MAX test files, the rule
-// of lib/gateQueue.js isTargetedRun) takes no slot and no place in line (no fast lane, no lane cap) and starts at once,
+// of lib/gateQueue.js isTargetedRun) takes no slot and no place in line (no fast lane), is ended after 20 min (NOW_LANE) and starts at once,
 // with the same temp folder, tree guard, short output (lib/outputTrim.js) and exit code as any heavy run. --now on any
 // other line is refused with exit 2 before anything starts (lib/heavyCommand.js nowPlan).
 // SMALL8-REST-1: it leaves a row in <root>/now while it runs, a folder no lane reads, so it takes no place in anyone's line
@@ -371,7 +371,7 @@ export async function cmdHeavy() {
     if (slot && setup.stuckMin > 0) progress = GQ.startProgress(slot);
   } else console.error('GATE QUEUE: off (gateQueue.enabled false or QUEUE_GATE_QUEUE=off), so the command runs at once.');
 
-  const cap = GQ.startLaneCap(setup.enabled && !now.now ? lane : null, { onOver: () => child && TR.killTree(child.pid) });
+  const cap = GQ.startLaneCap(now.now ? GQ.NOW_LANE : setup.enabled ? lane : null, { onOver: () => child && TR.killTree(child.pid) });
   // FR-22: made after the wait, so a run in line holds no folder; gateTemp.enabled false keeps the shared temp folder.
   tempDir = CONFIG?.gateTemp?.enabled === false ? null : GT.create();
   const life = GQ.runLife();

@@ -6,4 +6,4 @@ node scripts/orchestrator/queue.mjs heavy -- <command>            (runs a heavy 
                                                                the background and the call prints RUNNING with the
                                                                Next: command to run. cli/heavy.mjs)
 node scripts/orchestrator/queue.mjs heavy --wait <run-id>         (waits on for that run: new output only, then its exit code)
-node scripts/orchestrator/queue.mjs heavy --now -- <command>      (targeted tests now: no slot, short result format; at most 10 files)
+node scripts/orchestrator/queue.mjs heavy --now -- <command>      (targeted tests now: no slot, short result format; at most 10 files, ended after 20 min)
