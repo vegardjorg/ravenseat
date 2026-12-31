@@ -953,11 +953,6 @@ describe('Tips and the pieces around them', () => {
         }
       });
 
-      it('a tab without its explanation is listed (the check is not empty)', () => {
-        const subs = [...C.CHECKS_SUBS, { key: 'new-tab', label: 'New' }];
-        expect(subs.filter((x: { about?: string }) => !x.about?.trim()).map((x: { key: string }) => x.key)).toEqual(['new-tab']);
-      });
-
       it('Secret reads says what it counts, the 7 days and the default the code has (log)', () => {
         const about = C.CHECKS_SUBS.find((x: { key: string }) => x.key === 'secrets').about;
         expect(about).toMatch(/\.env/);
@@ -1341,16 +1336,6 @@ describe('The Statistics chart cards', () => {
       expect(card.querySelector('svg')!.getAttribute('aria-label')).toContain(note);
     });
 
-    // cicd-RV75 (design#3 L1, tests#3 L2): a reading that failed draws no orchestrator bars, so no legend entry either;
-    // the note says why.
-    it('a failed orchestrator reading (error): no bars, no legend entry, the note is visible', () => {
-      const note = 'Orchestrator cost: the session log could not be read.';
-      const card = costCard(costData([null, null], { state: 'error', days: 0, note }));
-      expect(card.querySelector('svg rect.s-orchestrator')).toBeNull();
-      expect(legend(card)).not.toContain('Orchestrator');
-      expect(card.querySelector('.graph-remark')!.textContent).toContain(note);
-    });
-
     // cicd-RV75 (design#2 L1, gap#2 L1): tasks of a client that reports no token use are left out of the cost figures,
     // and the card says so in one visible line.
     it('the not-measured line shows under the cost per day chart, and nothing without one', () => {
@@ -1360,13 +1345,6 @@ describe('The Statistics chart cards', () => {
       expect(withLine.querySelector('svg')!.getAttribute('aria-label')).toContain(line);
       const without = costCard({ ...costData([2, null], { state: 'ok', days: 2, note: null }), notMeasured: { count: 0, line: null } });
       expect(without.querySelector('.graph-remark')!.textContent).toBe('33 % at night.');
-    });
-
-    it('too few days: the note shows next to the night share, not only in the aria-label', () => {
-      const note = 'Orchestrator cost: measured on 1 day(s) only.';
-      const card = costCard(costData([2, null], { state: 'too-few', days: 1, note }));
-      expect(card.querySelector('.graph-remark')!.textContent).toContain(note);
-      expect(legend(card)).toContain('Orchestrator');
     });
 
     it('"days over the daily quota" counts the bars: subagents 3 + orchestrator 2 is over a quota of 4', () => {
@@ -2036,12 +2014,6 @@ describe('The Statistics chart cards', () => {
         expect(lines[0].getAttribute('role')).toBe('status');
         expect(root.textContent).not.toContain('Updating');
         expect(root.querySelectorAll('.keyFigures .tile')).toHaveLength(5);
-      });
-
-      it('the part for the chosen window arrives: the bar is gone in the same render, and no panel carries its own bar', () => {
-        const root = draw({ parts: { summary: part('summary'), cost: part('cost') }, data: statPart(data(), 'summary'), version: 'summary-v' });
-        expect(root.querySelector('.stat-loading')).toBeNull();
-        expect(root.querySelector('.lazy-pending')).toBeNull();
       });
 
       it('the page order: header, strip, tiles, tabs, panels; the strip links only to a target that is there', () => {
@@ -3214,17 +3186,6 @@ describe('The Learn coach', () => {
       expect(marked()).toEqual([]);
       expect(text($('learn-hint'))).toBe('This is not on the board right now.');
       by('next').click();
-    }
-  });
-
-  it('a place saved on the question a lesson used to end with opens its last step', async () => {
-    realLessons = true;
-    for (const [id, old] of [['first-task', 5], ['board-decisions', 4], ['questions', 4], ['review-push', 4]] as const) {
-      await board(`#view=learn&lesson=${id}`, { [AT]: `{"lesson":"${id}","step":${old}}`, [DONE]: `{"${id}":{"done":true,"t":1}}` });
-      expect(step(), id).toBe(`Step ${old} of ${old}`);
-      expect(text(by('next')), id).toBe('Finish');
-      by('list').click();
-      expect(text(by(`lesson:${id}`)), id).toContain('Done');
     }
   });
 

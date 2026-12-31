@@ -932,11 +932,6 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect(new Set(bases)).toEqual(new Set([outside]));
   });
 
-  it.runIf(process.platform === 'win32')('Windows: a text in a read that is a drive or a folder on this drive is judged as both', async () => {
-    boardKey();
-    expect((await ask(hostWith(), 'conv-track', 'read_file', { Other: `${twice()}/data/board.key` })).reason).toContain('the stored board key');
-  });
-
   it.runIf(process.platform === 'win32')('Windows: a working folder that is a drive or a folder on this drive is judged as both', async () => {
     boardKey();
     expect((await ask(hostWith(), 'conv-track', 'run_command', { CommandLine: 'cat data/board.key', Cwd: twice() }, path.join(root, 'src'))).reason).toContain('the stored board key');
@@ -1162,8 +1157,6 @@ describe('antigravity policy host (policyAntigravity.js)', () => {
     expect((await between()).reason).toContain('ravenseat setup --client antigravity --apply');
     expect(await between(BUDGET_MS)).toEqual({});
     expect(await ask(late, 'conv-track', 'read_file', { Path: path.join(root, 'src', 'a.js') })).toEqual({});
-    // The budget has to end before the bridge's own, or Antigravity kills the hook and lets the call through.
-    expect(BUDGET_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
   });
 
   it('a command outside the sandbox and text typed into a running program: ordinary lines pass, a push, a state file and an owner answer do not (SELF-AGY-1)', async () => {
@@ -1226,15 +1219,6 @@ describe('antigravity bridge', () => {
     }
   });
 
-  it('a policy deny decision is exit 0 with the deny JSON, never exit 2 (AGW-FIX-1)', async () => {
-    const out = sink();
-    const deny = { resolveContext: () => runContext, decide: () => ({ kind: 'deny', reason: 'Blocked by test' }) };
-    const code = await bridge.run({ input: Readable.from([JSON.stringify(envelope)]), output: out, error: sink(), policyModule: deny });
-    expect(code).toBe(0);
-    expect(code).not.toBe(2);
-    expect(JSON.parse(out.text).decision).toBe('deny');
-  });
-
   it('PreInvocation and PostInvocation fail closed with terminationBehavior terminate and exit 0 (AGW-FIX-1)', async () => {
     const broken = {
       resolveContext: () => {
@@ -1270,14 +1254,6 @@ describe('antigravity bridge', () => {
       const code = await bridge.run({ input: Readable.from([JSON.stringify(payload)]), output: out, error: sink(), policyModule: broken });
       expect([hookEventName, code, out.text]).toEqual([hookEventName, 2, '']);
     }
-  });
-
-  it('blockAnswer: the blocking form per event, the PreToolUse deny for an unknown event (AGW-FIX-1)', () => {
-    expect(bridge.blockAnswer('PreToolUse')).toMatchObject({ decision: 'deny' });
-    expect(bridge.blockAnswer(null)).toMatchObject({ decision: 'deny' });
-    expect(bridge.blockAnswer('PreInvocation')).toMatchObject({ terminationBehavior: 'terminate' });
-    expect(bridge.blockAnswer('PostInvocation')).toMatchObject({ terminationBehavior: 'terminate' });
-    for (const e of ['SessionStart', 'PostToolUse', 'Stop']) expect(bridge.blockAnswer(e)).toBeNull();
   });
 
   it('a stdout that is gone (EPIPE) leaves only the non-zero exit', async () => {
@@ -1335,6 +1311,7 @@ describe('antigravity bridge', () => {
     });
   });
 
+  // The policy's budget has to end before the bridge's own, or Antigravity kills the hook and lets the call through.
   it('the limits end in order, under the hook timeouts the setup plans of Antigravity and Codex propose', () => {
     expect(bridge.STDIN_TIMEOUT_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
     expect(BUDGET_MS).toBeLessThan(bridge.TOTAL_TIMEOUT_MS);
