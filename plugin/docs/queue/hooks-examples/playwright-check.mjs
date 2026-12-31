@@ -127,15 +127,32 @@ function dataFolder(env, root) {
 const namesKept = (env) => new Set(String(env[ENV_KEEP] ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean));
 
 /**
- * A function that puts *** for the values of the variables in ENV_KEEP, also as they stand in an address (both ways to encode one)
- * and in JSON text: a test can print one, and the config can hold one. A value under 4 characters stays, since it would hide parts of other words. Base64 output is not read.
+ * A value as a regular expression that finds it as plain text, in an address and in JSON text. Each character is matched by
+ * itself, plain or encoded: the writers of an address do not agree on which characters they encode, or on the case of the hex.
+ */
+function anyForm(value) {
+  const literal = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+  const hex = (n, width) => n.toString(16).padStart(width, '0').replace(/[a-f]/g, (c) => `[${c}${c.toUpperCase()}]`);
+  const forms = (c) => [
+    [...Buffer.from(c)].map((byte) => `%${hex(byte, 2)}`).join(''),
+    c.split('').map((unit) => `\\\\u${hex(unit.charCodeAt(0), 4)}`).join(''),
+    literal(JSON.stringify(c).slice(1, -1)),
+    literal(c),
+    ...(c === ' ' ? ['\\+'] : []),
+    ...(c === '/' ? ['\\\\/'] : []),
+  ];
+  return new RegExp([...value].map((c) => `(?:${[...new Set(forms(c))].join('|')})`).join(''), 'g');
+}
+
+/**
+ * A function that puts *** for the values of the variables in ENV_KEEP in every form anyForm finds: a test can print one, and the
+ * config can hold one. A value under 4 characters stays, since it would hide parts of other words. Base64 output is not read.
  */
 function masker(env) {
   const names = namesKept(env);
   const values = Object.entries(env).filter(([name, value]) => names.has(name.toUpperCase()) && String(value ?? '').length >= 4).map(([, value]) => String(value));
-  const formsOf = (v) => [v, encodeURIComponent(v), new URLSearchParams({ v }).toString().slice('v='.length), JSON.stringify(v).slice(1, -1)];
-  const hidden = [...new Set(values.flatMap(formsOf))].sort((a, b) => b.length - a.length); // one can hold another
-  return (text) => hidden.reduce((t, v) => t.replaceAll(v, '***'), text);
+  const hidden = [...new Set(values)].sort((a, b) => b.length - a.length).map(anyForm); // the longest first: one can hold another
+  return (text) => hidden.reduce((t, form) => t.replace(form, '***'), text);
 }
 
 /**

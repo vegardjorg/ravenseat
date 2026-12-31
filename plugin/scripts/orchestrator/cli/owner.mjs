@@ -874,14 +874,15 @@ export function cmdProposals() {
         );
       for (const line of routeLines(open)) console.log(line);
     }
-    const fit = (queue.tasks ?? []).filter(
-      (o) => o.status === 'proposed' && PR.autoAcceptDecision(o, { ...rules, enabled: true }, ctx).accept,
-    );
+    const judged = open.map((o) => ({ id: o.id, ...PR.autoAcceptDecision(o, { ...rules, enabled: true }, ctx) }));
+    const fit = judged.filter((x) => x.accept);
     console.log(`Auto-accept of proposals: ${PR.rulesText(rules)}.`);
     console.log(
       `${fit.length} proposal(s) fit the rules now${fit.length ? `: ${fit.map((o) => o.id).join(', ')}` : ''}` +
         (rules.enabled ? ' (accepted at the next orchestrator pulse).' : ' (nothing is accepted while it is off).'),
     );
+    // Only while it is on: off, every proposal waits for the owner whatever the reason.
+    if (rules.enabled) for (const x of judged.filter((j) => !j.accept)) console.log(`  ${x.id} waits for you: ${x.reason}`);
     console.log(
       'Never D or D+, never with waiting_on, legal/owner labels, a plan entry with open legal points or protected paths.',
     );

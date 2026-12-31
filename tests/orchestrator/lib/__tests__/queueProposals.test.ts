@@ -58,7 +58,7 @@ describe('autoAcceptDecision: the hard rules (no setting overrides them)', () =>
     ['a legal label', { labels: ['legal'] }, /label legal/],
     ['an owner label', { labels: ['owner-task'] }, /label owner-task/],
     ['a label starting with legal', { labels: ['legal-review'] }, /label legal-review/],
-    ['a plan entry with open legal points', { plan: 'PL-LEGAL' }, /PL-LEGAL has open legal points/],
+    ['a plan entry with open legal points', { plan: 'PL-LEGAL' }, /PL-LEGAL has open legal points; closing one is the owner's decision/],
     ['a protected file', { owned_files: ['.claude/settings.json'] }, /protected path \.claude\/settings\.json/],
     ['a protected bare name', { owned_files: ['web/package.json'] }, /protected path web\/package\.json/],
     ['a folder that covers a protected one', { owned_files: ['plugin/'] }, /protected path plugin\//],
@@ -304,6 +304,7 @@ describe('queue.mjs proposals, add and orchestrator pulse (against a temporary r
     const on = run('proposals', 'auto', 'on', '--classes', 'K,U', '--max-estimate', '90', '--max-value', 'none', '--i-understand', '--by', 'owner');
     expect(on.code).toBe(0);
     expect(on.out).toContain('1 proposal(s) fit the rules now: A-1');
+    expect(on.out).toContain('\n  A-3 waits for you: class D is never auto-accepted\n');
     expect(queue().proposals.autoAccept).toEqual({ enabled: true, classes: ['K', 'U'], maxEstimateMin: 90, maxValue: null });
 
     const pulse = run('orchestrator', 'pulse', '--session', 'test');

@@ -142,6 +142,9 @@ describe('itemsFromReport and mergeItems', () => {
     ['reviewer-tests', 'L defer test-weakening', 'No test covers the lock: its test is skipped now.', 'open'],
     ['reviewer-tests', 'L defer test-weakening', 'The test asserts on the mock, so no regression test would fail.', 'open'],
     ['reviewer-tests', 'L defer other', 'No test covers the lock without a mock.', 'open'], ['reviewer-tests', 'L defer other', 'No test for the refresh, and the token is logged.', 'open'], ['reviewer-tests', 'L defer other', 'No test shows that a second receive waits.', 'closed'],
+    ...['when the token is logged', 'where the token leaks', 'if the token leaks', 'or for the logged token', 'plus the token is logged', '& the token is logged'].map((more) => ['reviewer-tests', 'L defer other', `No test for the refresh ${more}`, 'open']),
+    ['reviewer-tests', 'L defer other', 'The refresh leaks the token when it is untested.', 'open'],
+    ['reviewer-tests', 'L defer other', 'Add a regression test for the retry of the merge.', 'closed'],
   ])('a LOW that only asks for a test is closed when it is read: %s, %s, "%s" is %s', (reviewer, head, text, status) => {
     const sev = head[0];
     const [x] = R.mergeItems([], itemsOf(`FINDINGS H=0 M=${sev === 'M' ? 1 : 0} L=${sev === 'L' ? 1 : 0}\nFINDING ${sev}1 ${head} @ lib/a.js:3 | ${text}`, reviewer, 1), { now: NOW }).added;

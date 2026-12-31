@@ -85,15 +85,22 @@ const aboutTests = (x) =>
 
 const LESS_TEST =
   /(?<!\b(?:not|never|to|can|could|may|might|will|would|should|must|did|does|do)\s)\b(?:remove|delete|drop|join|merge|fold)\s+(?:[\w./-]+\s+){0,5}(?:tests?|cases?|rows?)\b|\btests?\s+to\s+(?:remove|delete|drop|join|merge)\b/i;
-// The sentence starts with the missing test, or its first clause says that one thing is untested.
-const MORE_TEST =
-  /^\s*(?:there\s+(?:is|are)\s+)?(?:no|missing|add|needs?)\s+(?:[\w-]+\s+){0,3}tests?\b|^(?:(?!\b(?:and|but|so|which|that|because)\b)[^.,;:])*\b(?:is|are|has|have)\s+(?:untested|not\s+(?:tested|covered)|no\s+(?:\w+\s+)?(?:tests?|coverage))\b/i;
+// The only sentences that ask for a test and nothing else, each matched in full: "No test for <thing>", "No test shows that
+// <thing> <verb>" and "<thing> is untested". A thing is at most two words after its article: a third could be a joining
+// word with a defect behind it ("the refresh when logged"), and no list of joining words is complete.
+const WORD = String.raw`[\w\x60][\w\x60.'-]*`;
+const ARTICLE = String.raw`(?:(?:an?|the|this|two)\s+)?`;
+const THING = String.raw`${ARTICLE}${WORD}(?:\s+${WORD})?`;
+const A_TEST = String.raw`(?:an?\s+)?(?:(?:unit|regression|integration|e2e|smoke)\s+)?tests?`;
+const MORE_TEST = new RegExp(
+  String.raw`^\s*(?:(?:(?:there\s+(?:is|are)\s+)?no|missing|add|needs?)\s+${A_TEST}` +
+    String.raw`(?:\s+(?:for|of|covers?|has|have)\s+${THING}(?:\s+of\s+${THING}|\s+at\s+once)?|\s+(?:shows?|proves?|checks?)\s+that\s+${THING}\s+${WORD})?` +
+    String.raw`|${THING}\s+(?:is|are|has|have)\s+(?:untested|not\s+(?:tested|covered)|no\s+(?:tests?|coverage)))\s*$`,
+  'i',
+);
 // A test that was lost, or one that proves too little: another finding than a missing test.
 const LOST_TEST = /\b(?:remov(?:es|ed|al)|delet(?:es|ed|ion)|drop(?:s|ped)|skip\w*|disabl\w*|loosen\w*|relax\w*|weak\w*|lost|gone|restor\w*|no longer)\b/i;
 const WEAK_TEST = /\b(?:mislead\w*|mock\w*|stub\w*|fake\w*|prov(?:es?|ing)\s+(?:nothing|little)|would\s+(?:\w+\s+)?(?:fail|pass))\b/i;
-// Where a text goes on to something else. "that" after a verb such as "shows" only says what the test would show.
-const NEXT_CLAUSE =
-  /[.,;:!?](?=\s|$)|[()\u2013\u2014]|\s-+\s|\b(?:and|but|so|yet|while|although|though|whereas|because|since|as|which)\b|(?<!\b(?:shows?|proves?|checks?|asserts?|verif(?:y|ies)|says?)\s)\bthat\b/i;
 
 /** Does a LOW about the tests ask for less: a test to remove or join, and no lost one to restore? */
 const asksForLess = (x) =>
@@ -102,17 +109,17 @@ const asksForLess = (x) =>
 /**
  * Does a finding only ask for a test, as a LOW the reviewer says can wait? Such a one is closed when it is read
  * (mergeItems), never deferred or packed. In doubt it stays open: before-merge, another class than other or
- * test-weakening, a text that names a lost or weak test or one to remove, or one with a clause that asks for no test
- * ("No test for the refresh, and the token is logged").
+ * test-weakening, a text that names a lost or weak test or one to remove, or one with a sentence that is not in full a
+ * request for a test ("No test for the refresh when the token is logged").
  */
 function onlyAsksForTest(x) {
   if (x?.severity !== 'L' || x.invalid || x.mark === 'before-merge' || !aboutTests(x)) return false;
   const text = String(x.text ?? '');
-  const clauses = text.split(NEXT_CLAUSE).filter((c) => c.trim());
+  const sentences = text.split(/[.;](?=\s|$)/).filter((s) => s.trim());
   return (
     ['other', 'test-weakening'].includes(x.class) &&
-    clauses.length > 0 &&
-    clauses.every((c) => MORE_TEST.test(c)) &&
+    sentences.length > 0 &&
+    sentences.every((s) => MORE_TEST.test(s)) &&
     ![LESS_TEST, LOST_TEST, WEAK_TEST].some((r) => r.test(text))
   );
 }
