@@ -981,4 +981,4 @@ function disableSample(name, { root, configFile, write = writeAtomic, after = at
   };
 }
 
-module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, folderSample, folderSamples, folderCopy, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, entryNames, tryText, findName, toEnable, enableSample, disableSample };
+module.exports = { SAMPLES, RETIRED, SAMPLE_DIR, HOOK_DIR, sampleFor, folderSample, folderSamples, folderCopy, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, entryNames, tryText, findName, toEnable, enableSample, disableSample };
