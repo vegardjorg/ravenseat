@@ -36,7 +36,6 @@ describe('the policy and the doctor row', () => {
     expect(CM.policyOf({})).toBe('warn');
     expect(CM.policyOf({ codeMode: { policy: 'off' } })).toBe('off');
     expect(CM.policyOf({ codeMode: { policy: 'deny' } })).toBe('warn');
-    expect(CM.POLICIES).toEqual(['warn', 'off']);
   });
 
   it('one INFO row when Code Mode is on and the policy is warn', () => {

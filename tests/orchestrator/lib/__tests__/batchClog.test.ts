@@ -291,7 +291,7 @@ describe('the time estimate of the batch gate', () => {
     expect(verdict).toMatch(/^SOLO A B C D E \(/);
     expect(verdict).toContain(over);
     // The automatic run reads that verdict and merges one at a time.
-    const plan = BM.parsePlan(`VERDICT: ${verdict}`);
+    const plan = { verdict: BM.verdictOf(verdict), chain: FIVE, solo: [], next: [] };
     expect(BM.autoSteps(plan, FIVE).steps.map((s: { args: string[] }) => s.args.join(' '))).toEqual(FIVE.map((id) => `merge ${id} --without-fill`));
     // At the limit is over it: a run that hit the limit measured exactly the limit. No limit or no estimate: no check.
     expect(BM.overTimeLimit({ estSec: 3600, limitSec: 3600 })).not.toBeNull();

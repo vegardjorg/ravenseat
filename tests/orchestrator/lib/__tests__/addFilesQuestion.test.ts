@@ -1,7 +1,7 @@
 // =============================================================
 // addFilesQuestion.test.ts: add registers Q-<id>-FILES for the protected paths a mission names (OWN-ADDQ).
 //
-// The pure part (lib/startChecks.js protectedNamedPaths, filesQuestion, filesQuestionLine and the start/fill line in
+// The pure part (lib/startChecks.js protectedNamedPaths, forbiddenPaths and the start/fill line in
 // warningLines) and queue.mjs against a copy of the queue in a temporary folder (QUEUE_FOLDER, cwd outside any git
 // tree). GRANT-TIER-1 (owner 14.12) moved the question to receive: add records a named protected file as
 // named_protected with a NOTE, a word that is no file gets a NOTE, and nothing waits (resolve's action: questionActions.test.ts).
@@ -19,12 +19,8 @@ type Task = { id: string; title?: string; mission?: string; class?: string; done
 const SC = require('../../../../plugin/scripts/orchestrator/lib/startChecks.js') as {
   protectedNamedPaths: (t: Task, p: string[], o?: Record<string, unknown>) => string[];
   forbiddenPaths: (t: Task, files: string[]) => string[];
-  filesQuestion: (t: Task, files: string[]) => { id: string; question: Record<string, unknown>; actions: Record<string, { task: string; addFiles: string[] }> } | null;
-  filesQuestionLine: (t: Task, files: string[], o?: { ravenseat?: string }) => string | null;
   warningLines: (t: Task, o?: Record<string, unknown>) => string[];
 };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.js') as { actionsError: (a: unknown, c: string[], o?: { taskIds?: string[] }) => string[] };
 
 const PROT = ['.github/', 'CLAUDE.md', 'package.json', 'plugin/scripts/orchestrator/'];
 
@@ -42,41 +38,18 @@ describe('startChecks: the ownership question for named protected paths', () => 
     expect(SC.protectedNamedPaths({ id: 'T-2', mission: 'Only src/a.js.' }, PROT)).toEqual([]);
   });
 
-  it('filesQuestion is a full card whose first option adds the files to the task', () => {
-    const q = SC.filesQuestion({ id: 'T-1' }, ['.github/workflows/ci.yml', 'package.json'])!;
-    expect(q.id).toBe('Q-T-1-FILES');
-    for (const k of ['text', 'category', 'context', 'if_yes', 'if_no', 'recommendation']) expect(String(q.question[k] ?? '')).not.toBe('');
-    expect(q.question.choices).toEqual(['Add the files', 'Leave them out']);
-    expect(q.actions).toEqual({ 'Add the files': { task: 'T-1', addFiles: ['.github/workflows/ci.yml', 'package.json'] } });
-    expect(QA.actionsError(q.actions, q.question.choices as string[], { taskIds: ['T-1'] })).toEqual([]);
-    expect(SC.filesQuestion({ id: 'T-1' }, [])).toBeNull();
-  });
-
-  it('M1: a path named only in a sentence that forbids a change gets "Leave them out" recommended', () => {
+  it('M1: a path named only in a sentence that forbids a change is a forbidden path', () => {
     const t: Task = { id: 'T-1', title: 'Speed up the build', mission: 'Make src/build.js faster. Do not edit .github/workflows/ci.yml.' };
     expect(SC.forbiddenPaths(t, ['.github/workflows/ci.yml'])).toEqual(['.github/workflows/ci.yml']);
-    const q = SC.filesQuestion(t, ['.github/workflows/ci.yml'])!;
-    expect(q.question.recommendation).toBe('Leave them out');
-    expect(String(q.question.context)).toMatch(/forbids changing it/);
-    expect(q.question.if_yes).toMatch(/stay unowned/);
-    expect(q.question.if_no).toMatch(/owns them/);
-    // The action stays on option 1 (the owner can still add them), checked as resolve would.
-    expect(QA.actionsError(q.actions, q.question.choices as string[], { taskIds: ['T-1'] })).toEqual([]);
-    // Named once to change and once to forbid: not forbidden, "Add the files" stays recommended.
+    // Named once to change and once to forbid: not forbidden.
     const both: Task = { id: 'T-2', mission: 'Change .github/workflows/ci.yml. Never touch .github/workflows/ci.yml on Fridays.' };
     expect(SC.forbiddenPaths(both, ['.github/workflows/ci.yml'])).toEqual([]);
-    expect(SC.filesQuestion(both, ['.github/workflows/ci.yml'])!.question.recommendation).toBe('Add the files');
-    // The start/fill command carries the same recommendation.
-    expect(SC.filesQuestionLine(t, ['.github/workflows/ci.yml'])).toMatch(/--recommendation "Leave them out"/);
   });
 
   it('GRANT-TIER-1: start and fill print no ownership question for a named file (receive asks from the diff)', () => {
     const t: Task = { id: 'T-1', class: 'K', mission: 'Edit .github/workflows/ci.yml.', owned_files: ['src/a.js'] };
     expect(SC.warningLines(t, { config: { protectedPaths: PROT }, ravenseat: 'ravenseat' }).some((l) => l.startsWith('OWNER QUESTION'))).toBe(false);
     expect(SC.warningLines(t, { config: {} }).some((l) => l.startsWith('OWNER QUESTION'))).toBe(false);
-    // The ready command itself is still built (receive's OWNER QUESTION uses the same card), unless the task waits on it.
-    expect(SC.filesQuestionLine(t, ['.github/workflows/ci.yml'])).toMatch(/question Q-T-1-FILES .*--action "1=T-1:\.github\/workflows\/ci\.yml"/);
-    expect(SC.filesQuestionLine({ ...t, waiting_on: ['Q-T-1-FILES'] }, ['.github/workflows/ci.yml'])).toBeNull();
   });
 });
 

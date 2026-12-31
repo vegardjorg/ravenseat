@@ -1582,8 +1582,8 @@ describe('GITFLOW-2: squash merges and conventional subjects (temp repos)', { co
   });
 
   // H5 (review 18.12): a resumed squash merge resolved its merge commit to the unmerged track tip (git's ancestry path
-  // is empty for a squash, so mergeCommitFor fell back to the tip): the plan diff, merge_commit and the base-health sha
-  // were all the tip's. Red first: before the fix mergeCommitFor gave the tip and the landed commit was not preferred.
+  // is empty for a squash, so the lookup fell back to the tip): the plan diff, merge_commit and the base-health sha
+  // were all the tip's. Red first: before the fix the lookup gave the tip and the landed commit was not preferred.
   it('H5: the resume finds the squash commit, never the unmerged tip, and prefers the commit the retry landed', async () => {
     const SQUASH = { merge: { strategy: 'squash' } };
     const p = project(SQUASH);

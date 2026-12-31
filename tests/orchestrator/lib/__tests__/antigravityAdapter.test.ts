@@ -90,10 +90,8 @@ describe('antigravity adapter: registry and the cli form', () => {
     expect(typeof AG.facts.docs).toBe('string');
     // AGW-2, AGW-3: CLI_FLAGS were checked against `agy --help` (1.6.1, 2026-12-19); hook events and models still wait.
     expect(AG.facts.checkedAgainstHelp).toBe('agy 1.6.1, 2026-12-19 (CLI_FLAGS only)');
-    expect(FACTS.HOOK_RULES).toEqual({ failOpen: true, defaultTimeoutSec: 30, subagentField: 'rootConversationId', compactionEvent: null });
     // SELF-AGY-1: seen in the recorded runs of 27 Dec 2026.
     expect(AG.facts.seenInRuns).toMatch(/^agy 1\.6\.4, 2026-12-27/);
-    expect(FACTS.WAKE).toEqual({ timer: true, message: true, finishedCommand: true });
   });
 
   it('the prompt follows -p and never starts with a dash, so agy cannot read it as a flag', () => {
@@ -122,11 +120,10 @@ describe('antigravity adapter: registry and the cli form', () => {
     });
   });
 
-  it('the help flags the queue does not use are facts only: no dispatch names them (AG-READINESS-SYNC-1)', () => {
-    expect(FACTS.CLI_FLAGS_NOT_USED).toEqual(['--print-timeout', '--sandbox']);
+  it('no dispatch names the help flags the queue does not use (AG-READINESS-SYNC-1)', () => {
     const used = Object.values(FACTS.CLI_FLAGS as Record<string, string | string[]>).flat();
     const args: string[] = cli.dispatch(fixture()).args;
-    for (const flag of FACTS.CLI_FLAGS_NOT_USED) {
+    for (const flag of ['--print-timeout', '--sandbox']) {
       expect(used).not.toContain(flag);
       expect(args).not.toContain(flag);
     }

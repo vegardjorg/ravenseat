@@ -23,7 +23,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const VAR = 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE';
-const POLICIES = Object.freeze(['warn', 'off']);
 
 /** '1' -> true, '0' -> false, anything else -> null (not set, or a value Claude Code does not document). */
 function flag(v) {
@@ -132,4 +131,4 @@ function doctorRows({ state, policy }) {
   return [];
 }
 
-module.exports = { VAR, POLICIES, codeModeState, userSettingsFile, readState, policyOf, doctorRows };
+module.exports = { VAR,codeModeState, userSettingsFile, readState, policyOf, doctorRows };

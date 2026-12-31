@@ -245,4 +245,4 @@ function offLine(c, { cli = 'ravenseat', gap = false } = {}) {
   );
 }
 
-module.exports = { OPT_IN, TIPS_FILE, isOn, byKey,backupFacts, backupLine, readTips, writeTips, tipsToGive, tipLine, tipLines, offShown, offLine, onCommand, valueAt };
+module.exports = { OPT_IN, TIPS_FILE, isOn, byKey, backupFacts, backupLine, readTips, writeTips, tipsToGive, tipLine, tipLines, offShown, offLine, onCommand, valueAt };

@@ -34,4 +34,4 @@ function verdict({ failedCount, skipped }) {
   return { green: (failedCount ?? 0) === 0 && n === 0, skippedCount: n };
 }
 
-module.exports = { failFastOn,skippedLine, verdict };
+module.exports = { failFastOn, skippedLine, verdict };

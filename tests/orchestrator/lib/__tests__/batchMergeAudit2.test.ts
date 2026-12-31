@@ -90,7 +90,7 @@ describe('BM-AUDIT-2 P1-4.2: planFromJson reads the plan JSON line', () => {
       verdict: 'BATCH', chain: ['A', 'B'], solo: [{ id: 'C', reason: 'its test pick is 2 %' }], next: [{ id: 'D', reason: 'a conflict' }],
       lines: ['VERDICT: BATCH A B (x)'],
     });
-    // autoSteps takes it as parsePlan's shape: the batch, then the cost-solo merge.
+    // autoSteps takes it as it is: the batch, then the cost-solo merge.
     expect(BM.autoSteps(BM.planFromJson(text), ['A', 'B', 'C', 'D']).steps.map((s: { args: string[] }) => s.args.join(' '))).toEqual([
       'merge --batch A B',
       'merge C --without-fill',

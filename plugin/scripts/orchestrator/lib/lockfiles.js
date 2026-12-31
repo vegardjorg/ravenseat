@@ -558,4 +558,4 @@ function auditPackages(file, text) {
   }
 }
 
-module.exports = { LOCKS, lockGaps, hasManifest,LOCK_FORMATS, parseLock, lockedVersion, compareVersions, pyName, auditPackages };
+module.exports = { LOCKS, lockGaps, hasManifest, LOCK_FORMATS, parseLock, lockedVersion, compareVersions, pyName, auditPackages };

@@ -216,4 +216,4 @@ function pushModeRefusal({ from, to, by = null, said = null, cli = 'ravenseat' }
   );
 }
 
-module.exports = { PRESETS, NAMES,planPreset, presetLines, applyPreset, PUSH_MODES, pushHistory, suggestPush, pushQuestion, pushModeNeedsLine, pushModeRefusal };
+module.exports = { PRESETS, NAMES, planPreset, presetLines, applyPreset, PUSH_MODES, pushHistory, suggestPush, pushQuestion, pushModeNeedsLine, pushModeRefusal };

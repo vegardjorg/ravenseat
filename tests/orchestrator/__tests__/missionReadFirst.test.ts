@@ -1,7 +1,7 @@
 // =============================================================
 // missionReadFirst.test.ts: the "read these in your first turn, all in the same turn" list at the top of a mission.
 //
-// Locks: (1) readFirstPaths takes repo-relative paths named in the mission text, keeps a :line, :a-b or § section
+// Locks: (1) readFirstItems takes repo-relative paths named in the mission text, keeps a :line, :a-b or § section
 // suffix, puts a "Read also" section first, deduplicates, keeps the order and caps the list; (2) it never lets through
 // a URL, a glob, an absolute path, a ".." escape or a path that does not exist (the mission text is untrusted data);
 // (3) repoFileExists only answers true for a file inside one of the roots; (4) make-mission.mjs writes the block at the
@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv } from './helpers/runNode';
 
-import { readFirstPaths, readFirstBlock, repoFileExists, READ_FIRST_MAX } from '../../../plugin/scripts/orchestrator/missionText';
+import { readFirstItems, readFirstBlock, repoFileExists, READ_FIRST_MAX } from '../../../plugin/scripts/orchestrator/missionText';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const EXT = require('../../../plugin/scripts/orchestrator/lib/logic/external.js');
@@ -27,14 +27,17 @@ const only = (...files: string[]) => {
   return (rel: string) => set.has(rel);
 };
 
-describe('readFirstPaths', () => {
+/** The entries of the read-first list. */
+const entriesOf = (text: string, exists: (rel: string) => boolean, max?: number) => readFirstItems(text, exists, max).map((x: { entry: string }) => x.entry);
+
+describe('readFirstItems', () => {
   it('takes existing paths in order and keeps a line, range or section suffix', () => {
     const text = [
       'Change `src/a.ts:40` and the helper in src/lib/b.js:10-20, see docs/guide.md § 3.2.',
       'Also CHANGELOG.md, and the range in src/c.ts:5\u20139.',
     ].join('\n');
     const exists = only('src/a.ts', 'src/lib/b.js', 'docs/guide.md', 'CHANGELOG.md', 'src/c.ts');
-    expect(readFirstPaths(text, exists)).toEqual([
+    expect(entriesOf(text, exists)).toEqual([
       'src/a.ts:40',
       'src/lib/b.js:10-20',
       'docs/guide.md § 3.2',
@@ -44,18 +47,18 @@ describe('readFirstPaths', () => {
   });
 
   it('skips paths that do not exist, and never invents one', () => {
-    expect(readFirstPaths('Edit src/real.ts and src/missing.ts.', only('src/real.ts'))).toEqual(['src/real.ts']);
-    expect(readFirstPaths('Nothing here names a file.', only('src/real.ts'))).toEqual([]);
+    expect(entriesOf('Edit src/real.ts and src/missing.ts.', only('src/real.ts'))).toEqual(['src/real.ts']);
+    expect(entriesOf('Nothing here names a file.', only('src/real.ts'))).toEqual([]);
   });
 
   it('deduplicates and keeps the first mention', () => {
     const text = 'Read src/a.ts, then src/b.ts, then src/a.ts again and `src/b.ts`.';
-    expect(readFirstPaths(text, only('src/a.ts', 'src/b.ts'))).toEqual(['src/a.ts', 'src/b.ts']);
+    expect(entriesOf(text, only('src/a.ts', 'src/b.ts'))).toEqual(['src/a.ts', 'src/b.ts']);
   });
 
   it('caps the list', () => {
     const files = Array.from({ length: READ_FIRST_MAX + 5 }, (_, i) => `src/f${i}.ts`);
-    const list = readFirstPaths(files.join(' '), only(...files));
+    const list = entriesOf(files.join(' '), only(...files));
     expect(list).toHaveLength(READ_FIRST_MAX);
     expect(list[0]).toBe('src/f0.ts');
     expect(READ_FIRST_MAX).toBeGreaterThanOrEqual(8);
@@ -73,7 +76,7 @@ describe('readFirstPaths', () => {
       '1. Then change src/other.ts.',
     ].join('\n');
     const exists = only('src/main.ts', 'docs/spec.md', 'src/helper.ts', 'src/other.ts');
-    expect(readFirstPaths(text, exists)).toEqual(['docs/spec.md', 'src/helper.ts:12', 'src/main.ts', 'src/other.ts']);
+    expect(entriesOf(text, exists)).toEqual(['docs/spec.md', 'src/helper.ts:12', 'src/main.ts', 'src/other.ts']);
   });
 
   it('takes the mission text before the queue lines (heading, ownership, reads, done command), which only fill what is left', () => {
@@ -92,11 +95,11 @@ describe('readFirstPaths', () => {
       'Change src/mission.ts:12 as the spec says.',
     ].join('\n');
     const exists = only(...owned, 'docs/source.md', 'src/read.ts', 'src/done.test.ts', 'docs/spec.md', 'src/mission.ts');
-    const list = readFirstPaths(text, exists);
+    const list = entriesOf(text, exists);
     expect(list).toHaveLength(READ_FIRST_MAX);
     expect(list.slice(0, 2)).toEqual(['docs/spec.md', 'src/mission.ts:12']);
     // With room left, the queue lines follow the mission paths, in the order they stand.
-    expect(readFirstPaths(text, exists, 40)).toEqual([
+    expect(entriesOf(text, exists, 40)).toEqual([
       'docs/spec.md',
       'src/mission.ts:12',
       'docs/source.md',
@@ -125,20 +128,20 @@ describe('readFirstPaths', () => {
       const text = block({}, 'Change src/mission.ts.');
       expect(text).toContain('README.md');
       expect(text).toContain(TYPES);
-      expect(readFirstPaths(text, exists)).toEqual(['src/mission.ts', 'src/own.ts']);
+      expect(entriesOf(text, exists)).toEqual(['src/mission.ts', 'src/own.ts']);
       const two = [brief('P', ['- Never edit README.md.']), brief('R', ['1. See src/util.ts.'])];
-      expect(readFirstPaths(block({}, 'Change src/mission.ts.', two), exists)).toEqual(['src/mission.ts', 'src/own.ts']);
+      expect(entriesOf(block({}, 'Change src/mission.ts.', two), exists)).toEqual(['src/mission.ts', 'src/own.ts']);
     });
 
     it('a file the task owns, reads or names in its own text is listed, README.md too', () => {
-      expect(readFirstPaths(block({ owned_files: ['README.md'] }, 'Do it.'), exists)).toEqual(['README.md']);
-      expect(readFirstPaths(block({ reads: ['README.md'] }, 'Do it.'), exists)).toEqual(['src/own.ts', 'README.md']);
-      expect(readFirstPaths(block({}, `Fix README.md and the types in ${TYPES}.`), exists)).toEqual(['README.md', TYPES, 'src/own.ts']);
+      expect(entriesOf(block({ owned_files: ['README.md'] }, 'Do it.'), exists)).toEqual(['README.md']);
+      expect(entriesOf(block({ reads: ['README.md'] }, 'Do it.'), exists)).toEqual(['src/own.ts', 'README.md']);
+      expect(entriesOf(block({}, `Fix README.md and the types in ${TYPES}.`), exists)).toEqual(['README.md', TYPES, 'src/own.ts']);
     });
 
     it('a brief line that tells the track to read a file still lists it, one that says never to read it does not', () => {
       const p = brief('P', ['1. Read docs/rules.md before you build.', '2. Never read src/util.ts.', '3. Never edit README.md.']);
-      expect(readFirstPaths(block({}, 'Do it.', [p]), exists)).toEqual(['docs/rules.md', 'src/own.ts']);
+      expect(entriesOf(block({}, 'Do it.', [p]), exists)).toEqual(['docs/rules.md', 'src/own.ts']);
     });
   });
 
@@ -149,7 +152,7 @@ describe('readFirstPaths', () => {
       'Globs: src/**/*.ts, docs/*.md, lib/[ab].js, test/{a,b}.ts and src/x?.ts.',
       'Bold **docs/bold.md** and a link [docs/text.md](docs/link.md).',
     ].join('\n');
-    expect(readFirstPaths(text, exists)).toEqual(['docs/bold.md', 'docs/link.md']);
+    expect(entriesOf(text, exists)).toEqual(['docs/bold.md', 'docs/link.md']);
   });
 
   it('refuses absolute paths, home paths, backslashes and ".." escapes, whatever exists says', () => {
@@ -158,12 +161,12 @@ describe('readFirstPaths', () => {
       '/etc/passwd, C:/Windows/win.ini, C:\\Windows\\win.ini, ~/secret.txt, ../outside/file.ts,',
       'src/../../escape.ts, ./src/ok.ts, src/./x.ts, .git/config and %APPDATA%/x.json.',
     ].join('\n');
-    expect(readFirstPaths(text, exists)).toEqual(['src/ok.ts']);
+    expect(entriesOf(text, exists)).toEqual(['src/ok.ts']);
   });
 
   it('gives only strings that are bare paths with a known suffix form, never other text', () => {
     const text = 'Run `npm test -- src/a.ts` and "src/b.ts:12:3" and src/c.ts:abc and src/d.ts§ 2.';
-    const out = readFirstPaths(text, only('src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts'));
+    const out = entriesOf(text, only('src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts'));
     expect(out).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts § 2']);
     for (const p of out) expect(p).toMatch(/^[\w@+.-]+(?:\/[\w@+.-]+)*(?::\d+(?:-\d+)?| § \d+(?:\.\d+)*)?$/);
   });

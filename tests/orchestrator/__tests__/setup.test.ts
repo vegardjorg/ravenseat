@@ -1976,6 +1976,5 @@ describe('real paths: $schema, a second upgrade, and copied files with real git'
     const files = (dir: string): string[] =>
       req('node:fs').readdirSync(dir, { withFileTypes: true }).flatMap((e: { name: string; isDirectory: () => boolean }) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
     for (const f of files(pkg)) expect(readFileSync(f, 'utf8'), f).not.toContain(secret);
-    expect(WS.copiedFileViolations([{ status: 'A', paths: ['.env.local'] }], list)).toHaveLength(1);
   });
 });
