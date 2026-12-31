@@ -14,8 +14,7 @@
 //                       qa.evidenceTypes plus cmd, command and review (TASKQ-ADD-1).
 //   AC3 One thing      3 or more joins (a comma, a semicolon, "and" / "og"; ", and" is one) outside brackets: 4 or
 //                       more things in one line, split it. "or" lists alternatives of one condition and is no join.
-//   AC4 Failing case   a bug fix (fixes, label bug, or a title starting "Fix") has a red-first criterion and an edge
-//                       or negative one.
+//   AC4 Failing case   a bug fix (fixes, label bug, or a title starting "Fix") has a red-first criterion.
 //   AC5 Denial         security-touching work (token, auth, permission, access, secret, session or tenant in the
 //                       title, mission or criteria; or class D+) has a criterion that says who or what is refused.
 //                       Token counts and costs ("0 tokens", "token cost") are no security word.
@@ -45,8 +44,6 @@ const VAGUE =
 const JOINS = /,\s*(?:and|og)\b|(?<!\d),(?!\d)|;|\b(?:and|og)\b/gi;
 const AC3_MAX_JOINS = 2;
 const RED_FIRST = /red[ -]first|rød først|reproduc\w*|reprodus\w*|regression|fails (?:before|on the (?:old|original))/i;
-const NEGATIVE =
-  /\b(?:not|never|no|none|cannot|refus\w*|reject\w*|denied|edge|empty|invalid|missing|ikke|aldri|ingen|ugyldig\w*|tom|tomt)\b|n't\b/i;
 const SECURITY =
   /\b(?:token\w*|o?auth\w*|permission\w*|access|secrets?|session\w*|tenant\w*|tilgang\w*|hemmelig\w*|credential\w*|passwords?|passord)\b/i;
 // LLM token counts and costs say nothing about security ("0 tokens", "zero-token", "token cost", "tokens per"). A token
@@ -123,15 +120,11 @@ function lint(task, { evidenceTypes = DEFAULT_TYPES } = {}) {
     const items = crit.map((c, i) => (test(c) ? i + 1 : 0)).filter(Boolean);
     if (items.length) out.push({ rule, items, detail: typeof detail === 'function' ? detail(items) : detail });
   };
-  each('AC1', (c) => VAGUE.test(c) && !/\d/.test(c) && !namedCheck(c, types), 'a vague word: say what someone sees or a test asserts');
-  each('AC2', (c) => !namedCheck(c, types), 'say how it is checked: end with (test), (cmd: <command>), (screenshot: <route>) or (manual: <what>)');
+  each('AC1', (c) => VAGUE.test(c) && !/\d/.test(c) && !namedCheck(c, types), 'a vague word: say what someone sees or a check shows');
+  each('AC2', (c) => !namedCheck(c, types), 'say how it is checked: end with (cmd: <command>), (test: <new or existing>), (screenshot: <route>) or (manual: <what>)');
   each('AC3', (c) => joins(c) > AC3_MAX_JOINS, (items) => `${items.map((i) => joins(crit[i - 1]) + 1).join(', ')} parts, split it`);
-  if (isBugFix(task)) {
-    const missing = [];
-    if (!crit.some((c) => RED_FIRST.test(c))) missing.push('one that reproduces the bug (red first)');
-    if (!crit.some((c) => NEGATIVE.test(c))) missing.push('an edge or negative case');
-    if (missing.length) out.push({ rule: 'AC4', items: [], detail: `a bug fix needs ${missing.join(' and ')}` });
-  }
+  if (isBugFix(task) && !crit.some((c) => RED_FIRST.test(c)))
+    out.push({ rule: 'AC4', items: [], detail: 'a bug fix needs one that reproduces the bug (red first)' });
   if (securityTouching(task) && !crit.some((c) => DENIAL.test(c))) {
     const why = task?.class === 'D+' ? 'class D+' : `"${securityWord(task)}"`;
     out.push({ rule: 'AC5', items: [], detail: `security-touching (${why}): add one that says who or what is refused` });

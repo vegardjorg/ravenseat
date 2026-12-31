@@ -79,8 +79,8 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    `content_min` = the time the content would take as a K track (estimate = content_min × weight).
 2. **Write one self-contained track description per track** to `<dataFolder>/mission/<id>.md`: what and why, "Read
    also" (exact repo-relative paths, one per line, with `:line`, `:a-b` or `§ N` when only part matters; no globs or
-   folders: the mission starts with these as a read-in-one-turn list), numbered content, tests (red first), review
-   needs and "Do NOT touch".
+   folders: the mission starts with these as a read-in-one-turn list), numbered content, review needs and
+   "Do NOT touch".
 3. **Map ownership with Grep/Glob, do not guess:** `owned_files` (exact paths, or folders ending in "/"), `owner_db`
    (functions created or redefined), `shared_patch` (shared functions patched), `migr_tens` (0 without migrations).
    Then `reads`: the files the task builds on but does not change. Grep for the imports and calls of what the task
@@ -121,10 +121,10 @@ Before adding, do step 0b when there are more than a few things. Then do step 7.
    waiting task gets the answer appended to its mission.
 5b. **Acceptance criteria:** a task with user-visible behaviour gets 1-3 short, checkable criteria
    (`"acceptance": ["..."]` in the file, or `ravenseat add ... --accept "..."`); they are locked once the task starts.
-   End each with its check in brackets: `(test)`, `(test: <file>)`, `(cmd: <command>)`, `(screenshot: <route>)` or
+   End each with its check in brackets (an existing test counts): `(test)`, `(test: <file>)`, `(cmd: <command>)`, `(screenshot: <route>)` or
    `(manual: <what>)`. `add` lints them and warns (never refuses) with the rule id: AC1 a vague word ("works",
    "covers") with no number or check, AC2 no check in brackets, AC3 4 or more things in one line (split it), AC4 a bug
-   fix with no red-first and no negative case, AC5 security-touching work (token, auth, access, secret, session,
+   fix with no red-first case, AC5 security-touching work (token, auth, access, secret, session,
    tenant, or D+) with no criterion that says what is refused, AC6 a `visual` task with no empty, loading and error
    states (or `states: n/a (<why>)`). A K task that is visual, touches security or is over 60 minutes needs criteria.
 6. **Add and check:** `ravenseat add --file <file.json>` and `ravenseat show --project <pid>`.

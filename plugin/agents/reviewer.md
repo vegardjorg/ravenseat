@@ -22,8 +22,8 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
   with the review. A track that changes hooks, settings, agent definitions or CI its mission does not own is a HIGH
   finding.
 - Check: correctness against the mission, edge cases, data integrity and migrations (if any), contracts between
-  layers, error action, tests that prove the rule where it is enforced (not against a test double), and that the
-  track stayed inside its ownership.
+  layers, error action, proof of the rule where it is enforced (not against a test double; a test to remove or join
+  is a finding too), and that the track stayed inside its ownership.
 - **Fixed acceptance criteria:** when your prompt lists them (`A1`..`An`, `D` for the done command, `P<part>.<n>` for
   folded parts), answer each listed ID on its own line after the FINDINGS line: `<ID> MET|NOT MET|UNCLEAR <evidence>`,
   with evidence you read yourself (file:line, a test and its assertion). The track's report is a claim, not evidence.

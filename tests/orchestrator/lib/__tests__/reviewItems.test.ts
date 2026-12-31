@@ -132,6 +132,27 @@ describe('itemsFromReport and mergeItems', () => {
     expect(R.allowedKinds(items[0])).toEqual(['fixed', 'rejected']);
   });
 
+  it.each([
+    ['reviewer-tests', 'L defer other', 'No test has two receives at once.', 'closed'],
+    ['reviewer', 'L defer test-weakening', 'The retry branch is untested; add a test.', 'closed'],
+    ['reviewer-tests', 'L defer secret-leak', 'There is no test for the token in the log.', 'open'],
+    ['reviewer-tests', 'L before-merge other', 'No test for the lock.', 'open'],
+    ['reviewer-tests', 'M fix-round other', 'No test for the lock.', 'open'],
+    ['reviewer-tests', 'L defer other', 'Repeats a.test.ts: remove this test.', 'open'],
+    ['reviewer-tests', 'L defer test-weakening', 'No test covers the lock: its test is skipped now.', 'open'],
+    ['reviewer-tests', 'L defer test-weakening', 'The test asserts on the mock, so no regression test would fail.', 'open'],
+  ])('a LOW that only asks for a test is closed when it is read: %s, %s, "%s" is %s', (reviewer, head, text, status) => {
+    const sev = head[0];
+    const [x] = R.mergeItems([], itemsOf(`FINDINGS H=0 M=${sev === 'M' ? 1 : 0} L=${sev === 'L' ? 1 : 0}\nFINDING ${sev}1 ${head} @ lib/a.js:3 | ${text}`, reviewer, 1), { now: NOW }).added;
+    expect(x).toMatchObject({ status, disposition: status === 'open' ? null : { kind: 'rejected', ref: 'wont-fix' } });
+  });
+
+  it('a LOW that only asks for a test stays open when another reviewer has a finding at the same place', () => {
+    const at = (cls: string, text: string, reviewer: string) => itemsOf(`FINDINGS H=0 M=0 L=1\nFINDING L1 L defer ${cls} @ lib/a.js:3 | ${text}`, reviewer, 1);
+    const { items } = R.mergeItems([], [...at('other', 'No test for x.', 'reviewer-tests'), ...at('other', 'The error is dropped.', 'reviewer')], { now: NOW });
+    expect(items).toMatchObject([{ status: 'open', also: ['reviewer#1:L1'] }]);
+  });
+
   it('a clean report gives no item', () => {
     expect(itemsOf('FINDINGS H=0 M=0 L=0', 'reviewer', 1)).toEqual([]);
   });
@@ -1696,6 +1717,7 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
         if (c.merge && args.includes('--diff-filter=d')) return [...kept, ...kept].join('\0');
         if (args.includes('--diff-filter=R')) return renamed.map(([from, to]) => `R090\0${from}\0${to}\0`).join('');
         if (args.includes('--diff-filter=d')) return kept.join('\0');
+        if (args.includes('--diff-filter=D')) return (c.deleted ?? []).join('\0');
         throw new Error(`not asked for: ${args.join(' ')}`);
       };
       return checkCommit({ id: 'A' }, item(T1, { class: 'other', sha: REVIEWED, ...over }), sha, c.elsewhere ?? null, {
@@ -1716,9 +1738,13 @@ describe('items a green delta review names, and a test-only fix commit (FR-157)'
       expect(await check(alone, docs, { sha: REVIEWED, kept: ['README.md'], elsewhere: 'why' })).toEqual({ full: REVIEWED, note: 'fixed elsewhere: why' });
     });
 
-    it.each(FORMS)('%s form: a newer commit that only deletes the test closes nothing', async (_n, alone) => {
-      for (const over of [{}, { file: 'tests/a.test.ts' }, { file: null }])
-        expect(await check(alone, over, { kept: ['lib/a.ts'], deleted: ['tests/a.test.ts'] }), JSON.stringify(over)).toHaveProperty('error');
+    it.each(FORMS)('%s form: a newer commit that only deletes the test closes only a finding that asks for less', async (_n, alone) => {
+      const only = { kept: ['lib/a.ts'], deleted: ['tests/a.test.ts'] };
+      for (const over of [{}, { file: 'tests/a.test.ts' }, { file: null }, { text: 'it removes the test of the lock; restore it' }, { text: 'do not drop the test' }, { severity: 'H', text: 'remove this test' }])
+        expect(await check(alone, over, only), JSON.stringify(over)).toHaveProperty('error');
+      for (const over of [{ severity: 'L', text: 'Repeats b.test.ts: remove this test' }, { severity: 'L', file: 'tests/a.test.ts', text: 'join the two cases into one table' }])
+        expect(await check(alone, over, only), JSON.stringify(over)).toEqual({ full: NEW, note: 'fixed by removing a test: tests/a.test.ts' });
+      expect(await check(alone, { severity: 'L', text: 'remove this test' }, { ...only, sha: REVIEWED })).toHaveProperty('error');
       expect((await check(alone, {}, { deleted: ['tests/a.test.ts'] })).error).toMatch(/does not keep tests\/a\.test\.ts .*add or change its test in a newer commit/);
     });
 
