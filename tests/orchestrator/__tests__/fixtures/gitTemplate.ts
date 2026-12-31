@@ -210,6 +210,40 @@ export function copyRepoWithWorktree(repoDest: string, worktreeDest: string, spe
   fs.writeFileSync(dotGit, `gitdir: ${slash(admin)}\n`);
 }
 
+const starts = new Map<string, string>();
+
+/**
+ * Brings the test project in `folder` to the state `make` leaves it in (a real `receive`, for example). `make` runs for
+ * the first project of a `key`; a later one becomes a copy of that state. `key` must name all that differs between them.
+ */
+export function startOnce(key: string, folder: string, make: () => void): void {
+  const start = starts.get(key);
+  if (start) return copyProjectFolder(start, folder);
+  make();
+  const kept = makeTempDir('project-start-');
+  copyProjectFolder(folder, kept);
+  starts.set(key, kept);
+}
+
+/**
+ * Makes `to` a copy of the whole folder `from`. Every file that names `from` names `to` instead: both need a unique base
+ * name (mkdtemp). File times are kept, since the queue compares them.
+ */
+function copyProjectFolder(from: string, to: string): void {
+  fs.rmSync(to, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  fs.cpSync(from, to, { recursive: true, preserveTimestamps: true });
+  for (const entry of fs.readdirSync(to, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name);
+    if (!entry.isFile() || file.includes(`${path.sep}objects${path.sep}`)) continue;
+    const text = fs.readFileSync(file, 'latin1');
+    if (!text.includes(path.basename(from))) continue;
+    const { atime, mtime } = fs.statSync(file);
+    fs.rmSync(file); // a worktree's .git file is hidden on Windows: writing over it is EPERM
+    fs.writeFileSync(file, text.split(path.basename(from)).join(path.basename(to)), 'latin1');
+    fs.utimesSync(file, atime, mtime);
+  }
+}
+
 /**
  * Copies a pre-built (repo, bare origin) pair matching `spec` into `repoDest` and `originDest`,
  * rewiring `remote.origin.url` to `originDest`.

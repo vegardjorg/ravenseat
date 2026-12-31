@@ -25,7 +25,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { copyRepoWithWorktree } from './fixtures/gitTemplate';
+import { copyRepoWithWorktree, startOnce } from './fixtures/gitTemplate';
 
 type Item = {
   key: string;
@@ -46,13 +46,7 @@ const RES = 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=-
 
 const temporary: string[] = [];
 afterAll(() => {
-  for (const m of temporary)
-    fs.rmSync(m, {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 300,
-    });
+  for (const m of temporary) fs.rmSync(m, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 });
 
 /** A temporary project: a repo on develop, a class D track branch queue/A in a worktree that adds lib/A.ts. */
@@ -136,21 +130,17 @@ function project(config: object = {}) {
   } as NodeJS.ProcessEnv;
   delete env.QUEUE_SCRATCHPAD;
   delete env.QUEUE_SESSION;
-  // The output of the last receive: its dispatch lines are what the orchestrator starts the reviewers with.
-  let lastReceive = '';
+  // The last receive's output (its dispatch lines start the reviewers), in the folder so a startOnce copy has it too.
+  const lastReceive = path.join(folder, 'last-receive.txt');
+  fs.writeFileSync(lastReceive, '');
   const run = (args: string[], cwd = folder, more: NodeJS.ProcessEnv = {}) => {
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), ...args], {
       encoding: 'utf8',
       env: { ...env, ...more },
       cwd,
     });
-    if (args[0] === 'receive') lastReceive = `${r.stdout ?? ''}${r.stderr ?? ''}`;
-    return {
-      code: r.status,
-      out: r.stdout ?? '',
-      error: r.stderr ?? '',
-      all: `${r.stdout ?? ''}${r.stderr ?? ''}`,
-    };
+    if (args[0] === 'receive') fs.writeFileSync(lastReceive, `${r.stdout ?? ''}${r.stderr ?? ''}`);
+    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '', all: `${r.stdout ?? ''}${r.stderr ?? ''}` };
   };
   /** FIXCAP-EARLY-1: the detached child the stop hook starts when a reviewer of task A ends, run here and waited for. */
   const reviewerStopped = () => {
@@ -166,10 +156,7 @@ function project(config: object = {}) {
     for (let i = 0; i < 300 && !text().includes('\n'); i += 1) await new Promise((done) => setTimeout(done, 100));
     return text() || `no child log; the hook said: ${r.stdout ?? ''}${r.stderr ?? ''}`;
   };
-  const queue = () =>
-    JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as {
-      tasks: Task[];
-    };
+  const queue = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')) as { tasks: Task[] };
   const find = (id = 'A') => queue().tasks.find((x) => x.id === id) as Task;
   const report = (text: string) => {
     fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
@@ -189,7 +176,7 @@ function project(config: object = {}) {
    * the orchestrator starts reviewers in practice (REVIEW-SHA-1 fix round 1). The prompt's content is NOT in it.
    */
   const dispatchOf = (type: string) =>
-    lastReceive.match(new RegExp(`subagent_type=(?:ravenseat:)?${type} [^\\r\\n]*?· message: ([^\\r\\n]+)`))?.[1].trim() ?? '';
+    fs.readFileSync(lastReceive, 'utf8').match(new RegExp(`subagent_type=(?:ravenseat:)?${type} [^\\r\\n]*?· message: ([^\\r\\n]+)`))?.[1].trim() ?? '';
   /**
    * A reviewer that answered: its done row in the time log and its transcript with the mission and the answer. The
    * mission is the dispatch message of the last receive (a pointer message with the review binding, REVIEW-SHA-1), so
@@ -203,21 +190,12 @@ function project(config: object = {}) {
     const dir = path.join(transcripts, 'sess-1', 'subagents');
     fs.mkdirSync(dir, { recursive: true });
     const user = { type: 'user', message: { content: mission } };
-    const row = {
-      type: 'assistant',
-      message: { content: [{ type: 'text', text: answer }] },
-    };
+    const row = { type: 'assistant', message: { content: [{ type: 'text', text: answer }] } };
     fs.writeFileSync(path.join(dir, `agent-${agent}.jsonl`), `${JSON.stringify(user)}\n${JSON.stringify(row)}\n`);
   };
   const findingRows = () => {
     const f = path.join(folder, 'findings.jsonl');
-    return fs.existsSync(f)
-      ? fs
-          .readFileSync(f, 'utf8')
-          .split('\n')
-          .filter(Boolean)
-          .map((l) => JSON.parse(l))
-      : [];
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
   };
   return {
     folder,
@@ -259,12 +237,20 @@ function reopenAs(p: Project, from: string, keys: string[], extra: Record<string
   fs.writeFileSync(file, JSON.stringify(q));
 }
 
+/** A project with task A received. The real receive runs once per config (startOnce). */
+function received(config: object = {}) {
+  const p = project(config);
+  startOnce(JSON.stringify(config), p.folder, () => {
+    p.report(`${RES}\n\n# Report A\n`);
+    const rec = p.run(['receive', 'A']);
+    expect(rec.code, rec.all).toBe(0);
+  });
+  return p;
+}
+
 /** TEST-CONSOL-1: the start of every lifecycle scenario: a project, task A received, and one reviewer answer. */
 function reviewed(config: object = {}, answer = REVIEW) {
-  const p = project(config);
-  p.report(`${RES}\n\n# Report A\n`);
-  const rec = p.run(['receive', 'A']);
-  expect(rec.code, rec.all).toBe(0);
+  const p = received(config);
   p.reviewer('rev1', 'reviewer', answer, after(p.find().review_at, 1));
   return p;
 }
@@ -282,9 +268,7 @@ const OLD_STOPS = { review: { missingStop: true }, reviewItems: { stopAll: true 
 
 describe('the merge gate and the review items', () => {
   it('the defaults: a missing review and open M/L items merge with a WARNING line each, and the task ends done', () => {
-    const p = project();
-    p.report(`${RES}\n\n# Report A\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
+    const p = received();
     const m0 = p.run(['merge', 'A', '--without-fill']);
     expect(m0.code, m0.all).toBe(0);
     expect(m0.all).toMatch(/WARNING review: no FINDINGS report after the last receive from reviewer/);
@@ -326,10 +310,7 @@ describe('the merge gate and the review items', () => {
   });
 
   it('stops without the chosen review and on H>0, then records items, refuses done, closes each, and done passes', () => {
-    const p = project(OLD_STOPS);
-    p.report(`${RES}\n\n# Report A\n`);
-    const rec = p.run(['receive', 'A']);
-    expect(rec.code, rec.all).toBe(0);
+    const p = received(OLD_STOPS);
     const at = p.find().review_at;
     expect(p.find().review_reviewers).toEqual(['reviewer']);
 
@@ -427,9 +408,7 @@ describe('the merge gate and the review items', () => {
   }, 180_000);
 
   it('review.missingStop true: --allow-unreviewed merges past a missing review and logs it', () => {
-    const p = project({ review: { missingStop: true } });
-    p.report(`${RES}\n\n# Report A\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
+    const p = received({ review: { missingStop: true } });
     const m = p.run(['merge', 'A', '--without-fill', '--allow-unreviewed']);
     expect(m.code, m.all).toBe(0);
     expect(m.all).toMatch(/unreviewed-overridden/);
@@ -438,9 +417,7 @@ describe('the merge gate and the review items', () => {
   });
 
   it('review.requireFindings false turns the gate off', () => {
-    const p = project({ review: { requireFindings: false } });
-    p.report(`${RES}\n\n# Report A\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
+    const p = received({ review: { requireFindings: false } });
     const m = p.run(['merge', 'A', '--without-fill']);
     expect(m.code, m.all).toBe(0);
     expect(p.find().status).toBe('done');
@@ -543,9 +520,7 @@ describe('the merge gate and the review items', () => {
   }, 120_000);
 
   it('a pasted prompt binds as well: the prompt file content as the first message counts', () => {
-    const p = project();
-    p.report(`${RES}\n\n# Report A\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
+    const p = received();
     p.reviewer('rev1', 'reviewer', 'FINDINGS H=0 M=0 L=0', after(p.find().review_at, 1), p.promptOf('reviewer'));
     const m = p.run(['merge', 'A', '--without-fill']);
     expect(m.code, m.all).toBe(0);
@@ -576,9 +551,7 @@ describe('the merge gate and the review items', () => {
 
   // REVIEW-SHA-1 fix round 1 (M1): bonus 2 / B4b.
   it('a receive that picks no reviewer clears the old chosen reviewers, keeps review_sha, and the merge is not stale', () => {
-    const p = project();
-    p.report(`${RES}\n\n# Report A\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
+    const p = received();
     const shaA = String(p.find().review_sha);
     expect(p.find().review_reviewers).toEqual(['reviewer']);
     // A commit after the review, then the class has no reviewer any more.
@@ -1191,9 +1164,7 @@ describe('a reviewer that ends after the fix round started', () => {
   const HIGH = 'FINDINGS H=1 M=0 L=0\nFINDING H1 H fix-round access-control @ lib/A.ts:1 | no check';
   /** Receive, a fix round with no report yet, the fix commit; `receive` runs round 2's receive. */
   const inFixRound = () => {
-    const p = project();
-    p.report(`${RES}\n\n# Report A\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
+    const p = received();
     const message = p.dispatchOf('reviewer');
     const findings = path.join(p.folder, 'red-gate.md');
     fs.writeFileSync(findings, '# The quick gate is red\n');
@@ -1242,9 +1213,7 @@ describe('a reviewer that ends after the fix round started', () => {
 
   // reviewer-tests#3:M1: only receive itself notes the first review here (no resume, merge or review-item in between).
   it('a second receive on a new commit with no fix round in between: the late HIGH of the first review still stops the merge', () => {
-    const p = project();
-    p.report(`${RES}\n\n# Report A\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
+    const p = received();
     const message = p.dispatchOf('reviewer');
     p.g(['switch', '-q', 'queue/A'], p.worktree);
     fs.writeFileSync(path.join(p.worktree, 'lib', 'B.ts'), 'export const b = 1;\n');
@@ -1603,10 +1572,8 @@ describe('resume --reason fix with open review items and no findings file', () =
   // again. When a question is needed is a unit test in lib/__tests__/fixcapEarly.test.ts.
   // e2e-ok: the question the stop hook's child registers, the answer resolve records and the resume must fit together
   it('FIXCAP-EARLY-1: the last report registers the question before resume, and resume with it answered asks nothing', async () => {
-    const p = project();
+    const p = received();
     const queue = () => JSON.parse(fs.readFileSync(path.join(p.folder, 'queue.json'), 'utf8'));
-    p.report(`${RES}\n\n# Report A\n`);
-    expect(p.run(['receive', 'A']).code).toBe(0);
     expect(p.reviewerStopped()).toContain('no fix round question now');
     expect(queue().question ?? {}).toEqual({});
 
@@ -2269,11 +2236,8 @@ describe('review-item: a test commit for a reviewer-tests finding, and a before-
 // in lib/__tests__/reviewFileReports.test.ts; these smoke tests run them through receive and merge.
 describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
   /** Task A received, and a writer for the hand-run reviewer's answer file (mtime after the receive). */
-  const received = (config: object = { review: { missingStop: true } }) => {
-    const p = project(config);
-    p.report(`${RES}\n\n# Report A\n`);
-    const rec = p.run(['receive', 'A']);
-    expect(rec.code, rec.all).toBe(0);
+  const answered = (config: object = { review: { missingStop: true } }) => {
+    const p = received(config);
     const binding = p.promptOf('reviewer').match(/Review binding: commit [0-9a-f]{40}, review round \d+/)?.[0] ?? '';
     expect(binding).not.toBe('');
     const answer = (name: string, text: string) => {
@@ -2286,7 +2250,7 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
   };
 
   it('an unbound file report is not counted; a bound HIGH in review-reviewer-codex.md stops the merge and becomes an item', () => {
-    const { p, binding, answer } = received();
+    const { p, binding, answer } = answered();
     answer('review-reviewer-codex.md', 'FINDINGS H=0 M=0 L=0');
     const unbound = p.run(['merge', 'A', '--without-fill']);
     expect(unbound.code).not.toBe(0);
@@ -2302,7 +2266,7 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
 
   // e2e-ok: which command reads the report again is decided in each one (review-item, receive, merge), so only the real ones prove that no finding is lost
   it('REVIEW-COUNT-1: a first answer whose second run is still going becomes an item only at a new receive, or past the review gate', () => {
-    const { p, binding, answer } = received({}); // the default config: a missing review only warns
+    const { p, binding, answer } = answered({}); // the default config: a missing review only warns
     const going = (text: string) => {
       const beside = (ext: string, value: object) => fs.writeFileSync(path.join(String(p.find().review_package), `reviewer-reviewer.${ext}.json`), JSON.stringify(value));
       beside('run', { schema: 'ravenseat.helper.v1', run: 'r-1', client: 'codex', role: 'reviewer' });
@@ -2332,7 +2296,7 @@ describe('reviewer FINDINGS from a file feed the merge gate (CLW-3)', () => {
   });
 
   it('a bound clean file report passes the gate; a file of a client the host runs as an agent is ignored', () => {
-    const { p, binding, answer } = received();
+    const { p, binding, answer } = answered();
     answer('review-reviewer-claude.md', `${binding}\n\nFINDINGS H=0 M=0 L=0`);
     expect(p.run(['merge', 'A', '--without-fill']).all).toMatch(/no FINDINGS report after the last receive from reviewer/);
     answer('review-reviewer-antigravity.md', `${binding}\n\nFINDINGS H=0 M=0 L=0`);

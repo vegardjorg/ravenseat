@@ -20,6 +20,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { startOnce } from './fixtures/gitTemplate';
 import { GATE, ORCH, RES, project, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
 import { cleanEnv, runNode } from './helpers/runNode';
 import { hookAnswer, stderrWords } from './redteam/hooks';
@@ -116,9 +117,11 @@ function stagedProject(config: Record<string, unknown> = { gates: { quick: [GATE
     expect(r.code, r.out + r.error).toBe(0);
     expect(p.find().status).toBe('review');
   };
+  /** The track commits lib/OK.ts and is received; done for real once per config (startOnce). */
+  const delivered = () => startOnce(`staged ${JSON.stringify(config)}`, p.folder, () => (p.commitOk(), receive()));
   const mergeLog = () => fs.readFileSync(path.join(p.scratch, 'merge-A.log'), 'utf8');
   const seal = (sha: string, on = true) => sealEntries(p.folder, sha, on);
-  return { ...p, head, entries, baseCommit, toReview, receive, mergeLog, mode, seal };
+  return { ...p, head, entries, baseCommit, toReview, receive, delivered, mergeLog, mode, seal };
 }
 
 describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the base moves', () => {
@@ -187,8 +190,7 @@ describe('MERGE-ONCE-1: one gate run per merge, on the merged tree, before the b
 
   it('A3: a clean merge with no relevant base change reuses the tip\'s green run and runs no gate', () => {
     const p = stagedProject();
-    p.commitOk();
-    p.receive();
+    p.delivered();
     p.baseCommit('README.md', 'start\nbase moved\n');
     const before = p.head();
     const n0 = p.entries().length;
@@ -558,8 +560,7 @@ describe('MERGE-ONCE-1 r2: every stop of the staged merge leaves the base where 
 describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge', () => {
   it('the staged merge, base moved: no REUSED TIP line, one gate run on the merged tree', () => {
     const p = stagedProject();
-    p.commitOk();
-    p.receive();
+    p.delivered();
     p.seal(p.tip());
     p.baseCommit('README.md', 'start\nbase moved\n');
     const n0 = p.entries().length;
@@ -574,8 +575,7 @@ describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge'
 
   it('the staged merge, base not moved: no REUSED RECEIVE line, one gate run on the merged tree', () => {
     const p = stagedProject();
-    p.commitOk();
-    p.receive();
+    p.delivered();
     p.seal(p.tip());
     const n0 = p.entries().length;
     const m = p.run('merge', 'A', '--without-fill');
@@ -611,8 +611,7 @@ describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge'
   // e2e-ok: the merge command clears the variable at its start and hands its environment to merge-track; only the real processes show it
   it('a run id that was in the environment before the merge started is not its own: the gate runs again', () => {
     const p = repoRootProject({ gates: { quick: [GATE] } });
-    p.commitOk();
-    p.receive();
+    p.delivered();
     p.seal(p.tip());
     p.extraEnv.QUEUE_MERGE_OWN_RUNS = p.entries().map((e) => String(e.id)).join(',');
     expect(p.extraEnv.QUEUE_MERGE_OWN_RUNS).not.toBe('');
@@ -628,8 +627,7 @@ describe('EVIDENCE-SIMPLIFY-2: a sealed green on the tip runs the gate at merge'
   it('merge-track.mjs reuses a sealed green on the tip only when the id is one of this merge\'s own runs', () => {
     const ident = { GIT_AUTHOR_NAME: 'Merge Once', GIT_AUTHOR_EMAIL: 'merge-once@test.local', GIT_COMMITTER_NAME: 'Merge Once', GIT_COMMITTER_EMAIL: 'merge-once@test.local' };
     const p = repoRootProject({ gates: { quick: [GATE] } });
-    p.commitOk();
-    p.receive();
+    p.delivered();
     p.seal(p.tip());
     const before = p.head();
     const own = p.entries().filter((e) => e.sha === p.tip()).map((e) => String(e.id)).join(',');
@@ -687,7 +685,8 @@ function repoRootProject(config: Record<string, unknown>) {
     expect(r.code, r.out + r.error).toBe(0);
     return r;
   };
-  return { ...p, run, receive, extraEnv, env };
+  const delivered = () => startOnce(`repo root ${JSON.stringify(config)}`, p.folder, () => (p.commitOk(), receive()));
+  return { ...p, run, receive, delivered, extraEnv, env };
 }
 
 describe('MERGE-RECEIVE-RUNNING-1 (FR-165): merge waits for a running receive', () => {
@@ -736,8 +735,7 @@ describe('FIX-CORE-WIRE-1: merge-track.mjs asks for the tip evidence with the { 
 
   it('a row skipped for paths the track did not touch: the tip run is reused after the base moved', () => {
     const p = repoRootProject({ gates: { quick } });
-    p.commitOk();
-    p.receive();
+    p.delivered();
     expect(p.entries().find((e) => e.sha === p.tip())).toMatchObject({ ok: true, path_skipped: [DOCS_CMD] });
     p.baseCommit('README.md', 'start\nbase moved\n');
     const m = p.run('merge', 'A', '--without-fill');
@@ -748,8 +746,7 @@ describe('FIX-CORE-WIRE-1: merge-track.mjs asks for the tip evidence with the { 
 
   it('the base did not move: the same tree reuses the run with the skipped row too', () => {
     const p = repoRootProject({ gates: { quick } });
-    p.commitOk();
-    p.receive();
+    p.delivered();
     const m = p.run('merge', 'A', '--without-fill');
     expect(m.code, m.out + m.error).toBe(0);
     expect(p.mergeLog()).toContain('REUSED RECEIVE EVIDENCE');
