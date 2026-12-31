@@ -99,7 +99,7 @@ const ACTION_CLASS = {
   'cloud-start': 'start', 'cloud-done': 'start', 'cloud-cancel': 'start',
   // cicd-RV8: board-switch went with the board.* toggles (SETTINGS-CUT-A); an old client's post is refused as unknown.
   'cloud-switch': 'settings', 'cloud-setting': 'settings', 'route-set': 'settings', 'route-reset': 'settings',
-  'backup-on': 'settings', 'backup-hours': 'settings', 'backup-now': 'settings', 'backup-off': 'settings',
+  'backup-on': 'settings', 'backup-hours': 'settings', 'backup-now': 'settings', 'backup-off': 'settings', 'backup-folders': 'settings',
 };
 const ROUTE_CLASS = {
   'GET /api/cloudPackage': 'start', 'GET /api/cloud-bundles': 'start',
