@@ -160,6 +160,9 @@ Also seen: no git, no first commit or no git identity (setup and `start` stop an
 notice (the board shows a banner, and `ravenseat doctor` has an INFO row; see
 [Will an update break my setup?](faq.md#will-an-update-break-my-setup)).
 
+Want it out of the project again? `ravenseat setup --undo` lists what it would remove, and `--apply` does it. Your queue and
+what you changed stay. See [Take the setup away again](guide.md#take-the-setup-away-again).
+
 ## 4. Reporting a bug
 
 Bugs go on the project's GitHub issues page: <https://github.com/vegardjorg/ravenseat/issues>. You open it and post

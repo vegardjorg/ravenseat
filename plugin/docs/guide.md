@@ -233,6 +233,22 @@ To keep everything local, git-ignore the folder's contents but keep the guard re
 - the rows of the table above hold as they are: the mission names the rules file, and the catalog, the failure classes
   and the rules are read from the main tree.
 
+### Take the setup away again
+
+`ravenseat setup --undo` lists what it would remove from the project and changes nothing. `ravenseat setup --undo --apply`
+does it. It is for Claude Code's setup; Codex and Antigravity have their own undo (`--client <name> --undo <id>`).
+
+- **Removed:** the files setup wrote that are still as it wrote them, the line in `CLAUDE.md` or `CLAUDE.local.md` that
+  loads the rules, and the settings, permission rules, hooks and status line setup added.
+- **Kept, and named with the reason:** a file or setting you changed, one that was there before, and anything setup has no
+  record of. A project set up with an older version has fewer records, so more is kept.
+- **Always kept:** the data folder with your queue, plans and history, the agents' worktrees, and the `.gitignore` lines.
+
+It commits nothing, so look at `git status` afterwards. It stops while a task runs. If `.claude/settings.json` does not
+parse, it leaves that file, does the other parts and exits 1: fix the file and run it again. The plugin itself is removed with
+`claude plugin uninstall ravenseat@ravenseat --scope project` (or the scope you chose). `ravenseat setup` sets the project
+up again, with the same queue.
+
 ## Lite mode in more detail
 
 - **Init:** `ravenseat init --lite` (a fresh `ravenseat init` is lite too) writes `"mode": "lite"` to `queue.config.json` and an
