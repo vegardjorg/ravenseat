@@ -277,7 +277,8 @@ function ackReason(p, tool) {
  *          no tool call is ever denied for it;
  *   strict the first tool call after an owner message is denied once (OWNER-ACK, hook-owner-first.mjs);
  *   receipt code tells the owner itself that a message sent while the session works has come in (OWNER-RECEIPT-1,
- *          midTurnOwnerMessages below, hook-context.mjs); nothing is denied.
+ *          midTurnOwnerMessages below, hook-context.mjs), and each owner message tells the model to give one short
+ *          reply that ends the turn (QUICK_REPLY below); nothing is denied.
  * `true` (the old on/off row) is strict, `false` and anything unknown are off. RAVENSEAT_OWNER_ACK overrides the file:
  * off, remind, strict, receipt, or on (= strict, the old word).
  * @param {unknown} value  ownerQuestions.ack from queue.config.json
@@ -297,16 +298,49 @@ const ACK_REMIND_LINE =
   'message, write no separate line saying it was received. Only when you cannot answer yet, start with one short line ' +
   'of what happens and when, once, before or with your first tool call.';
 
-/** OWNER-RECEIPT-1: the one context line of ack receipt, given together with the receipt the owner sees. */
+/**
+ * QUICK-REPLY-1: how to answer an owner message with ack receipt. Text that ends the turn always reaches the owner as a
+ * reply; text before a tool call is often stored only as a progress note.
+ */
+const QUICK_REPLY =
+  'Answer in one short text and end the turn, no tool call in the same message: agents, merges and the pulse go on in ' +
+  'the background and start the next turn. When nothing runs in the background, or the answer needs a lookup, do that ' +
+  'step first, then answer. A larger request: say in one line what happens next, then do it next turn.';
+
+/** OWNER-RECEIPT-1: the context line of ack receipt, given together with the receipt the owner sees. */
 const ACK_RECEIPT_LINE =
-  'OWNER RECEIPT: code has already confirmed to the owner that this message came in (a check mark and the time). Write ' +
-  'no line saying it was received; just answer it.';
+  'OWNER RECEIPT: code has already confirmed to the owner that this message came in (check mark and time). Write no ' +
+  `line saying it was received. ${QUICK_REPLY}`;
+
+/** The context line of ack receipt for an owner message that got no receipt (an idle session). */
+const ACK_IDLE_LINE = `OWNER MESSAGE: ${QUICK_REPLY}`;
 
 /** The receipt the owner sees, the same in every language: a check mark, two words and the local time (HH:MM). */
 function receiptLine(now = Date.now()) {
   const d = new Date(now);
   const two = (n) => String(n).padStart(2, '0');
   return `✓ Message received ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/**
+ * QUICK-REPLY-1: is `prompt` the owner's own message, not one Claude Code queued by itself (a notification, a hand-back,
+ * a REPL event, a loop or cron prompt)? A prompt that is word for word an enqueue row with text counts as Claude Code's:
+ * a cron prompt whose CronCreate row has left the tail shows only there. Limit: the desktop app writes the owner's text
+ * in that row too, so an owner message there can read as not the owner's (no instruction, never a wrong one).
+ */
+function isOwnerMessage(jsonlText, prompt) {
+  const asked = String(prompt || '').trim();
+  if (!asked || isSystemMessage(asked) || isLoopRow(asked) || isReplEvent(asked)) return false;
+  return !String(jsonlText || '').split('\n').some((line) => {
+    if (!/"enqueue"|"CronCreate"|"scheduled"/.test(line)) return false; // parse only the rows that can tell
+    try {
+      const e = JSON.parse(line);
+      if (e.type === 'queue-operation') return e.operation === 'enqueue' && typeof e.content === 'string' && e.content.trim() === asked;
+      return scheduledPrompts(e).some((p) => p.trim() === asked);
+    } catch {
+      return false; // the first line of a tail read is usually cut
+    }
+  });
 }
 
 /**
@@ -324,8 +358,7 @@ function receiptLine(now = Date.now()) {
  */
 function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
   const isSystem = (text) => isSystemMessage(text) || isLoopRow(text) || isReplEvent(text);
-  const asked = String(prompt || '').trim();
-  if (!asked || isSystem(asked)) return [];
+  if (!isOwnerMessage(jsonlText, prompt)) return [];
   // A time that does not parse gives `bad`, chosen so that the row never leads to a receipt.
   const timeOf = (stamp, bad) => {
     const t = Date.parse(stamp);
@@ -344,11 +377,9 @@ function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
     } catch {
       continue; // the first line of a tail read is usually cut
     }
-    if (scheduledPrompts(e).some((p) => p.trim() === asked)) return [];
     if (e.type === 'queue-operation') {
       if (e.operation === 'enqueue') {
         const system = typeof e.content === 'string';
-        if (system && e.content.trim() === asked) return [];
         queued.push({ at: timeOf(e.timestamp, 0), text: system ? e.content : null, system });
       } else if (e.operation === 'dequeue' && working && typeof e.content !== 'string' && queued.some((q) => q.system)) {
         queued.splice(queued.findIndex((q) => q.system), 1);
@@ -371,5 +402,5 @@ function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
 
 module.exports = {
   QUEUED_MAX_MS, takeQueued, ownerPending, isQueueStep, isQueueAgent, denyReason, ackReason, ackMode, ACK_REMIND_LINE,
-  ACK_RECEIPT_LINE, receiptLine, midTurnOwnerMessages, OWNER_FIRST_LINE, SAME_MESSAGE_LINE,
+  ACK_RECEIPT_LINE, ACK_IDLE_LINE, receiptLine, isOwnerMessage, midTurnOwnerMessages, OWNER_FIRST_LINE, SAME_MESSAGE_LINE,
 };
