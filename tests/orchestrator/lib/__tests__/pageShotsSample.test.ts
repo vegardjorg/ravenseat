@@ -5,7 +5,8 @@
 // (its settings, Playwright, a browser, a worktree, a report folder) is a note, never a block; (4) the pictures land in the
 // task's report folder, named by page, width and side, and the note says where and which before picture is missing;
 // (5) an app that does not start is a note; (6) the app gets the environment of a gate command; (7) a link that cannot be removed
-// stops the removal of its worktree, and the note says to remove the link first; (8) no query or hash of an address is shown.
+// stops the removal of its worktree, and the note says to remove the link first; (8) no query or hash of an address is shown;
+// (9) index.html shows before and after side by side, from disk, with every text escaped.
 // No process starts here: the run is a stand-in. The real run, and that a stopped one leaves no process and no worktree, are
 // in hookMergeSpawn.test.ts (E2E).
 // =============================================================
@@ -158,8 +159,8 @@ describe('the pictures', () => {
     fs.mkdirSync(out, { recursive: true });
     fs.writeFileSync(path.join(out, 'gone-1440-after.png'), 'old');
     const { note, jobs } = await hook(p, { env: { ...SET, PAGE_SHOTS_WIDTHS: '1440,390' } });
-    expect(note).toBe(`page-shots: 8 pictures in ${out}`);
-    expect(fs.readdirSync(out).sort()).toEqual(['cart-1440-after.png', 'cart-1440-before.png', 'cart-390-after.png', 'cart-390-before.png', 'home-1440-after.png', 'home-1440-before.png', 'home-390-after.png', 'home-390-before.png']);
+    expect(note).toBe(`page-shots: 8 pictures in ${path.join(out, 'index.html')}`);
+    expect(fs.readdirSync(out).filter((f) => f !== 'index.html').sort()).toEqual(['cart-1440-after.png', 'cart-1440-before.png', 'cart-390-after.png', 'cart-390-before.png', 'home-1440-after.png', 'home-1440-before.png', 'home-390-after.png', 'home-390-before.png']);
     expect(jobs[0].job).toMatchObject({ root: p.root, start: 'npm run dev', shas: { after: 'bbb', before: 'aaa' }, limitMs: 300_000, startMs: 120_000 });
     expect(fs.existsSync(jobs[0].job.temp)).toBe(false);
   });
@@ -177,7 +178,7 @@ describe('the pictures', () => {
   it('go to QUEUE_SCRATCHPAD when the task has no saved one, and the queue is read from QUEUE_FOLDER', async () => {
     const scratch = folder();
     const own = place({ task: { scratchpad: null } });
-    expect((await hook(own, { env: { ...SET, QUEUE_SCRATCHPAD: scratch } })).note).toBe(`page-shots: 4 pictures in ${path.join(scratch, 'A-1', 'page-shots')}`);
+    expect((await hook(own, { env: { ...SET, QUEUE_SCRATCHPAD: scratch } })).note).toBe(`page-shots: 4 pictures in ${path.join(scratch, 'A-1', 'page-shots', 'index.html')}`);
     // The project's own queue names another folder.
     const queue = folder({ 'queue.json': JSON.stringify({ tasks: [{ id: 'A-1', scratchpad: scratch }] }) });
     const p = place();
@@ -190,7 +191,7 @@ describe('the pictures', () => {
     const p = place();
     const { note } = await hook(p, { sides: { before } });
     expect(note).toMatch(/^page-shots: 3 pictures in .*\. Only an after picture, the page is new: \/cart$/);
-    expect(fs.readdirSync(path.join(p.scratch, 'A-1', 'page-shots')).sort()).toEqual(['cart-1440-after.png', 'home-1440-after.png', 'home-1440-before.png']);
+    expect(fs.readdirSync(path.join(p.scratch, 'A-1', 'page-shots')).sort()).toEqual(['cart-1440-after.png', 'home-1440-after.png', 'home-1440-before.png', 'index.html']);
   });
 
   it('a page that answers an error is named with its side, and is not called new', async () => {
@@ -213,6 +214,74 @@ describe('the pictures', () => {
       { url: 'http://a:1/x?token=fake-1', path: '/x', slug: 'x' },
       { url: 'http://a:1/x?token=fake-2#fake-3', path: '/x (2)', slug: 'x-2' },
     ]);
+  });
+});
+
+describe('index.html', () => {
+  type Token = { tag: string; at: Record<string, string>; text: string };
+  /** The page as a browser takes it apart: tags with their attributes, and texts. Anything else fails the test. */
+  function tokens(html: string): Token[] {
+    const plain = (t: string) => t.replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)));
+    const re = /<(\/?[a-z]\w*|!doctype html)((?: [\w-]+="[^"<>]*")*)>|([^<>]+)/gy;
+    const found: Token[] = [];
+    let end = 0;
+    for (const m of html.matchAll(re)) {
+      const at = Object.fromEntries([...(m[2] ?? '').matchAll(/ ([\w-]+)="([^"]*)"/g)].map(([, name, value]) => [name, plain(value)]));
+      found.push({ tag: m[1] ?? '', at, text: plain(m[3] ?? '') });
+      end = m.index + m[0].length;
+    }
+    expect(html.slice(end)).toBe('');
+    return found;
+  }
+  /** The page of a run. */
+  async function page(sides: Any, env: Any = {}) {
+    const p = place();
+    const { note } = await hook(p, { sides, env: { ...SET, ...env } });
+    const file = path.join(p.scratch, 'A-1', 'page-shots', 'index.html');
+    expect(note).toContain(file);
+    const html = fs.readFileSync(file, 'utf8');
+    return { html, dir: path.dirname(file), all: tokens(html) };
+  }
+  const textsOf = (all: Token[], tag: string) => all.flatMap((t, i) => (t.tag === tag ? [all[i + 1].text] : []));
+  /** Each heading with its two halves in order: the picture, or the text in its place. */
+  function pairs(all: Token[]) {
+    const rows: string[][] = [];
+    all.forEach((t, i) => {
+      if (t.tag === 'h2') rows.push([all[i + 1].text]);
+      if (t.tag === 'img') rows.at(-1)?.push(t.at.src);
+      if (t.tag === 'p') rows.at(-1)?.push(all[i + 1].text);
+    });
+    return rows;
+  }
+
+  it('before is left and after is right for each page and width, and the pictures are files beside it', async () => {
+    const { all, html, dir } = await page({}, { PAGE_SHOTS_WIDTHS: '1440,390' });
+    expect(pairs(all)).toEqual(
+      ['1440', '390'].flatMap((w) => [['/', 'home'], ['/cart', 'cart']].map(([at, slug]) => [`${at} at ${w} px`, `${slug}-${w}-before.png`, `${slug}-${w}-after.png`])),
+    );
+    expect(textsOf(all, 'figcaption')).toEqual(Array(4).fill(['Before', 'After']).flat());
+    for (const img of all.filter((t) => t.tag === 'img')) expect(fs.existsSync(path.join(dir, img.at.src)), img.at.src).toBe(true);
+    expect(html).not.toMatch(/https?:|<script|<link|@import/); // nothing from a network
+    expect(html).toContain('color-scheme: light dark');
+  });
+
+  it('a new page and a failed one are named, at the top and where the picture would be', async () => {
+    const before = { shots: [{ page: '/', width: 1440, status: 500 }, { page: '/cart', width: 1440, status: 404 }] };
+    const { all } = await page({ before });
+    expect(pairs(all)).toEqual([['/ at 1440 px', 'No picture: the page answers 500', 'home-1440-after.png'], ['/cart at 1440 px', 'No picture: the page is new', 'cart-1440-after.png']]);
+    expect(textsOf(all, 'li')).toEqual(['Only an after picture, the page is new: /cart', 'Before: / answers 500']);
+    const down = await page({ before: { down: 'ended with exit 1: boom' } });
+    expect(pairs(down.all)[0][1]).toBe('No picture: the app ended with exit 1: boom');
+  });
+
+  it('a text from the app or an address is text, never a tag or an attribute', async () => {
+    const [open, close, quote] = [60, 62, 34].map((n) => String.fromCharCode(n));
+    const tag = `${quote}${close}${open}img src=x onerror=alert(1)${close}`;
+    const after = { shots: [{ page: `/${tag}`, width: 1440, file: 'home-1440-after.png' }, { page: '/cart', width: 1440, error: tag }] };
+    const { all } = await page({ after, before: { down: tag } });
+    const pictures = all.filter((t) => t.tag === 'img');
+    expect(pictures.map((t) => t.at)).toEqual([{ src: 'home-1440-after.png', alt: `/${tag} at 1440 px, after` }]);
+    expect(pairs(all)[1]).toEqual(['/cart at 1440 px', `No picture: the app ${tag}`, `No picture: ${tag}`]);
   });
 });
 
