@@ -180,6 +180,8 @@ const given: Record<string, unknown> = {
   },
   // board/clients.js clientField with no other client installed (the choice itself is in boardClients.test.ts).
   clientField: () => ({ field: Object.assign(new El('div'), { style: { setProperty: () => undefined } }), explain: () => undefined, value: () => '' }),
+  // board/taskTypes.js with no type to choose (the choice itself is in boardTaskTypes.test.ts).
+  typeField: () => null,
   // The panel as panel.js draws it, cut down to the card's actions.
   drawPanel: () => panel.replaceChildren(...[B.taskEditActions(card)].flat()),
 };

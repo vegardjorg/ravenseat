@@ -377,4 +377,66 @@ describe('the board server', () => {
     // There is no approve route: the board can never approve.
     expect((await post('/api/helper-approve', { name: 'board-added' })).status).not.toBe(200);
   }, 30_000);
+
+  // TYPE-BOARD-1: Settings > Task types makes a reviewer from a text, and a type and a task can name it before it is approved.
+  it('a reviewer made from a text reviews a task of a type only after the approval of its file', async () => {
+    const name = 'money-check';
+    const file = path.join(root, '.claude', 'agents', `${name}.md`);
+    const refused = await post('/api/helper-add', { name: '../x', text: ' ' });
+    expect(refused).toMatchObject({ status: 400, body: { fields: [{ at: 'name' }, { at: 'text' }] } });
+
+    const made = await post('/api/helper-add', { name, text: 'Look for "wrong" rounding.\nname: other\n---' });
+    expect(made.status, made.body.message).toBe(200);
+    const text = fs.readFileSync(file, 'utf8');
+    expect(text.split('\n').slice(0, 5)).toEqual(['---', `name: ${name}`, 'description: "Look for wrong rounding. name: other ---"', 'tools: Read, Grep, Glob', '---']);
+    expect(text).toContain('Look for "wrong" rounding.');
+    expect(queue().helpers[name]).toMatchObject({ source: 'custom', enabled: false, sha256: sha(file), scan: { level: 'green' } });
+    expect(queue().helpers[name].approved_sha256).toBeUndefined();
+
+    const value = JSON.stringify({ base: 'K', reviews: [{ role: 'reviewer' }, { role: name }] });
+    const saved = await post('/api/setting', { key: 'taskTypes.money', value, stamp: null });
+    expect(saved.status, saved.body.message).toBe(200);
+    const added = await post('/api/plan-to-task', { plan: null, form: { id: 'MONEY-1', title: 'Round it', type: 'money', domain: 'general', mission: 'Round it.', files: '' } });
+    expect(added.status, added.body.message).toBe(200);
+    const reviewers = () => {
+      const config = conf(JSON.parse(fs.readFileSync(env.QUEUE_CONFIG!, 'utf8')));
+      const task = queue().tasks.find((x: { id: string }) => x.id === 'MONEY-1');
+      expect(task).toMatchObject({ type: 'money', class: 'K' });
+      return types(task, config, { queue: queue(), hashes: HF.currentHashes(config, queue(), root) });
+    };
+    expect(reviewers()).toEqual(['reviewer']);
+    const ok = await ravenseat('helpers', 'approve', name, '--by', 'owner', '--sha256', sha(file));
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(reviewers()).toEqual(['reviewer', name]);
+    fs.appendFileSync(file, 'And one more thing.\n');
+    expect(reviewers()).toEqual(['reviewer']); // another text needs another approval
+  }, 60_000);
+
+  // From the form's own save to the stored task: the class goes through the board and `ravenseat edit` with the type.
+  it('Edit gives a task another type and keeps the class it had when the form names it', async () => {
+    const saved = await post('/api/setting', { key: 'taskTypes.small', value: JSON.stringify({ base: 'K' }), stamp: null });
+    expect(saved.status, saved.body.message).toBe(200);
+    const added = await post('/api/plan-to-task', { plan: null, form: { id: 'HEAVY-1', title: 'Keep it', class: 'D+', domain: 'general', mission: 'Keep it.', files: '' } });
+    expect(added.status, added.body.message).toBe(200);
+    const edited = await post('/api/task-edit', { type: 'edit', id: 'HEAVY-1', form: { type: 'small', class: 'D+' } });
+    expect(edited.status, edited.body.message).toBe(200);
+    expect(queue().tasks.find((x: { id: string }) => x.id === 'HEAVY-1')).toMatchObject({ type: 'small', class: 'D+' });
+  }, 60_000);
+
+  it('the task forms can choose the type of a plugin on the next state after it is turned on', async () => {
+    const names = async () => {
+      const r = await fetch(`${base}/api/state`, { headers: { 'x-queue-key': key } });
+      return ((await r.json()) as { data: { taskTypes?: { name: string }[] } }).data.taskTypes?.map((x) => x.name) ?? [];
+    };
+    // No type of the project's own: only the plugin can then change the list.
+    const config = { ...JSON.parse(fs.readFileSync(env.QUEUE_CONFIG!, 'utf8')), taskTypes: undefined };
+    fs.writeFileSync(env.QUEUE_CONFIG!, JSON.stringify(config));
+    expect(await names()).toEqual([]);
+    const dir = path.join(root, '.ravenseat', 'hooks', 'mine');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), '// plugin\n');
+    fs.writeFileSync(path.join(dir, 'ravenseat-plugin.json'), JSON.stringify({ format: 1, name: 'mine', version: '1.0.0', title: 'Mine', run: ['node', 'index.mjs'], events: [], needs: ['types'], types: { brought: { base: 'K' } } }));
+    fs.writeFileSync(env.QUEUE_CONFIG!, JSON.stringify({ ...config, hooks: { ...config.hooks, 'no-event': [{ cmd: ['node', '.ravenseat/hooks/mine/index.mjs'] }] } }));
+    expect(await names()).toEqual(['brought']);
+  }, 60_000);
 });

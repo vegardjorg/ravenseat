@@ -40,11 +40,11 @@ const task = (id: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-function project() {
+function project(more: object[] = []) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-hold-'));
   temporary.push(folder);
   const { file: queueFile } = seedQueue(folder, {
-    tasks: [task('H-1'), task('H-2', { status: 'review', branch: 'queue/H-2', started: OLD_ISO, migr_block: null })],
+    tasks: [task('H-1'), task('H-2', { status: 'review', branch: 'queue/H-2', started: OLD_ISO, migr_block: null }), ...more],
     projects: {},
     now: OLD_ISO,
     extra: { limits: {}, next_migr: 3600 },
@@ -66,8 +66,39 @@ function project() {
     return { code: r.status, out: r.stdout ?? '', err: r.stderr ?? '' };
   };
   const holdOf = (id: string) => JSON.parse(fs.readFileSync(queueFile, 'utf8')).tasks.find((t: { id: string }) => t.id === id)?.hold;
-  return { run, holdOf };
+  return { run, holdOf, folder, queueFile, configFile };
 }
+
+// TYPE-TRIGGER-1: that the pulse takes the step at all; its rules are in lib/__tests__/typeTriggers.test.ts.
+describe('a task type with a schedule', () => {
+  it('the pulse makes one proposal when it is due, prints it, and the next pulse makes none', () => {
+    const p = project();
+    fs.writeFileSync(p.configFile, JSON.stringify({ baseBranch: 'main', taskTypes: { deps: { base: 'K', triggers: [{ on: 'schedule', every: '1h', title: 'Look at the dependencies' }] } } }));
+    const row = { at: OLD_ISO, last: null, waiting: [] };
+    fs.writeFileSync(path.join(p.folder, 'type-triggers.json'), JSON.stringify({ version: 1, yes: {}, seen: null, rows: { 'deps/schedule/1': row }, made: [], family: [], capSaid: null }));
+    const made = () => JSON.parse(fs.readFileSync(p.queueFile, 'utf8')).tasks.filter((t: { type?: string }) => t.type === 'deps');
+    const first = p.run('pulse-check');
+    expect(first.out, first.err).toContain('TRIGGER deps: made DEPS-AUTO-1 on its schedule, every 1h, a proposal.');
+    expect(made()).toEqual([expect.objectContaining({ id: 'DEPS-AUTO-1', status: 'proposed', title: 'Look at the dependencies', class: 'K' })]);
+    expect(p.run('pulse-check').out).not.toContain('TRIGGER');
+    expect(made()).toHaveLength(1);
+  });
+
+  it('the pulse reads the plans, a mission in a file and the config for it: what comes from its own task sets off nothing', () => {
+    const merged = (id: string, more: object) => task(id, { status: 'done', merge_commit: `c-${id}`, t_merge: OLD_ISO, ...more });
+    const p = project([merged('M-1', { plan: 'PL-1' }), merged('M-2', { added_by: 'gate agent', mission: 'mission/M-2.md' }), merged('M-3', {})]);
+    fs.writeFileSync(p.configFile, JSON.stringify({ baseBranch: 'main', taskTypes: { docs: { base: 'K', triggers: [{ on: 'merge' }] } } }));
+    fs.mkdirSync(path.join(p.folder, 'mission'));
+    fs.writeFileSync(path.join(p.folder, 'mission', 'M-2.md'), 'A gate.\nSeen in: task DOCS-AUTO-1.\n');
+    const finding = { tasks: ['DOCS-AUTO-1'], files: [], reported: OLD_ISO, last: OLD_ISO, count: 1 };
+    fs.writeFileSync(path.join(p.folder, 'plans.json'), JSON.stringify({ version: 1, entries: [{ id: 'PL-1', title: 'A plan', finding }], archive: [] }));
+    const state = path.join(p.folder, 'type-triggers.json');
+    fs.writeFileSync(state, JSON.stringify({ version: 1, yes: { docs: 'old' }, seen: [], rows: { 'docs/merge/1': { at: OLD_ISO, last: null, waiting: [] } }, made: [], family: ['DOCS-AUTO-1'], capSaid: null }));
+    const r = p.run('pulse-check');
+    expect(r.out, r.err).toContain('TRIGGER docs: made DOCS-AUTO-2 after the merge of M-3 (c-M-3), a proposal.');
+    expect(JSON.parse(fs.readFileSync(state, 'utf8'))).toMatchObject({ yes: {}, family: ['DOCS-AUTO-1', 'M-1', 'M-2', 'DOCS-AUTO-2'] });
+  });
+});
 
 describe('PULSE-HOLD-2: show marks a hold; edit --unhold and set clear it', () => {
   it('show says [HELD] and why; edit --unhold clears it; a set by hand clears it too', () => {

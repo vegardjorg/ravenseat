@@ -318,6 +318,12 @@ function pluginFacts(p, env, every = null) {
   };
 }
 
+/** What a look says of the task types and the agent files a plugin brings, for the page: the same as the terminal's dialog. */
+const brings = ({ plugin, agents }) => ({
+  types: Object.entries(plugin.types ?? {}).map(([name, t]) => ({ name, base: PM.clean(t.base), changes: require('../../lib/taskTypes.js').changeLines(t) })),
+  reviewers: agents.map(({ name, file, tools, level, notes }) => ({ name, file, tools, level, notes })),
+});
+
 /** The time between two fetches of issues that the user chose for a plugin, or null. */
 function chosenEvery(folder, name) {
   try {
@@ -446,6 +452,7 @@ function lookAnswer(look, env, fileCount) {
   return {
     ok: true,
     ...pluginFacts(look.plugin, env),
+    brings: brings(look),
     source: PF.shown(look.source),
     commit: look.commit,
     fileCount,
@@ -478,7 +485,8 @@ const PLUGIN_ACTIONS = {
     const r = await PF.lookUp(b.source.trim(), { ...o, cwd: o.root });
     if (!r.ok) return answerOf(r);
     if (r.look.commit !== b.commit || seenMark(r.look) !== b.seen) return answerOf({ ok: false, line: 'The source is not what you were shown any more. Nothing was added: look at it again' });
-    return answerOf(await PF.addPlugin(r.look, { on: b.on, may }, o));
+    // agents: the page showed the agent files. One from before this version did not, so it approves none.
+    return answerOf(await PF.addPlugin(r.look, { on: b.on, may, agents: b.agents === true }, o));
   },
   async 'update-look'(b, o) {
     const plan = await PF.planUpdate(b.name, o);
@@ -489,7 +497,7 @@ const PLUGIN_ACTIONS = {
     const changes = plan.changes.map((c) => ({ ...c, rel: PF.shown(c.rel), diff: c.diff.map(mask) }));
     return {
       status: 200,
-      answer: { ok: true, name: b.name, upToDate: false, version: look.plugin.version, from: plan.from, commit: look.commit, digest: PF.digestOf(plan.files), mayBeFork: look.mayBeFork === true, changes, events: look.plugin.events, laterEvents: look.plugin.laterEvents, issues: plan.hadIssues ? null : pluginFacts(look.plugin, o.env).issues, given, fresh: plan.fresh, later: plan.later, leftOut: plan.leftOut.map(PF.shown), edited, on: plan.on },
+      answer: { ok: true, name: b.name, upToDate: false, version: look.plugin.version, from: plan.from, commit: look.commit, digest: PF.digestOf(plan.files), mayBeFork: look.mayBeFork === true, changes, events: look.plugin.events, laterEvents: look.plugin.laterEvents, issues: plan.hadIssues ? null : pluginFacts(look.plugin, o.env).issues, given, fresh: plan.fresh, later: plan.later, leftOut: plan.leftOut.map(PF.shown), edited, on: plan.on, brings: brings(look) },
     };
   },
   async update(b, o) {
@@ -501,7 +509,7 @@ const PLUGIN_ACTIONS = {
     if (!plan.ok) return answerOf(plan);
     if (plan.upToDate) return answerOf({ ok: false, line: `${b.name} is up to date. Nothing was changed.` });
     if (plan.look.commit !== b.commit || PF.digestOf(plan.files) !== b.digest) return answerOf({ ok: false, line: 'The new version is not the one you were shown any more. Nothing was changed: look at it again' });
-    return answerOf(await PF.applyUpdate(plan, { may, discardEdits: b.discardEdits === true }, o));
+    return answerOf(await PF.applyUpdate(plan, { may, discardEdits: b.discardEdits === true, agents: b.agents === true }, o));
   },
   async remove(b, o) {
     const state = await PF.removeState(b.name, o);

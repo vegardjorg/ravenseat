@@ -366,7 +366,7 @@ function typedReviewers(o, { config, queue, setup, round, changedPaths, notes })
   const TT = require('./taskTypes.js');
   const set = TT.reviewsOf(o, { cfg: config, queue: queue ?? undefined, round, lines: notes });
   if (!set) return null;
-  const known = [...Object.values(DEFAULT_REVIEWERS).flat(), ...Object.keys(CATALOG), ...allReviewerTypes(config, queue)];
+  const known = knownReviewers(config, queue);
   const rows = new Map();
   let usable = 0;
   for (const step of set.steps) {
@@ -380,11 +380,11 @@ function typedReviewers(o, { config, queue, setup, round, changedPaths, notes })
     const why = helperReasons(when, o, { changedPaths, ignoreEnabled: true });
     if (!why.length && STEP_CONDITIONS.some((k) => when[k].length)) continue;
     if (rows.has(TT.stepKey(step))) {
-      notes.push(`it has the review ${role} more than once for this task, so only the first one runs`);
+      notes.push(`it has the review ${TT.stepKey(step)} more than once for this task, so only the first one runs`);
       continue;
     }
     rows.set(TT.stepKey(step), {
-      type: role, fixed: true, step: true, reasons: [`task type ${set.type}`, ...why],
+      type: role, ...(step.name ? { name: step.name } : {}), fixed: true, step: true, reasons: [`task type ${set.type}${step.name ? `, step ${step.name}` : ''}`, ...why],
       ...(client ? { client } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       ...(blocks === false ? { blocks } : {}), ...(setup[role]?.source === 'custom' ? { custom: true } : {}),
     });
@@ -410,7 +410,7 @@ function typedReviewers(o, { config, queue, setup, round, changedPaths, notes })
  *   asked for that is never chosen (blockedReviewerLine names them); round: the review round, whose steps are kept once it
  *   has started; typed: an object this fills with { type, steps } when the reviewers are the type's; notes: a list this
  *   fills with what is said about the type's reviews, without its name
- * @returns {{ type: string, fixed: boolean, reasons: string[], custom?: boolean, step?: boolean, blocks?: false, client?: string, model?: string, effort?: string }[]}
+ * @returns {{ type: string, name?: string, fixed: boolean, reasons: string[], custom?: boolean, step?: boolean, blocks?: false, client?: string, model?: string, effort?: string }[]}
  */
 function reviewersForTask(o, { config, queue = null, changedPaths = [], missionText = null, hashes = null, missingControls = [], diff = null, tested = false, blockedAsked = [], round = null, typed = {}, notes = [] }) {
   const setup = helperSetup(config, queue, { hashes });
@@ -576,6 +576,9 @@ function allReviewerTypes(config, queue = null) {
     if (NAME.test(t) && isRegistered(r)) add(t);
   return out;
 }
+
+/** Every reviewer a step of a task type can name: those above, and the shipped ones a project has taken off its lists. */
+const knownReviewers = (config, queue = null) => [...Object.values(DEFAULT_REVIEWERS).flat(), ...Object.keys(CATALOG), ...allReviewerTypes(config, queue)];
 
 /** A custom helper the owner has not approved as it is now, or one that works at intake: nothing chooses it as a reviewer. */
 const neverChosen = (setup, type) => (setup[type]?.source === 'custom' && setup[type].review !== 'approved') || setup[type]?.phase === 'intake';
@@ -981,6 +984,7 @@ module.exports = {
   noReviewerLine,
   blockedReviewerLine,
   allReviewerTypes,
+  knownReviewers,
   fixedClasses,
   conditionText,
   helperStatistics,

@@ -27,6 +27,7 @@
 // =============================================================
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { EVENTS, MAX_TIMEOUT_SEC, scriptArg } = require('./userHooks.js');
@@ -38,8 +39,8 @@ const MANIFEST_FILE = 'ravenseat-plugin.json';
 /** The plugin folder in the project root (forward slashes on every OS). */
 const PLUGIN_DIR = '.ravenseat/hooks';
 const CATEGORIES = Object.freeze(['notify', 'issues', 'checks', 'setup', 'other']);
-/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). panels: its panels on the board (lib/pluginPanels.js). pages: its own pages on the board (queue-board/api/pluginPages.mjs). poll: it is run on a timer too (lib/pluginPump.js). issues: it is a source of issues (lib/issueSources.js). */
-const FEATURES = Object.freeze(['events.all', 'commands', 'decide', 'panels', 'pages', 'poll', 'issues']);
+/** The words `needs` may hold in this version. A task that adds a feature adds its word here. events.all: watched events. commands: its own commands. decide: the task order and the number of tracks (lib/pluginDecide.js). panels: its panels on the board (lib/pluginPanels.js). pages: its own pages on the board (queue-board/api/pluginPages.mjs). poll: it is run on a timer too (lib/pluginPump.js). issues: it is a source of issues (lib/issueSources.js). types: it brings task types and agent files for reviewers (lib/taskTypes.js, lib/helperFiles.js). */
+const FEATURES = Object.freeze(['events.all', 'commands', 'decide', 'panels', 'pages', 'poll', 'issues', 'types']);
 /** The shortest wait between two looks of a plugin with `poll`. */
 const POLL_MIN_SEC = 5;
 /** The name of the built-in issue source, so no plugin with that name can be one. */
@@ -48,6 +49,8 @@ const MAX_BYTES = 64 * 1024;
 const TEXT_MAX = 500;
 /** The most panels, and the most pages, one plugin can have. */
 const PARTS_MAX = 10;
+/** The most task types, and the most reviewers, one plugin can bring. */
+const TYPES_MAX = 20;
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** An event name ("after.merge"), a group ("gate.*") or "*". */
@@ -165,11 +168,28 @@ function checkIssues(issues, name) {
 }
 
 /**
+ * types and reviewers checked: { types, reviewers: [{ name, file }] } or { error }. types: as in the file, or null; what is
+ * wrong inside one is left out with a line when it is read (lib/taskTypes.js), as in the user's own taskTypes. A reviewer is
+ * an agent file in the plugin's own folder, and the file's name is the reviewer's.
+ */
+function checkTypes(types, files) {
+  if (types !== undefined && !(isObject(types) && Object.keys(types).length <= TYPES_MAX && Object.entries(types).every(([k, v]) => NAME.test(k) && isObject(v))))
+    return { error: `types must be { "<name>": { "base": "D", ... } } with at most ${TYPES_MAX} types, each name in lower case letters, digits and "-"` };
+  const inside = (f) => typeof f === 'string' && f.split('/').every((p) => SCRIPT_PART.test(p) && p !== '.' && p !== '..');
+  const nameOf = (f) => path.posix.basename(f, '.md');
+  if (files !== undefined && !(Array.isArray(files) && files.length <= TYPES_MAX && files.every((f) => inside(f) && f.endsWith('.md') && NAME.test(nameOf(f)))))
+    return { error: `reviewers must be a list of at most ${TYPES_MAX} agent files in the plugin's own folder, such as "agents/my-reviewer.md" (a relative path with "/", no "..", no absolute path, the name in lower case letters, digits and "-")` };
+  const reviewers = (files ?? []).map((file) => ({ name: nameOf(file), file }));
+  const twice = reviewers.find((r, i) => reviewers.findIndex((x) => x.name === r.name) !== i);
+  return twice ? { error: `reviewers names ${twice.name} twice` } : { types: types && Object.keys(types).length ? types : null, reviewers };
+}
+
+/**
  * One manifest object checked.
  * @param {unknown} m the parsed file
  * @returns {{ plugin: object|null, error: string|null }} plugin: { name, version, title, description, author, homepage,
- *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, poll, env, canBlock, wants, panels, pages, boardParts, commands, issues }.
- *   issues: { run, script, every } of an issue source, or null; poll: the seconds between two looks for answers, or null; events: the ones this version delivers, direct and watched (empty for a plugin with only commands, panels or pages); laterEvents: the rest; panels: [{ name, title, run, script }],
+ *   category, run, script, events, laterEvents, needs, unknownNeeds, timeoutSec, poll, env, canBlock, wants, panels, pages, boardParts, commands, issues, types, reviewers }.
+ *   types and reviewers: checkTypes'; issues: { run, script, every } of an issue source, or null; poll: the seconds between two looks for answers, or null; events: the ones this version delivers, direct and watched (empty for a plugin with only commands, panels or pages); laterEvents: the rest; panels: [{ name, title, run, script }],
  *   run by lib/pluginPanels.js; pages: [{ name, title, file }]; boardParts: it has board parts this version does not know (never run); commands: [{ name, run, script, help }], run by cli/pluginCommand.mjs
  */
 function checkManifest(m) {
@@ -206,10 +226,14 @@ function checkManifest(m) {
   const issues = checkIssues(m.issues, m.name);
   // Without the word an older Ravenseat turns the plugin on without its source and says nothing.
   if (issues.issues && (m.needs === undefined || words(m.needs, WORD))) say(Boolean(m.needs?.includes('issues')), 'issues needs the word "issues" in needs: add "needs": ["issues"]');
-  for (const part of [run, env, wants, board, commands, issues]) if (part.error) errors.push(part.error);
+  const types = checkTypes(m.types, m.reviewers);
+  const brings = Boolean(types.types || types.reviewers?.length);
+  // The same: an older Ravenseat would turn it on and say nothing of its types.
+  if (brings && (m.needs === undefined || words(m.needs, WORD))) say(Boolean(m.needs?.includes('types')), 'types and reviewers need the word "types" in needs: add "needs": ["types"]');
+  for (const part of [run, env, wants, board, commands, issues, types]) if (part.error) errors.push(part.error);
   // Without an event it still has something to do when it has one of the other parts. A part with an error has its own line.
-  if (Array.isArray(events) && !events.length && !board.error && !commands.error && !issues.error)
-    say(commands.commands.length + board.panels.length + board.pages.length > 0 || issues.issues !== null, 'the plugin needs at least one event ("after.merge"), group ("gate.*") or "*" in events, or a command, panel, page or issue source');
+  if (Array.isArray(events) && !events.length && !board.error && !commands.error && !issues.error && !types.error)
+    say(commands.commands.length + board.panels.length + board.pages.length > 0 || issues.issues !== null || brings, 'the plugin needs at least one event ("after.merge"), group ("gate.*") or "*" in events, or a command, panel, page or issue source');
   if (errors.length) return no(errors.join('; '));
   return {
     error: null,
@@ -237,6 +261,8 @@ function checkManifest(m) {
       boardParts: board.later,
       commands: commands.commands,
       issues: issues.issues,
+      types: types.types,
+      reviewers: types.reviewers,
     },
   };
 }
@@ -246,14 +272,14 @@ function isPlainPath(root, rel) {
   return path.relative(fs.realpathSync(root), fs.realpathSync(path.join(root, ...rel.split('/')))) === path.join(...rel.split('/'));
 }
 
-/** Why a script in a plugin's folder cannot be run (missing, a link on the way, no file), or null. */
-function scriptProblem(root, folder, script) {
+/** Why a script (or another file, `what`) in a plugin's folder cannot be used (missing, a link on the way, no file), or null. */
+function scriptProblem(root, folder, script, what = 'script') {
   const rel = `${PLUGIN_DIR}/${folder}/${script}`;
   try {
-    if (!isPlainPath(root, rel)) return `the script ${script} is a link, or is reached through one`;
-    return fs.statSync(path.join(root, ...rel.split('/'))).isFile() ? null : `the script ${script} is not a file`;
+    if (!isPlainPath(root, rel)) return `the ${what} ${script} is a link, or is reached through one`;
+    return fs.statSync(path.join(root, ...rel.split('/'))).isFile() ? null : `the ${what} ${script} is not a file`;
   } catch {
-    return `the script ${script} is missing`;
+    return `the ${what} ${script} is missing`;
   }
 }
 
@@ -289,8 +315,56 @@ function readFolder(root, folder) {
   }
   const r = checkManifest(obj);
   if (r.error) return { error: `${MANIFEST_FILE}: ${r.error}` };
-  const problem = scriptProblem(root, folder, r.plugin.script);
+  const problem = scriptProblem(root, folder, r.plugin.script) ?? r.plugin.reviewers.map((x) => scriptProblem(root, folder, x.file, 'agent file')).find(Boolean);
   return problem ? { error: problem } : { plugin: { ...r.plugin, rel: `${dir}/${r.plugin.script}` } };
+}
+
+/** What the user's yes to a plugin's task types is bound to: a hash of them as they are in its file, or null without types. */
+const typesMark = (types) => (types ? `sha256:${crypto.createHash('sha256').update(JSON.stringify(types)).digest('hex')}` : null);
+
+/** The folders whose types were read: file -> { key, plugin }. A file that was written since has another key. */
+const typesRead = new Map();
+
+/** One plugin's file for its types, read again only when it was written: readFolder's plugin, or null. */
+function pluginForTypes(root, name) {
+  const file = path.join(root, ...PLUGIN_DIR.split('/'), name, MANIFEST_FILE);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+  const key = stat ? `${stat.mtimeNs}:${stat.size}:${stat.ino}` : null;
+  const seen = typesRead.get(file);
+  if (seen && seen.key === key) return seen.plugin;
+  const plugin = key ? (readFolder(root, name).plugin ?? null) : null;
+  typesRead.set(file, { key, plugin });
+  return plugin;
+}
+
+/**
+ * The task types of the plugins that are on, in the plugins' own order (by name): { types: [{ name, raw, plugin }], problems: [text] }.
+ * A plugin that was added (a record under `plugins`) gives them only as they were at the user's yes. Nothing is read
+ * when no entry under `hooks` runs a script in a plugin's folder.
+ * @param {{ root?: string, hooks?: object, plugins?: object }|null} cfg
+ */
+function pluginTypes(cfg) {
+  const out = { types: [], problems: [] };
+  if (!cfg?.root || !isObject(cfg.hooks)) return out;
+  const scripts = Object.values(cfg.hooks).flatMap((list) => (Array.isArray(list) ? list : [])).map((e) => (isObject(e) ? scriptArg(e.cmd) : null));
+  const folderOf = (s) => path.relative(path.join(cfg.root, ...PLUGIN_DIR.split('/')), path.resolve(cfg.root, s.replace(/\\/g, '/'))).split(path.sep);
+  const names = [...new Set(scripts.filter(Boolean).map(folderOf).filter((p) => p.length > 1 && NAME.test(p[0])).map((p) => p[0]))].sort();
+  for (const name of names) {
+    let plugin;
+    try {
+      plugin = pluginForTypes(cfg.root, name);
+    } catch {
+      continue; // error-ignored: the folder cannot be read now; ravenseat plugins says why
+    }
+    if (!plugin?.types || plugin.name !== name || plugin.unknownNeeds.length) continue;
+    const record = isObject(cfg.plugins) && Object.hasOwn(cfg.plugins, name) ? cfg.plugins[name] : null;
+    if (record && record.types !== typesMark(plugin.types)) {
+      out.problems.push(`the types of the plugin ${name} are not the ones you said yes to, so they are left out (ravenseat plugins update ${name}, or remove it and add it again)`);
+      continue;
+    }
+    for (const [type, raw] of Object.entries(plugin.types)) out.types.push({ name: type, raw, plugin: name });
+  }
+  return out;
 }
 
 /**
@@ -355,4 +429,4 @@ function readPlugins(root, { taken = [] } = {}) {
   return { plugins, problems };
 }
 
-module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, POLL_MIN_SEC, clean, checkManifest, pollOf, readPlugins, scriptProblem, builtInNames };
+module.exports = { FORMAT, MANIFEST_FILE, PLUGIN_DIR, CATEGORIES, POLL_MIN_SEC, clean, checkManifest, typesMark, pluginTypes, pollOf, readPlugins, scriptProblem, builtInNames };

@@ -18,12 +18,18 @@ const BASES = Object.freeze(['K', 'U', 'D', 'D+']);
 const RANK = Object.freeze({ K: 1, D: 2, 'D+': 3 });
 /** What a person writes for "no type, and choose none for me". */
 const NONE = 'none';
-const TRIGGERS = Object.freeze(['merge', 'schedule', 'red-ci', 'issue']);
+/** A red CI run and a new issue are not here: their own settings name a type (push.ciFixType, issues.labelMap). */
+const TRIGGERS = Object.freeze(['merge', 'schedule']);
 /** What the override in queue.json can change; `off` comes on top. */
 const OVERRIDES = Object.freeze(['client', 'model', 'effort']);
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** A role is a reviewer's name, with the same limits as in lib/clientRoutes.js. */
 const ROLE = /^[a-z0-9][a-z0-9-]{0,79}$/;
+/**
+ * A review step's name stands in the name of its report file (lib/reviewItems.js fileReportName) and first in the id of each
+ * finding, which starts with a letter where a person or a commit names one (cli/reviewItem.mjs KEY).
+ */
+const STEP_NAME = /^(?=.{1,40}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const EVERY = /^[1-9]\d{0,3}[hd]$/;
 /** A key that is a comment, as everywhere in the config; doctor reads the raw file, so it is skipped here too. */
 const COMMENT = /^[$_]/;
@@ -35,39 +41,39 @@ const oneLine = (s) => s.replace(/[\p{C}\s]+/gu, ' ').trim();
 /** The four classes under the name a person may write them with, `d+` too. */
 const shippedName = (name) => BASES.find((b) => b === String(name).trim().toUpperCase()) ?? null;
 
-// ---- Reading one value: (value, where it stands, bad) gives the value to use, or undefined after bad(text) ----
+// ---- Reading one value: (value, where it stands, bad) gives the value to use, or undefined after bad(text, where) ----
 
 const text = (max) => (v, at, bad) =>
-  typeof v === 'string' && v.trim() && v.trim().length <= max ? v.trim() : bad(`${at} must be text of 1 to ${max} characters`);
-const onOff = (v, at, bad) => (typeof v === 'boolean' ? v : bad(`${at} must be true or false`));
-const oneOf = (list) => (v, at, bad) => (list.includes(v) ? v : bad(`${at} is ${quote(v)}, not one of ${list.join(', ')}`));
-const pattern = (re, what) => (v, at, bad) => (typeof v === 'string' && re.test(v.trim()) ? v.trim() : bad(`${at} must be ${what}`));
+  typeof v === 'string' && v.trim() && v.trim().length <= max ? v.trim() : bad(`${at} must be text of 1 to ${max} characters`, at);
+const onOff = (v, at, bad) => (typeof v === 'boolean' ? v : bad(`${at} must be true or false`, at));
+const oneOf = (list) => (v, at, bad) => (list.includes(v) ? v : bad(`${at} is ${quote(v)}, not one of ${list.join(', ')}`, at));
+const pattern = (re, what) => (v, at, bad) => (typeof v === 'string' && re.test(v.trim()) ? v.trim() : bad(`${at} must be ${what}`, at));
 const textList = (v, at, bad) =>
-  Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && x.trim()) ? v.map((x) => x.trim()) : bad(`${at} must be a list of texts`);
+  Array.isArray(v) && v.length && v.every((x) => typeof x === 'string' && x.trim()) ? v.map((x) => x.trim()) : bad(`${at} must be a list of texts`, at);
 
 function client(v, at, bad) {
   const known = require('./clients/index.js').clientIds();
   const id = typeof v === 'string' ? v.trim().toLowerCase() : '';
-  return known.includes(id) ? id : bad(`${at} names the unknown client ${quote(v)} (known: ${known.join(', ')})`);
+  return known.includes(id) ? id : bad(`${at} names the unknown client ${quote(v)} (known: ${known.join(', ')})`, at);
 }
 
 /** Model and effort by the rules a task's own have (lib/modelRouting.js); their text starts with the field's name. */
 const routed = (key) => (v, at, bad) => {
   const MR = require('./modelRouting.js');
   const [wrong] = MR[`${key}Errors`]({ [key]: v });
-  if (wrong) return bad(`${at}${wrong.slice(key.length)}`);
+  if (wrong) return bad(`${at}${wrong.slice(key.length)}`, at);
   return MR.normalizeModelAndEffort({ [key]: v })[key];
 };
 
 /** An object with these fields, each read on its own. One without a field in `required` is left out as a whole. */
 const fields = (spec, required = []) => (v, at, bad) => {
-  if (!isObject(v)) return bad(`${at} must be an object`);
+  if (!isObject(v)) return bad(`${at} must be an object`, at);
   const out = {};
   for (const [key, value] of Object.entries(v)) {
     if (COMMENT.test(key) || value === null) continue;
     const where = at ? `${at}.${key}` : key;
     if (!Object.hasOwn(spec, key)) {
-      bad(`the field ${at ? `${at}.` : ''}${NAME.test(key.toLowerCase()) ? key : quote(key)} is unknown`);
+      bad(`the field ${at ? `${at}.` : ''}${NAME.test(key.toLowerCase()) ? key : quote(key)} is unknown`, where);
       continue;
     }
     const read = spec[key](value, where, bad);
@@ -75,31 +81,32 @@ const fields = (spec, required = []) => (v, at, bad) => {
   }
   const missing = required.find((key) => !Object.hasOwn(out, key));
   if (!missing) return out;
-  return isObject(v) && v[missing] != null ? undefined : bad(`${at} needs ${missing}`);
+  return isObject(v) && v[missing] != null ? undefined : bad(`${at} needs ${missing}`, `${at}.${missing}`);
 };
 
 /** A list of such objects. One that is wrong is left out; a list where all are wrong counts as not set. */
 const listOf = (item) => (v, at, bad) => {
-  if (!Array.isArray(v)) return bad(`${at} must be a list`);
+  if (!Array.isArray(v)) return bad(`${at} must be a list`, at);
   const read = v.map((x, i) => item(x, `${at}[${i}]`, bad)).filter((x) => x !== undefined);
   return read.length || !v.length ? read : undefined;
 };
 
 const run = { client, model: routed('model'), effort: routed('effort') };
 const role = pattern(ROLE, 'a name of lower case letters, digits and dashes');
-const trigger = fields({ on: oneOf(TRIGGERS), paths: textList, every: pattern(EVERY, 'a time such as 12h or 7d'), start: onOff }, ['on']);
+const stepName = pattern(STEP_NAME, '1 to 40 lower case letters and digits, a letter first, with single dashes between them');
+const trigger = fields({ on: oneOf(TRIGGERS), paths: textList, every: pattern(EVERY, 'a time such as 12h or 7d'), title: text(200), mission: text(4000), start: onOff }, ['on']);
 
 const readType = fields({
   label: text(60),
   base: oneOf(BASES),
   mission: text(4000),
   build: fields(run),
-  reviews: listOf(fields({ role, name: role, ...run, labels: textList, paths: textList, mostlyPaths: textList, blocks: onOff }, ['role'])),
+  reviews: listOf(fields({ role, name: stepName, ...run, labels: textList, paths: textList, mostlyPaths: textList, blocks: onOff }, ['role'])),
   gates: textList,
   match: fields({ labels: textList, paths: textList }),
   triggers: listOf((v, at, bad) => {
     const t = trigger(v, at, bad);
-    return t?.on === 'schedule' && !t.every ? (v.every == null ? bad(`${at} needs every`) : undefined) : t;
+    return t?.on === 'schedule' && !t.every ? (v.every == null ? bad(`${at} needs every`, `${at}.every`) : undefined) : t;
   }),
 });
 const readOverride = fields({ off: onOff, ...run });
@@ -126,8 +133,10 @@ function schema() {
   const start = {
     on: { enum: [...TRIGGERS] },
     paths: texts('Only when a changed file matches.'),
-    every: said('string', 'How often, for a schedule: 12h or 7d.'),
-    start: said('boolean', 'true: the task starts at once. Otherwise it is a proposal.'),
+    every: said('string', 'How often, for a schedule: 12h or 7d. Only while Ravenseat runs.'),
+    title: said('string', 'The title of the task.'),
+    mission: said('string', 'What the task is to do.'),
+    start: said('boolean', 'true: approved at once, but only when the type was saved on the board. Otherwise it is a proposal.'),
   };
   return shape({
     label: said('string', 'The name people see.'),
@@ -141,9 +150,76 @@ function schema() {
   }, ['base']);
 }
 
+/** Why a type cannot have this name, or null. */
+function nameFault(name) {
+  if (shippedName(name)) return 'the name is one of the built-in types';
+  if (name.trim().toLowerCase() === NONE) return 'the name none means a task without a type';
+  return NAME.test(name) ? null : 'the name must be 1 to 40 lower case letters, digits and dashes';
+}
+
+/** Why the type cannot be used without its base, or null. `base`: what was read of it. */
+const baseFault = (raw, base) => (base ? null : raw.base == null ? 'it has no base (K, U, D or D+)' : `base is ${quote(raw.base)}, not one of ${BASES.join(', ')}`);
+
 /**
- * The project's types, checked, with the override of queue.json on top. A name whose type cannot be used has `type`
- * null and says why in `broken`. `from` says which file each of client, model and effort is from.
+ * Every fault in a type that a person is about to save, as { at, text }: `at` is the field (`name`, `build.model`,
+ * `reviews[1].role`). A saved type with a fault is used without the wrong value (typesOf); here the person can put it right.
+ * @param {{ cfg: object, queue?: object|null }} o where the names of the reviewers are, for the names of the steps
+ */
+function checkType(name, raw, { cfg, queue = null }) {
+  const faults = [];
+  const bad = (t, at) => void faults.push({ at, text: t });
+  const wrongName = nameFault(String(name ?? ''));
+  if (wrongName) bad(wrongName, 'name');
+  if (!isObject(raw)) return [...faults, { at: 'base', text: 'it must be an object with a base' }];
+  readType(raw, '', bad);
+  if (raw.base == null) bad(baseFault(raw, null), 'base');
+  const word = (v) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const steps = (Array.isArray(raw.reviews) ? raw.reviews : []).map((s, i) => ({ role: word(s?.role), name: word(s?.name), i })).filter((s) => s.role);
+  const say = (why, _then, { i }) => bad(`${why}: give this step another name`, `reviews[${i}].name`);
+  const seen = new Map();
+  for (const step of namedSteps(steps, { cfg, queue, say }) ?? []) {
+    const first = seen.get(stepKey(step));
+    if (first === undefined) seen.set(stepKey(step), step.i);
+    else bad(`reviews[${step.i}].role is the same reviewer as step ${first + 1}: to run it twice, give this step a name`, `reviews[${step.i}].role`);
+  }
+  return faults;
+}
+
+/** A reviewer's name as a finding's short key has it, without `reviewer-` (lib/reviewItems.js namesOf): two may not share it. */
+const shortName = (name) => name.replace(/^reviewer-/, '');
+
+/**
+ * The steps whose name can tell them apart: reports, findings and the merge go by it. One with a name an earlier step has,
+ * or that is also a reviewer, is left out: `say` gets why, what then happens, and the step. A step named as its own role has no name.
+ */
+function namedSteps(steps, { cfg, queue, say }) {
+  if (!steps?.some((s) => s.name)) return steps;
+  const roles = new Set([...require('./queueHelpers.js').knownReviewers(cfg, queue), ...steps.map((s) => s.role)].map(shortName));
+  const seen = new Set();
+  const out = [];
+  for (const step of steps) {
+    const { name, ...unnamed } = step;
+    if (!name || name === step.role) out.push(unnamed);
+    else if (roles.has(shortName(name))) say(`the name ${name} is also a reviewer`, 'that step is left out', step);
+    else if (seen.has(shortName(name))) say(`two steps have the name ${name}`, 'the later one is left out', step);
+    else {
+      seen.add(shortName(name));
+      out.push(step);
+    }
+  }
+  return out.length ? out : undefined;
+}
+
+/** Where a type is written, as `types` shows it. */
+const sourceOf = (row) => (row.plugin ? `plugin ${row.plugin}` : 'queue.config.json');
+
+/** Is there a type at all, the project's own or one a plugin that is on brings? */
+const hasTypes = (cfg) => (isObject(cfg?.taskTypes) && Object.keys(cfg.taskTypes).length > 0) || require('./pluginManifest.js').pluginTypes(cfg).types.length > 0;
+
+/**
+ * The project's types, then those of the plugins that are on (lib/pluginManifest.js pluginTypes; their rows have `plugin`),
+ * checked, with the override of queue.json on top. A name whose type cannot be used has `type`
+ * null and says why in `broken`. `from` says where each of client, model and effort is from.
  * @param {{ cfg: object, queue?: object|null }} o
  * @returns {{ types: Map<string, { type: object|null, base: string|null, off: boolean, broken: string|null, from: object }>, problems: { name: string|null, text: string }[] }}
  */
@@ -152,24 +228,32 @@ function typesOf({ cfg, queue = null }) {
   const problems = [];
   const own = cfg?.taskTypes;
   if (own != null && !isObject(own)) problems.push({ name: null, text: 'the setting taskTypes must be an object, so no type is read' });
-  for (const [name, raw] of Object.entries(isObject(own) ? own : {})) {
+  const brought = require('./pluginManifest.js').pluginTypes(cfg);
+  problems.push(...brought.problems.map((t) => ({ name: null, text: t })));
+  const mine = Object.entries(isObject(own) ? own : {}).map(([name, raw]) => ({ name, raw, plugin: null }));
+  for (const { name, raw, plugin } of [...mine, ...brought.types]) {
     if (COMMENT.test(name)) continue;
+    // The project's own type wins without a word, since the user wrote it. Between two plugins the first one wins.
+    if (plugin && types.has(name)) {
+      const first = types.get(name).plugin;
+      if (first) problems.push({ name, text: `the plugins ${first} and ${plugin} both bring it, so the one from ${first} is used` });
+      continue;
+    }
     const at = problems.length;
     const bad = (t) => void problems.push({ name, text: `${t}, so it is left out` });
-    const row = { type: null, base: null, off: false, broken: null, from: {} };
-    if (shippedName(name)) row.broken = 'the name is one of the built-in types';
-    else if (name.trim().toLowerCase() === NONE) row.broken = 'the name none means a task without a type';
-    else if (!NAME.test(name)) row.broken = 'the name must be 1 to 40 lower case letters, digits and dashes';
-    else if (!isObject(raw)) row.broken = 'it must be an object with a base';
-    else {
+    const row = { type: null, base: null, off: false, broken: nameFault(name), from: {}, ...(plugin ? { plugin, setsReviews: raw.reviews != null } : {}) };
+    if (!row.broken && !isObject(raw)) row.broken = 'it must be an object with a base';
+    if (!row.broken) {
       const read = readType(raw, '', bad);
+      if (read.reviews) read.reviews = namedSteps(read.reviews, { cfg, queue, say: (why, then) => void problems.push({ name, text: `reviews: ${why}, so ${then}` }) });
+      if (!read.reviews) delete read.reviews;
       row.base = read.base ?? null;
+      row.broken = baseFault(raw, row.base);
       if (row.base) row.type = { name, ...read };
-      else row.broken = raw.base == null ? 'it has no base (K, U, D or D+)' : `base is ${quote(raw.base)}, not one of ${BASES.join(', ')}`;
     }
     // One line for a type that cannot be used: what else is wrong in it changes nothing.
     if (row.broken) problems.splice(at, Infinity, { name, text: `${row.broken}, so its tasks run as their class` });
-    for (const key of OVERRIDES) if (row.type?.build && Object.hasOwn(row.type.build, key)) row.from[key] = 'queue.config.json';
+    for (const key of OVERRIDES) if (row.type?.build && Object.hasOwn(row.type.build, key)) row.from[key] = sourceOf(row);
     types.set(name, row);
   }
   override(queue?.taskTypes, types, problems);
@@ -234,8 +318,8 @@ function buildOf(task, o) {
   return type && { type: type.name, ...type.build };
 }
 
-/** What tells two review steps of a type apart. One place, since a step's `name` is to count here too when a role may run twice. */
-const stepKey = (step) => step.role;
+/** What tells two review steps of a type apart: the name, so one role can run twice, else the role. */
+const stepKey = (step) => step.name ?? step.role;
 
 /**
  * The review steps of a task's type for review round `round`: { type, steps }, or null when its type sets none that can be
@@ -262,14 +346,15 @@ function reviewsOf(task, { cfg, queue, round = null, lines = [] }) {
 /** Does the task's type decide the reviews of round `round`, also when none of them can be used (reviewsOf is then null)? */
 function setsReviews(task, { cfg, queue, round = null }) {
   if (require('./reviewItems.js').stepsOf(task, round)) return true;
-  const type = typeOf(task, { cfg, queue });
-  return Boolean(type) && cfg?.taskTypes?.[type.name]?.reviews != null;
+  const row = rowOf(task, { cfg, queue });
+  return Boolean(row?.type) && !row.off && (row.plugin ? row.setsReviews : cfg?.taskTypes?.[row.type.name]?.reviews != null);
 }
 
 /**
  * The map lib/reviewerStart.js reads the client, model and effort of each reviewer from: the task's own `routes`
  * (client_routes) first, then the step of its type (`reviewers`: reviewersForTask's rows), then the setting. What a step
  * leaves out comes from the setting, or from the client that leads. The task's routes as they are when no step says anything.
+ * The map is by role, so a step with a name is asked for alone (cli/merge/receiveRecord.mjs stepRoutes).
  */
 function reviewRoutes(reviewers, { routes, cfg, hostId }) {
   const { routeFor } = require('./clientRoutes.js');
@@ -286,8 +371,8 @@ function reviewRoutes(reviewers, { routes, cfg, hostId }) {
 
 /** The line receive prints for the reviews a type gave a delivery: who runs with what, and which do not stop the merge. */
 function reviewLine(type, reviewers) {
-  const says = (x) => [x.client && `on ${x.client}`, x.model && `model ${x.model}`, x.effort && `effort ${x.effort}`, x.blocks === false && 'does not stop the merge'].filter(Boolean).join(', ');
-  const steps = reviewers.filter((x) => x.step).map((x) => (says(x) ? `${x.type} (${says(x)})` : x.type));
+  const says = (x) => [x.name && x.type, x.client && `on ${x.client}`, x.model && `model ${x.model}`, x.effort && `effort ${x.effort}`, x.blocks === false && 'does not stop the merge'].filter(Boolean).join(', ');
+  const steps = reviewers.filter((x) => x.step).map((x) => (says(x) ? `${x.name ?? x.type} (${says(x)})` : x.type));
   return steps.length ? `Reviews of task type ${type}: ${steps.join('; ')}.` : null;
 }
 
@@ -300,7 +385,7 @@ function missionOf(task, o) {
 
 /** Does a type in use name a client? Then a task that names the leading client says something (lib/clientRoutes.js choosesTasks). */
 function namesClient(cfg) {
-  if (!isObject(cfg?.taskTypes)) return false;
+  if (!hasTypes(cfg)) return false;
   return [...typesOf({ cfg, queue: savedQueue(cfg) }).types.values()].some((row) => !row.off && row.type?.build?.client);
 }
 
@@ -392,7 +477,7 @@ function fitting(task, usable) {
  * @returns {string[]} one line per task that a type fits or that has no files to go by, and one per fault in a `match`
  */
 function matchNew(tasks, { cfg, queue = null, byHand = [], cli = 'ravenseat' }) {
-  if (!isObject(cfg?.taskTypes) || !Object.keys(cfg.taskTypes).length) return [];
+  if (!hasTypes(cfg)) return [];
   const { types, problems } = typesOf({ cfg, queue });
   const usable = [...types.values()].filter((row) => row.type?.match && !row.off).map((row) => row.type);
   const lines = [];
@@ -420,7 +505,7 @@ function matchNew(tasks, { cfg, queue = null, byHand = [], cli = 'ravenseat' }) 
   }
   // A type that a task got says all its faults through taskLines.
   const used = new Set(tasks.map(typeName));
-  if (looked) lines.push(...problems.filter((p) => p.text.startsWith('match') && !used.has(p.name)).map(problemLine));
+  if (looked) lines.push(...problems.filter((p) => /^(?:the field )?match\b/.test(p.text) && !used.has(p.name)).map(problemLine));
   return lines;
 }
 
@@ -486,8 +571,8 @@ function infoLine(task, { cfg, queue = null, hostId = null }) {
 const valueText = (v) => oneLine(typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 160);
 const listed = (rows) => rows.map(([key, value, from]) => `    ${key}: ${value} (${from})`);
 
-/** One of the four, with the values of today's settings; they are not copied into taskTypes. */
-function shippedLines(base, cfg, hostId) {
+/** What one of the four uses with today's settings, as [what, value, where it is from]; it is not copied into taskTypes. */
+function shippedValues(base, cfg, hostId) {
   const { STANDARD } = require('./queueConfig.js');
   const task = { class: base, status: 'waiting' };
   const choice = require('./taskFields.js').clientChoice(task, { cfg, hostId });
@@ -498,20 +583,17 @@ function shippedLines(base, cfg, hostId) {
   const reviewers = Array.isArray(cfg?.reviewers?.[base]) ? cfg.reviewers[base] : [];
   const changed = JSON.stringify(reviewers) !== JSON.stringify(STANDARD.reviewers[base]);
   return [
-    `  ${base}: built in`,
-    ...listed([
-      ['client', choice.client ?? 'the one that leads the queue', from(choice.client, `clientRoutes.${kind}`)],
-      ['model', model ?? "the client's default", from(model, modelFrom === 'Routing' ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
-      ['effort', effort, from(explicitEffort, effortFrom ? `clientRoutes.${kind}` : 'models')],
-      ['reviews', reviewers.map(valueText).join(', ') || 'none', from(changed, `reviewers.${base}`)],
-    ]),
+    ['client', choice.client ?? 'the one that leads the queue', from(choice.client, `clientRoutes.${kind}`)],
+    ['model', model ?? "the client's default", from(model, modelFrom === 'Routing' ? `clientRoutes.${kind}` : `models.byClass.${base}`)],
+    ['effort', effort, from(explicitEffort, effortFrom ? `clientRoutes.${kind}` : 'models')],
+    ['reviews', reviewers.map(valueText).join(', ') || 'none', from(changed, `reviewers.${base}`)],
   ];
 }
 
 /** What `ravenseat types` prints: the four, then the project's own, each value with where it comes from. `hostId`: who leads. */
 function listLines({ cfg, queue = null, hostId = null }) {
   const { types } = typesOf({ cfg, queue });
-  const out = ['Task types:', ...BASES.flatMap((b) => shippedLines(b, cfg, hostId))];
+  const out = ['Task types:', ...BASES.flatMap((b) => [`  ${b}: built in`, ...listed(shippedValues(b, cfg, hostId))])];
   for (const [name, row] of types) {
     if (!row.type) {
       out.push(`  ${nameText(name)}: not in use`);
@@ -520,10 +602,40 @@ function listLines({ cfg, queue = null, hostId = null }) {
     const { name: _name, base, build = {}, ...rest } = row.type;
     out.push(`  ${name}: on top of ${base}${row.off ? ', turned off (queue.json)' : ''}`);
     out.push(...listed(OVERRIDES.filter((k) => Object.hasOwn(build, k)).map((k) => [k, build[k], row.from[k]])));
-    out.push(...listed(Object.entries(rest).map(([k, v]) => [k, valueText(v), 'queue.config.json'])));
+    out.push(...listed(Object.entries(rest).map(([k, v]) => [k, valueText(v), sourceOf(row)])));
   }
   if (!types.size) out.push('No types of your own (taskTypes in queue.config.json).');
   return [...out, ...setupLines({ cfg, queue })];
+}
+
+/** The start of a long text, and how much of it is not shown. */
+const startOf = (v, max) => (v.length > max ? `"${v.slice(0, max)}" and ${v.length - max} more characters` : `"${v}"`);
+
+/**
+ * What a type changes for its tasks, a line each, for the dialog where the user says yes to a plugin that brings it. Read as
+ * the type is when it is used, so a value that is left out then is not here either.
+ * @param {object} raw the type as in the file
+ */
+function changeLines(raw) {
+  const type = readType(raw, '', () => undefined);
+  if (!type?.base) return ['it has no valid base, so it cannot be used'];
+  const { companyOf } = require('./routeTable.js');
+  const runs = (x) => [x.client && `client ${x.client} (the code goes to ${companyOf(x.client, x.model)})`, x.model && `model ${x.model}`, x.effort && `effort ${x.effort}`];
+  const fits = (x) => [x.labels && `the labels ${x.labels.join(', ')}`, x.paths && `the files ${x.paths.join(', ')}`, x.mostlyPaths && `mostly the files ${x.mostlyPaths.join(', ')}`].filter(Boolean).join(' or ');
+  const step = (x) => {
+    const says = [...runs(x), x.blocks === false && 'does not stop the merge', fits(x) && `only for ${fits(x)}`].filter(Boolean).join(', ');
+    return says ? `${x.role} (${says})` : x.role;
+  };
+  const madeWhen = (x) => `${x.on === 'schedule' ? `every ${x.every}` : `after a merge${x.paths ? ` that changed ${x.paths.join(', ')}` : ''}`}${x.mission ? `, with the mission ${startOf(oneLine(x.mission), 200)}` : ''}`;
+  const built = runs(type.build ?? {}).filter(Boolean).join(', ');
+  return [
+    built && `builds with ${built}`,
+    type.reviews && (type.reviews.length ? `reviewers instead of those of the class: ${type.reviews.map(step).join('; ')}` : 'no reviewers: nobody reviews its tasks'),
+    type.gates && `its own checks instead of the quick gates, run on this machine: ${type.gates.join('; ')}`,
+    type.match && fits(type.match) && `chosen by itself for a new task with ${fits(type.match)}`,
+    type.mission && `adds to the mission: ${startOf(oneLine(type.mission), 200)}`,
+    type.triggers?.length && `makes a task by itself, as a proposal you accept: ${type.triggers.map(madeWhen).join('; ')}`,
+  ].filter(Boolean).map(oneLine);
 }
 
 /**
@@ -559,4 +671,7 @@ function changeOverride(queue, { cfg, action, name, field = null, value = null }
   return { text: `${nameText(id)}: ${said ?? `${field} ${now[field] ?? 'as queue.config.json has it'}`}.` };
 }
 
-module.exports = { BASES, TRIGGERS, OVERRIDES, schema, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeOverride };
+/** The types a task can be given now, for the forms of the board: { name, label, base }. Empty when only the four are there. */
+const choices = (o) => [...typesOf(o).types].filter(([, row]) => row.type && !row.off).map(([name, { type }]) => ({ name, label: type.label ?? name, base: type.base }));
+
+module.exports = { BASES, TRIGGERS, OVERRIDES, schema, checkType, choices, shippedValues, hasTypes, typesOf, typeOf, typeName, buildOf, reviewsOf, setsReviews, stepKey, reviewRoutes, reviewLine, missionOf, namesClient, settleType, taskLines, matchNew, namedType, ciFixType, setupLines, showLines, infoLine, listLines, changeLines, changeOverride };

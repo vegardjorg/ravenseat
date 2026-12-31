@@ -42,8 +42,8 @@ const handBack = (agent: string, text: string) =>
   `<agent-message from="${agent}">\n[Subagent hand-back] The text below is the final report of the agent.\n\n${text}\n</agent-message>`;
 
 /** A reviewer agent: its start row, its transcript with the mission, and with `text` its answer and done row. */
-function agent(id: string, type: string, text: string | null = null, { taskId = 'A-4', round = 1, sha = SHA } = {}) {
-  const mission = `Read C:/s/rev-${taskId}/reviewer-x.md and follow it. ${RI.bindingLine({ sha, round })}`;
+function agent(id: string, type: string, text: string | null = null, { taskId = 'A-4', round = 1, sha = SHA, step = '' } = {}) {
+  const mission = `Read C:/s/rev-${taskId}/reviewer-x.md and follow it. ${RI.bindingLine({ sha, round, ...(step ? { step, role: type } : {}) })}`;
   const rows = [J({ type: 'user', timestamp: iso(10), message: { role: 'user', content: mission } })];
   if (text) rows.push(J({ type: 'assistant', timestamp: iso(0), message: { id: `m-${id}`, content: [{ type: 'text', text }] } }));
   fs.writeFileSync(transcript(id), `${rows.join('\n')}\n`);
@@ -581,6 +581,36 @@ describe('REPORT-JOIN-1 A: a held report is not a dead reviewer', () => {
     expect(item.once).toMatchObject({ key: 'review-join A-4', kind: 'stuck' });
     expect(items(6, queue(), new Set(['A-4']))).toEqual([]); // the owner holds the task
     expect(items(6, { tasks: [task({ review_items: [{ key: 'reviewer#1:L1', round: 1, status: 'open' }] })] })).toEqual([]);
+  });
+});
+
+describe('TYPE-REVIEW-NAME-1: one role twice, the second time as a step with a name', () => {
+  const LOOK = { step: 'second-look' };
+  const named = () => task({ review_reviewers: ['second-look', 'reviewer'], review_steps: [{ round: 1, type: 'site', steps: [{ role: 'reviewer', name: 'second-look' }, { role: 'reviewer' }] }] });
+
+  it.each([
+    ['second-look', LOOK, 'reviewer', {}],
+    ['reviewer', {}, 'second-look', LOOK],
+  ])('%s is in first: it is held under its own name, comes with the other one, and the pulse says that all are in', async (first, a, last, b) => {
+    setQueue(named());
+    agent('r1', 'reviewer', report('alpha'), a);
+    agent('r2', 'reviewer', null, b);
+    expect((await send(handBack('r1', report('alpha')))).reason).toContain(`(${first} is held until ${last} is in;`);
+    agent('r2', 'reviewer', report('beta'), b);
+    expect(contextOf(await send(handBack('r2', report('beta'))))).toContain(report('alpha'));
+    const [item] = RJ.pulseItems(RJ.liveOf(dir, queue()), { now: Date.now() + 6 * MIN });
+    expect(item.line).toMatch(/^REVIEW IN A-4: all 2 reports in for 6 min/);
+  });
+
+  it('a report the session already has counts for its step, and one without FINDINGS says which agent to start', () => {
+    setQueue(named());
+    agent('r1', 'reviewer', report('alpha'), LOOK);
+    agent('r2', 'reviewer', report('beta'));
+    fs.appendFileSync(main(), `${J({ type: 'user', message: { content: handBack('r1', report('alpha')) } })}\n`);
+    expect(direct(handBack('r2', report('beta'))).action).toBe('pass');
+    expect(recordOf().arrived.map((x: any) => x.type)).toEqual(['second-look', 'reviewer']);
+    agent('r3', 'reviewer', 'It looks fine.', LOOK);
+    expect(direct(handBack('r3', 'It looks fine.')).note).toMatch(/^second-look's report for A-4 has no FINDINGS line .* Start a new reviewer with: /);
   });
 });
 

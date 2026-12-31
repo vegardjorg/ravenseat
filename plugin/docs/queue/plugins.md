@@ -115,6 +115,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
 | `team` | `worktree.created`, `before.merge`, `after.push`, `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
 | `fair-share` | `agent.*`, `gate.finished`, `task.status-changed` | one number of running tasks for all your projects on this PC, in equal parts, and what one does not use is lent to the others, see [Several projects on one PC](../fair-share.md) | none | no |
+| `task-type` | none | an example to copy: the task type `payments`, with a reviewer that looks only at sums, currency and rounding, see [Task types and reviewers](#task-types-and-reviewers) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
@@ -492,7 +493,7 @@ how well it is tried, and how to check it. In the commands, write the plugin's n
 
 **Turn any of them off** with `ravenseat plugins disable <name>`. It stops from then on and its files stay. What it has already sent,
 moved or approved is not taken back. For one that uses a token, also revoke the token at the service when you no longer need it.
-`ravenseat plugins remove <name>` also deletes the folder of `discord`, `fair-share`, `jira`, `linear`, `machines`, `ntfy`, `slack`, `team` and `telegram`. The others are one file in
+`ravenseat plugins remove <name>` also deletes the folder of `discord`, `fair-share`, `jira`, `linear`, `machines`, `ntfy`, `slack`, `task-type`, `team` and `telegram`. The others are one file in
 `.ravenseat/hooks/`: delete it yourself.
 
 ### Checks before a merge
@@ -572,6 +573,12 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
 | `fair-share` | `"pluginDecides": { "slots": "fair-share" }` in each project | writes counts and the project's name and folder to `~/.ravenseat/fair-share/`. **Changes how many tasks run at once.** Sends nothing | local | `ravenseat fair-share status` after a fill in each project |
+
+### An example of a task type
+
+| Plugin | Needs | Reads, changes or sends | Support | First check |
+|---|---|---|---|---|
+| `task-type` | your yes to its agent file, for the reviewer | gives a task of the type `payments` the class D+, a line in its mission and its reviewers. Sends nothing | local | `ravenseat types` |
 
 ## The folder
 
@@ -665,8 +672,8 @@ ravenseat plugins add ../my-plugin
 
 1. Ravenseat finds the one commit the link means and reads only its `ravenseat-plugin.json`. Nothing else is fetched and
    nothing runs.
-2. You see the title, author, source, commit, what it runs, its panels and pages, events, environment variables and each
-   power it asks for, with the reason.
+2. You see the title, author, source, commit, what it runs, its panels and pages, events, environment variables, task types
+   and agent files, and each power it asks for, with the reason.
    Every power but `push-force` and `owner-answer` is ticked, and you can untick each one. Those two you tick yourself: on
    the board in the box, in the terminal with a `+` before the number.
 3. You choose **add and turn on** (with exactly the ticked powers), **add only** (off, no powers) or no.
@@ -674,7 +681,8 @@ ravenseat plugins add ../my-plugin
    install`, git hook or submodule is run or fetched, so a plugin must work with the files in its folder.
 
 Without a terminal nothing is asked, and nothing is added without `--yes`. Then only the powers you name are given:
-`ravenseat plugins add <link> --yes --may approve,push`. `--yes --off` is add only.
+`ravenseat plugins add <link> --yes --may approve,push`. `--yes --off` is add only. `--yes` never approves an agent file: see
+[Task types and reviewers](#task-types-and-reviewers).
 
 **When Claude runs the command.** `push-override`, `push-force`, `owner-answer` and `all` need your yes in the chat first: when
 `--may` names one, and when `update --yes` gives new code to a plugin that already has one. So does `plugins pair`, which
@@ -717,8 +725,8 @@ name as a script or a page is shown by its size only, and in any file a change i
 have in a private file in the plugin's folder are not shown.
 
 **Your answer** is kept in `queue.config.json` under `plugins.<name>`: `on`, `may` (the powers), `asked` (the powers you
-have answered about, yes or no), `source`, `commit` (null for a folder) and `digest`, a hash of the files that shows if you
-have edited them. `disable` keeps the powers there. `enable` gives them back when the files are still the ones that were
+have answered about, yes or no), `source`, `commit` (null for a folder), `digest`, a hash of the files that shows if you
+have edited them, and for a plugin with task types `types`, a hash of those. `disable` keeps the powers there. `enable` gives them back when the files are still the ones that were
 added; if not, it gives none and says so.
 
 A plugin can also add commands of its own: see [Plugin commands](#plugin-commands).
@@ -748,15 +756,17 @@ An example of the format. `slack-merged`, like `my-stats` and the other `my-` na
 | `version` | yes | A short text such as `1.0.0`. |
 | `title` | yes | One line for the list. |
 | `run` | yes | The program, the script, then any arguments. The script is a relative path with `/`, read from the plugin's own folder. The arguments are passed as they are. The working folder is the project root (the new worktree for `worktree.created`). |
-| `events` | see text | Event names, groups or `"*"`: see [Events](#events). It can be empty or left out when the plugin has at least one command, panel or page, or is a source of issues. |
+| `events` | see text | Event names, groups or `"*"`: see [Events](#events). It can be empty or left out when the plugin has at least one command, panel, page, task type or reviewer, or is a source of issues. |
 | `timeoutSec` | no | Stop the script after this many seconds: 30 by default, 600 at most. |
 | `description`, `author`, `homepage` | no | Text. `homepage` starts with `https://` or `http://`. |
 | `category` | no | `notify`, `issues`, `checks`, `setup` or `other` (the default). |
 | `env` | no | The environment variables it reads: `name`, `required` (default false) and `help`. Never put a value here. |
 | `canBlock` | no | `true` when the script reads `--block` and then answers `block`. It is a description, not a limit: a plugin on `before.merge` or `worktree.created` can stop that step with or without it, and the list and `enable` say so. |
-| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages", "poll", "issues"]`: [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), [a timer](#on-a-timer), [a source of issues](#a-source-of-issues), and panels and pages on the board (`board`). |
+| `needs` | no | The features it cannot work without, as a list of words. A plugin with a word your Ravenseat does not know cannot be turned on. This version knows `["events.all", "commands", "decide", "panels", "pages", "poll", "issues", "types"]`: [task types and reviewers](#task-types-and-reviewers), [watched events](#watched-events), [plugin commands](#plugin-commands), [deciding](#deciding-the-task-order-and-the-number-of-tracks), [a timer](#on-a-timer), [a source of issues](#a-source-of-issues), and panels and pages on the board (`board`). |
 | `poll` | no | Run the script on a timer too, this many seconds apart, 5 or more. It needs a watched event in `events`, and `"poll"` in `needs`. See [On a timer](#on-a-timer). |
 | `issues` | no | It is a source of issues: `{ "run", "every" }`, with `"issues"` in `needs`. See [A source of issues](#a-source-of-issues). |
+| `types` | no | Task types, written as in [`taskTypes`](configuration.md#your-own-task-types), at most 20, with `"types"` in `needs`. See [Task types and reviewers](#task-types-and-reviewers). |
+| `reviewers` | no | Agent files in the plugin's folder, such as `["agents/money-reviewer.md"]`, at most 20, with `"types"` in `needs`. The file's name is the reviewer's name. |
 | `commands` | no | Its own commands: a list of `{ "name", "run", "help" }`. See [Plugin commands](#plugin-commands). |
 | `wants` | no | The powers it would like: `"approve"` or `{ "power": "approve", "why": "..." }`. See [Powers](#powers). |
 | `board` | no | Its parts on the board: `{ "panels": [{ "name", "title", "run" }], "pages": [{ "name", "title", "file" }] }`, at most 10 of each, with `"needs": ["panels"]` or `["pages"]`. See [A page of your own](../board.md#a-page-of-your-own). |
@@ -953,6 +963,37 @@ reads it. `source` is `queue`, `time` is when the queue was last written, and `t
   branches and a task's class, type and project are not masked.
 - When the last plan is removed, its `removed` event comes only once there is a plan again.
 
+## Task types and reviewers
+
+A plugin can bring [task types](configuration.md#your-own-task-types) and the reviewers they use. `ravenseat types` lists them with the
+plugin's name, and so does Settings > Task types on the board, where they can be turned off or copied but not changed.
+
+```json
+"needs": ["types"],
+"types": { "payments": { "base": "D+", "reviews": [{ "role": "reviewer" }, { "role": "money-reviewer" }] } },
+"reviewers": ["agents/money-reviewer.md"]
+```
+
+The shipped example is `task-type`: copy its folder, `plugin/docs/queue/hooks-examples/task-type/`, and change it.
+
+- **Types** count while the plugin is on. Turned off or removed, its tasks run as their class. Your own type in `taskTypes` with the same
+  name wins. When two plugins bring one name, the first plugin by name is used, and a line says so.
+- A type from a plugin can do no more than your own: it cannot turn off a merge guard, the protected files or the security review of
+  them.
+- **Reviewers** are agent files (`---`, `name`, `description`, `tools`, `---`, then the text). Each is copied to `.claude/agents/<name>.md`
+  and listed by `ravenseat helpers`. It runs only when you have approved the file as it is, and only where a type names it, or
+  when you turn it on with conditions of its own (`ravenseat helpers when` and `on`).
+- **Your yes.** The dialog of `plugins add`, in the terminal or on the board, says what each type changes (the client that builds or reviews and
+  the company its code goes to, the reviewers, its own checks, what it is chosen for by itself, its mission text), and shows the tools and the red
+  and yellow findings of [the scan](../orchestration.md#custom-helper-agents) for each agent file. "Add and turn on" there approves both, also a file with yellow findings. With **add only** and with `--yes` the agent files wait: the command prints the `ravenseat helpers approve` line for each.
+  So does one with a red finding.
+- **`plugins enable` approves no agent file.** It says how to add and approve one, also for `task-type`.
+- **Changes.** An update shows the diff of an agent file, and your yes to it approves the new text. A copy in `.claude/agents/` that is changed in
+  any other way is not used until you approve it again. Changed types are left out, with a line, until an update or a new add.
+- A name you already have an agent for is left out with a line, and your own agent is used. A copy you have edited is never written over or
+  deleted.
+- `plugins disable` keeps an approved reviewer on the list. `plugins remove` takes it out and deletes the copy.
+
 ## Plugin commands
 
 ```json
@@ -1006,7 +1047,7 @@ on stdin. The script prints one JSON object and ends with exit 0:
 
 ### Model, effort, reviewers and the launcher
 
-The same plugin, or another one, can also choose the model and effort of a task (`model`), change who reviews a delivery
+The same plugin, or another one, can also choose the client, model and effort of a task (`model`), change who reviews a delivery
 (`reviewers`) and start the tracks with its own program (`launch`):
 
 ```json
@@ -1017,11 +1058,16 @@ The same plugin, or another one, can also choose the model and effort of a task 
 
 | `point` | Asked by | On stdin, next to `schema` and `point` | The answer |
 | --- | --- | --- | --- |
-| `model` | `fill` and `start`, once for all the tasks that just started | `tasks`: each with `id`, `title`, `class`, `domain`, `project`, `value`, `minutes`, `client`, the `model` and `effort` it would get, and `models`: the names it can have, or `null` when any name goes. `efforts`: the levels. | `{ "tasks": { "A-1": { "model": "opus", "effort": "high" } } }` |
+| `model` | `fill` and `start`, once for all the tasks that just started | `tasks`: each with `id`, `title`, `class`, `domain`, `project`, `value`, `minutes`, `client`, the `model` and `effort` it would get, and `models`: the names it can have, or `null` when any name goes. `efforts`: the levels. `clients`: the names a client can have. | `{ "tasks": { "A-1": { "client": "codex", "model": "gpt-5", "effort": "high" } } }`, one of the three is enough |
 | `reviewers` | `receive` | `task`: as above, without the last four. `reviewers`: Ravenseat's own list. `known`: every name you can add, or remove when it is in `reviewers`. `files`: the changed files. | `{ "add": ["reviewer-docs"], "remove": ["reviewer"] }`, one of them is enough |
 
 - **Model and effort** are stored on the task, so a fix round uses the same. What you set on the task yourself always stays.
   An unknown model or effort gives that task Ravenseat's own choice, and a line says so. A new start asks again.
+- **A client** the plugin names builds the task, also in later rounds. Another client than the one that leads the queue is started by itself, with
+  full access to your machine, and the mission and the code go to the company behind it, so pick a plugin for `model` that you trust with
+  that. It chooses also over the client on your Routing tab, and when `clients.<name>.autoLaunch` is off. One that is unknown, away or
+  cannot run here gives Ravenseat's own choice, with a line. A client on the task or in the task's type always stays, and a model the
+  plugin named for another client is then not used.
 - **Reviewers** are added and removed after Ravenseat's own list. One unknown name, or an agent of your own you have not
   approved, and the whole answer is dropped. A reviewer that Ravenseat needs for files it granted by itself, or for a test
   that got worse, stays whatever the plugin says, and `receive` prints which. A task with acceptance criteria always keeps

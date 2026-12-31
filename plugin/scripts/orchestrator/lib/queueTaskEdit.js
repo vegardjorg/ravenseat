@@ -23,7 +23,9 @@ const CANCEL_STATUSES = new Set(['waiting', 'proposed']);
 /** The statuses the board's "Edit" form is shown for. */
 const EDIT_STATUSES = new Set(['waiting', 'proposed']);
 /** The fields the "Edit" form sets. */
-const EDIT_FIELDS = ['value', 'content_min', 'class', 'description', 'model', 'effort', 'client'];
+const EDIT_FIELDS = ['value', 'content_min', 'class', 'description', 'model', 'effort', 'client', 'type'];
+/** The name of a task type from a board form: the types the forms offer (lib/taskTypes.js), and those a task still names. */
+const TYPE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The task classes (the same list queueLogic.validate checks). */
 const CLASSES = Object.keys(L.WEIGHT);
 /** The largest content estimate the form takes (minutes). A track is far smaller; this only stops typing errors. */
@@ -118,7 +120,7 @@ function shownClient(id, cfg = require('./queueConfig.js').config({ fresh: true 
 }
 
 /**
- * Reads the "Edit" form ({ value, content_min, class, description?, model?, effort?, client? }, strings or numbers) into
+ * Reads the "Edit" form ({ value, content_min, class, description?, model?, effort?, client?, type? }, strings or numbers) into
  * the fields to change. Only fields that are given are taken; an empty number field is left as it is, an empty
  * description, model, effort or client removes it.
  * @returns {{ error: string[], field: object }}
@@ -161,6 +163,12 @@ function editFields(form) {
     const c = clientValue(f.client);
     if (c.error.length) error.push(...c.error);
     else field.client = c.value;
+  }
+  // The type as well: empty takes it away. The class it brings along is `ravenseat edit`'s to set.
+  if (Object.hasOwn(f, 'type')) {
+    const type = String(f.type ?? '').trim();
+    if (type && !TYPE_NAME.test(type)) error.push('task type: the name of a type (Settings > Task types)');
+    else field.type = type || null;
   }
   // Model and effort the same way: "Default" sends an empty value, which removes the task's own choice.
   const own = {};
@@ -221,6 +229,8 @@ function editPlan(queue, id, form) {
   // The client is compared by what the task names (also with the old alias `runner`), as the form shows it.
   const now = { ...o, client: shownClient(namedClient(o)) };
   for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(now[k], v)) field[k] = v;
+  // With another type the class counts also when it is the one the task has: left out, the type would bring its own.
+  if (field.type && r.field.class) field.class = r.field.class;
   if (!Object.keys(field).length) return { error: ['nothing changed'] };
   const fresh = { ...o, ...field };
   if ('client' in field) delete fresh.runner; // as `ravenseat edit`: an edit of the client replaces the alias too
@@ -238,6 +248,7 @@ module.exports = {
   CANCEL_STATUSES,
   EDIT_STATUSES,
   EDIT_FIELDS,
+  TYPE_NAME,
   clientValue,
   shownClient,
   CLASSES,

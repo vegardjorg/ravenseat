@@ -104,3 +104,17 @@ describe('review item ids with a role prefix (ROUND-CAUSE-REST-1)', () => {
     expect(RC.severityCounts(text)).toEqual({ H: 1, M: 2, L: 1 });
   });
 });
+
+describe('inferCause: a track that says a context stop ended it', () => {
+  const at = (reportText: string) => RC.inferCause({ reason: 'context', reportText }).cause;
+  const NOT_OWNED = '- The error text is locked by pluginManifest.test.ts, which is not owned.';
+
+  it('is context, also when the report names a file it does not own', () => {
+    expect(at(`Stopped because the context guard asked for a handover after two compactions.\n${NOT_OWNED}`)).toBe('context');
+  });
+
+  it('is ownership when it stopped for the file, and when compaction is only what the task is about', () => {
+    expect(at(`Stopped: the fix needs a file that is not owned.\nThe compaction text is unchanged.`)).toBe('ownership');
+    expect(at(NOT_OWNED)).toBe('ownership');
+  });
+});

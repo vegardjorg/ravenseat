@@ -151,6 +151,8 @@ function ownerOnly(task, ctx) {
   // added_by "inspection agent" (an agent label, so `add` makes it proposed); the label "inspection" alone counts too.
   if (/^inspection\b/i.test(String(task.added_by ?? '')))
     return 'a proposal from the inspection queue: the owner decides whether a guard is worth building';
+  // A rule would make every trigger one that starts its tasks; the owner turns that on for each type (lib/typeTriggers.js).
+  if (String(task.added_by ?? '').startsWith(require('./typeTriggers.js').BY)) return 'a proposal a task type made by itself: the owner accepts it, or sets on the type that its tasks start';
   return fromOutside(task, ctx);
 }
 
@@ -259,12 +261,16 @@ function applyAutoAccept(queue, rules, ctx = {}, { ids = null, now = new Date().
     o.remarks = [...(o.remarks ?? []), `${now} auto-accepted by the owner's rules: ${d.reason}`];
     accepted.push({ id: o.id, reason: d.reason });
   }
-  if (accepted.length)
-    queue.auto_accepted = [
-      ...(queue.auto_accepted ?? []),
-      ...accepted.map((x) => ({ id: x.id, at: now, reason: x.reason })),
-    ].slice(-LOG_CAP);
+  if (accepted.length) logAccepted(queue, accepted, now);
   return accepted;
+}
+
+/**
+ * Writes the tasks that were approved without a click in the log, the last LOG_CAP. `now` is the time of the approval: the readers
+ * tell these from the owner's own by id and time. Also for a task type that starts its own task (lib/typeTriggers.js).
+ */
+function logAccepted(queue, accepted, now) {
+  queue.auto_accepted = [...(queue.auto_accepted ?? []), ...accepted.map((x) => ({ id: x.id, at: now, reason: x.reason }))].slice(-LOG_CAP);
 }
 
 /**
@@ -377,6 +383,7 @@ module.exports = {
   ALLOWED_CLASSES,
   LEGAL_LABELS,
   LOG_CAP,
+  logAccepted,
   rulesFor,
   rulesError,
   ownsProtected,

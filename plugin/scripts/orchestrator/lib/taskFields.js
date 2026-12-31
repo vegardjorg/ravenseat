@@ -294,7 +294,7 @@ function routeChoice(task, none, out, { cfg, clients, hostId }) {
 }
 
 /** Why this client cannot start this task as the settings are, or null. The one that leads the queue always can. */
-function cannotStart(task, client, { cfg, clients, hostId }) {
+function cannotStart(task, client, { cfg, clients = require('./clients/index.js'), hostId = null }) {
   if (client === (hostId || clients.currentHost())) return null;
   if (!clients.canDeliver(client, deliveryOf(task))) return `${client} only writes reports here, so it cannot build`;
   const can = require('./clientLaunch.js').launchable({ ...task, client }, cfg, { clients, hostId, asked: true });

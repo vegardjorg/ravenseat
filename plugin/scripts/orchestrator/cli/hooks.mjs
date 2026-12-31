@@ -204,7 +204,8 @@ async function addMain(p, o) {
     const may = look.cannotTurnOn ? [] : await askPowers(look.powers, ask);
     const on = look.cannotTurnOn ? '' : 'a = add and turn on, ';
     const answer = may === null ? '' : (await ask(`Do you trust this source? ${on}o = add only, Enter = no: `)).trim().toLowerCase();
-    if (answer === 'a' && on) choice = { on: true, may };
+    // Only an answer to the dialog approves its agent files. With --yes nobody was asked: helpers approve is the owner's click there.
+    if (answer === 'a' && on) choice = { on: true, may, agents: true };
     else if (answer === 'o') choice = { on: false, may: [] };
     else {
       out(may === null ? 'That is no number in the list. Nothing was added.' : 'Nothing was added.');
@@ -214,6 +215,7 @@ async function addMain(p, o) {
   const r = await PF.addPlugin(look, choice, o);
   if (r.ok) for (const l of PF.leftOutLines(r.leftOut)) out(l);
   out(r.ok ? `Added ${r.name}. ${r.on ? `It is on. ${powersText(r.may)}` : `It is off and has no powers. Turn it on with: ravenseat plugins enable ${r.name}`}` : r.line);
+  for (const l of r.reviewers ?? []) out(l);
   return r.ok ? 0 : 1;
 }
 
@@ -245,8 +247,9 @@ async function updateMain(p, o) {
     }
     discardEdits = plan.edited; // the question named it
   }
-  const r = await PF.applyUpdate(plan, { may, discardEdits }, o);
+  const r = await PF.applyUpdate(plan, { may, discardEdits, agents: !p.yes }, o);
   out(r.ok ? `Updated ${r.name} to ${plan.look.plugin.version}. It is ${r.on ? 'on' : 'off'}. ${powersText(r.may)}` : r.line);
+  for (const l of r.reviewers ?? []) out(l);
   return r.ok ? 0 : 1;
 }
 
@@ -268,6 +271,7 @@ async function removeMain(p, o) {
   const folder = `${HC.HOOK_DIR}/${r.name}`;
   const files = r.stuck ? `Its folder could not be removed now: delete ${folder} yourself.` : r.kept ? `The files in ${folder} are not as they were added, so they are kept (--discard-edits deletes them).` : 'Its folder is removed.';
   out(`${r.name} is off and has no powers. ${files}`);
+  for (const l of r.reviewers) out(l);
   return r.stuck ? 1 : 0;
 }
 
@@ -407,7 +411,7 @@ export async function cmdHooks({ context = null, trackBranchHere = null, spawnRe
   const branchHere = async () => (trackBranchHere ?? (await import('./settings.mjs')).trackBranchHere)();
   if (SWITCH.includes(args[0]) || FOLDER.includes(args[0]) || PAIR.includes(args[0])) {
     const trackHere = await branchHere();
-    const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), ...(!trackHere && [...PAIR, 'remove'].includes(args[0]) ? { folder: KK.dataFolder() } : {}), trackHere, ...more });
+    const code = await hooksMain(args, { cfg: CONFIG, root: path.resolve(MAIN_TREE), configFile: KK.configFile(), ...(!trackHere && [...PAIR, 'add', 'update', 'remove'].includes(args[0]) ? { folder: KK.dataFolder() } : {}), trackHere, ...more });
     // The first plugin that watches: the background reader starts now, not at the next queue command. queue.mjs does the
     // same after enable. One that already runs, or a plugin that does not watch, starts nothing.
     if (code === 0 && ['add', 'update', 'pair'].includes(args[0])) {

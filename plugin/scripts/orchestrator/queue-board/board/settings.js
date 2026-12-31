@@ -550,7 +550,7 @@ function motionSwitchSync() {
 // merge and push, tidy, private paths, history and undo) and Board & Interface. The ids 'queue', 'project' and 'board'
 // stay; an old remembered id ('checks', 'guards', 'helpers') opens the first tab (settingsTab).
 const SETTINGS_TABS = [
-  { id: 'queue', text: 'Run & Cost', parts: ['models', 'cat:limits', 'cat:load', 'clients', 'autoAccept', 'helpers', 'advReview', 'cat:review', 'cat:scope'] },
+  { id: 'queue', text: 'Run & Cost', parts: ['models', 'taskTypes', 'cat:limits', 'cat:load', 'clients', 'autoAccept', 'helpers', 'advReview', 'cat:review', 'cat:scope'] },
   {
     id: 'quality',
     text: 'Quality & Safety',
@@ -580,6 +580,8 @@ const DIAG_PARTS = ['helperAdd', 'helperRuns', 'modules', 'setup', 'rules'];
 const OWN_PARTS = {
   // Covers no registry row: the model per agent keeps its own row (`models`), and the class keys have none.
   models: { draw: (d) => modelsSection(d) },
+  // The types of the user's own, with the four that are built in (board/taskTypes.js).
+  taskTypes: { covers: (k) => k === 'taskTypes', at: () => 'setting-task-types', draw: (d) => (d.taskTypes ? typesSection(d) : null) },
   undo: { draw: () => undoSection() },
   checks: { covers: (k) => k === 'checksPanel.mode', at: () => 'checks-panel', draw: (d) => checksSwitchSection(d) },
   helpers: { covers: (k) => k === 'helpers', at: () => 'setting-helpers', draw: (d) => helpersSection(d) },
@@ -1564,6 +1566,8 @@ function clientWords(d) {
 const SEARCH_SECTIONS = [
   { part: 'models', id: 'setting-models', title: 'Models', what: 'The model and effort each task type starts with: Standard, Save tokens or Highest quality.',
     keywords: ['model', 'effort', 'thinking', 'opus', 'sonnet', 'haiku', 'save tokens', 'cheaper model', 'quality'], when: (d) => !!d.modelChoices },
+  { part: 'taskTypes', id: 'setting-task-types', title: 'Task types', what: 'Who builds a task, who reviews it and which checks run: the built-in types and your own.',
+    keywords: ['type', 'class', 'reviewer', 'review steps', 'workflow', 'pipeline', 'second model', 'checks'], when: (d) => !!d.taskTypes },
   { part: 'clients', id: 'setting-clients', title: 'Other clients', of: (d) => clientWords(d), when: (d) => !!d.clients },
   { part: 'backup', id: 'setting-backup', title: 'Backup', what: 'A copy of the queue’s data in a private repo or a folder of your own, and how to get it back.',
     keywords: ['backup', 'back up', 'restore', 'lost computer', 'new computer', 'recover', 'copy'], when: () => !!t.data?.backup },

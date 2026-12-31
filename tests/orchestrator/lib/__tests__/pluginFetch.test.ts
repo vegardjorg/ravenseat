@@ -200,6 +200,25 @@ describe('add: look first, then the exact commit (acceptance 1)', () => {
     expect(readConfig(p)).toEqual({ baseBranch: 'main' });
   });
 
+  it('an agent file is read and scanned before the yes, and one in the fetched commit that is not the one shown is refused', async () => {
+    const file = 'agents/sums.md';
+    const agent = (body: string) => ({ [file]: `---\nname: sums\ndescription: Checks sums.\ntools: Read, Bash\n---\n\n${body}\n` });
+    const brings = { ...base, needs: ['types'], reviewers: [file] };
+    const tree = treeOf(brings, agent('Check the sums.'));
+    const p = project();
+    const gh = github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: tree } });
+    const r = await cli(p, ['add', LINK, '--yes'], gh);
+    expect(r.code, r.text).toBe(0);
+    expect(gh.urls()[2]).toBe(`https://raw.githubusercontent.com/acme/slack-merged/${SHA1}/${file}`);
+    expect(r.text).toMatch(/tools: Read, Bash\n +scan: yellow\n[\s\S]* yellow, line 4: unrestricted Bash/);
+
+    const other = project();
+    const swapped = github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: tree }, archives: { [SHA1]: archive(SHA1, treeOf(brings, agent('Check nothing.'))) } });
+    const no = await cli(other, ['add', LINK, '--yes'], swapped);
+    expect(no.text).toMatch(/not the ones you were shown/);
+    expect([no.code, written(other)]).toEqual([1, []]);
+  });
+
   it('an archive of another commit is refused', async () => {
     const p = project();
     const gh = github({ refs: { HEAD: SHA1 }, trees: { [SHA1]: treeOf(base) }, archives: { [SHA1]: archive(SHA2, treeOf(base)) } });

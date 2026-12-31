@@ -2496,8 +2496,65 @@ a.issue-link:hover {
 }
 
 /* Settings > Other clients: an install folder or a config path can be longer than the panel is wide. */
-#setting-clients p {
+#setting-clients p,
+#setting-task-types p {
   overflow-wrap: anywhere;
+}
+
+/* Settings > Task types (board/taskTypes.js): one column of labelled fields, and client, model and effort side by side
+   while there is room for them. */
+.type-form,
+.type-fields,
+.type-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-xs);
+  min-width: 0;
+}
+.type-form,
+.type-fields {
+  gap: var(--distance-md);
+}
+.type-form {
+  margin-top: var(--distance-sm);
+}
+.type-field input,
+.type-field select,
+.type-field textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--distance-xs) var(--distance-md);
+  border: 1px solid var(--color-outline);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-container-lowest);
+  font: inherit;
+  color: inherit;
+}
+.type-field textarea {
+  resize: vertical;
+}
+.type-field [aria-invalid='true'] {
+  border-color: var(--color-error);
+}
+.type-who {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--distance-sm);
+}
+.type-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-sm);
+  min-width: 0;
+  margin: 0;
+  padding: var(--distance-sm) var(--distance-md) var(--distance-md);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-lg);
+}
+.type-step > legend {
+  padding: 0 var(--distance-xs);
+  font-weight: 600;
 }
 
 .setting-explanation,

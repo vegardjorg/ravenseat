@@ -251,6 +251,15 @@ function addTasks(tasks) {
   }
 }
 
+/** Puts the class and the type each new task has in the queue on its row: `add` can choose a type, and that can raise the class. */
+function asStored(added) {
+  const tasks = new Map((read().tasks ?? []).map((o) => [o.id, o]));
+  for (const x of added) {
+    const { class: klass, type } = tasks.get(x.as ?? x.id) ?? {};
+    if (klass) Object.assign(x, { class: klass, ...(type ? { type } : {}) });
+  }
+}
+
 /**
  * What is said of a checked issue that is not made into a task: { id, why, choose, line } or null to go on. got: its text as the
  * source has it now, or null. With --anyway the owner goes past what could not be compared, never past a text that changed.
@@ -343,20 +352,23 @@ async function importItems(ids, { as, dry, json }) {
       const as = IS().taskIdFor(x, used);
       const t = checked ? IA().proposalFor(x, { id: as, project, packages, cli: CLI, anyway: checked.anyway }) : { ...IS().taskFor(x, { id: as, project, direct }), description: note(x) };
       used.add(t.id);
-      added.push({ id, as: t.id, ...(checked ? { flags: IA().flagsOf(x, { packages }) } : {}) });
+      added.push({ id, as: t.id, class: t.class, ...(checked ? { flags: IA().flagsOf(x, { packages }) } : {}) });
       return t;
     });
-    if (!dry) typeLines = addTasks(list).typeMatch;
+    if (!dry) {
+      typeLines = addTasks(list).typeMatch;
+      asStored(added);
+    }
   }
   const imported = new Map([...plans, ...added, ...skipped].map((x) => [x.id, x.as]));
   if (!dry) updateStore((s) => ST().markLinked(s, (x) => imported.get(ST().idOf(x.source, x.key)) ?? null).store);
   if (json) {
-    console.log(JSON.stringify({ ok: !held.length, dry, plans, tasks: added, skipped, sameTitle, suspicious, ...(held.length ? { held } : {}) }));
+    console.log(JSON.stringify({ ok: !held.length, dry, plans, tasks: added, typeMatch: typeLines, skipped, sameTitle, suspicious, ...(held.length ? { held } : {}) }));
     return endHeld(held, json);
   }
   const pre = dry ? 'Would propose' : 'Proposed';
   for (const x of plans) console.log(`${pre} ${x.id} as plan ${x.as} in the Inbox.`);
-  for (const x of added) console.log(`${pre} ${x.id} as task ${x.as}, class K, with no size set. Nothing starts until the owner approves: ${CLI} approve ${x.as} (or the board).`);
+  for (const x of added) console.log(`${pre} ${x.id} as task ${x.as}, class ${x.class}, with no size set. Nothing starts until the owner approves: ${CLI} approve ${x.as} (or the board).`);
   for (const l of typeLines) console.log(`Note: ${l}`);
   for (const x of skipped) console.log(`Skipped ${x.id}: already imported as ${linkedName(x.as, tasks)}.`);
   for (const x of sameTitle) console.log(`Not imported ${x.id}: the same title waits in the Inbox as ${x.plan}. The issue stays open in the list.`);
@@ -500,6 +512,7 @@ async function cmdImport(json) {
         const one = added.find((y) => y.id === x.id);
         if (one) one.status = x.status;
       }
+      asStored(added);
     }
   }
 
@@ -532,14 +545,14 @@ async function cmdImport(json) {
   if (!dry && (plans.length || added.length || skipped.length)) markImportedInStore(repo);
 
   if (json) {
-    console.log(JSON.stringify({ ok: !failed.length && !held.length, dry, repo, plans, tasks: added, skipped, failed, suspicious: lines, bodies, bodyNotes: bodyLines, ...(held.length ? { held } : {}) }));
+    console.log(JSON.stringify({ ok: !failed.length && !held.length, dry, repo, plans, tasks: added, typeMatch: typeLines, skipped, failed, suspicious: lines, bodies, bodyNotes: bodyLines, ...(held.length ? { held } : {}) }));
     if (failed.length) process.exit(1);
     return endHeld(held, json);
   }
   const pre = dry ? 'Would propose' : 'Proposed';
   for (const x of plans) console.log(`${pre} #${x.number} as plan ${x.id} in the Inbox${x.route.label ? ` (label ${x.route.label})` : ''}.`);
   for (const x of added)
-    console.log(`${pre} #${x.number} as task ${x.id}, class ${x.route.class ?? 'K'}${typeWord(x.route)}${x.route.label ? ` (label ${x.route.label})` : ''}${x.status && x.status !== 'proposed' ? ` (status ${x.status})` : ''}.`);
+    console.log(`${pre} #${x.number} as task ${x.id}, class ${x.class ?? x.route.class ?? 'K'}${typeWord({ ...x.route, ...(x.type ? { type: x.type } : {}) })}${x.route.label ? ` (label ${x.route.label})` : ''}${x.status && x.status !== 'proposed' ? ` (status ${x.status})` : ''}.`);
   for (const l of typeLines) console.log(`Note: ${l}`);
   for (const x of skipped) console.log(`Skipped #${x.number}: already imported as ${linkedName(x.as, tasks)}.`);
   for (const l of lines) console.log(l);

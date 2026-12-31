@@ -611,6 +611,25 @@ describe('a task from a checked issue', () => {
     expect(make().out).toMatch(/Skipped #1: already imported/);
     expect(p.queue().tasks).toEqual([t]);
   });
+
+  // e2e-ok: add chooses the type in a process of its own, and the answer of import is what the board reads
+  it('import --json gives the class and the type the task got from add, and the lines of that choice', () => {
+    const p = project({ issues: { poll: { enabled: true } }, taskTypes: { docs: { base: 'D', match: { paths: ['README.md'] } } } });
+    const now = new Date().toISOString();
+    const { textHash } = IC.preparedText({ title: 'Issue number 1', text: 'The text.' });
+    ST.updateStore(p.folder, () => {
+      const s = ST.mergeFetched(ST.emptyStore(), 'github', [{ key: '1', title: 'Issue number 1', labels: [], author: 'someone', createdAt: now, updatedAt: now }], { repo: 'acme/tool', now } as Parameters<typeof ST.mergeFetched>[3]);
+      (s.items as Record<string, Record<string, unknown>>)['github:1'].check = { at: now, commit: p.git(['rev-parse', 'HEAD']), type: 'bug', severity: 'low', suspicious: false, status: 'real', readAll: true, textHash, places: ['README.md:1'], summary: 'The first line is wrong.', task: 'Write the first line again.' };
+      return s;
+    });
+    p.setGh({ issues: [issue(1, { body: 'The text.' })] });
+    const r = p.rs(['issues', 'import', '1', '--as', 'task', '--json']);
+    expect(r.code, r.out).toBe(0);
+    const answer = JSON.parse(r.out.slice(r.out.indexOf('{')));
+    expect(p.queue().tasks[0]).toMatchObject({ type: 'docs', class: 'D' });
+    expect(answer.tasks).toEqual([expect.objectContaining({ class: 'D', type: 'docs' })]);
+    expect(answer.typeMatch).toEqual([expect.stringContaining('docs')]);
+  });
 });
 
 describe('a source the user trusts (issues security-check)', () => {

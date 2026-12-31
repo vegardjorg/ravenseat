@@ -1005,10 +1005,19 @@ const ADVISORY_REVIEWERS = ['reviewer-light'];
 // { round, type, steps, sha?, quiet?, waits?, none? }. `steps` is what the type said when the round started, which a later
 // receive of that round uses again. `sha`: the commit of the task's newest finished delivery, or of its newest PARTIAL one
 // (`partial`) when none was finished (null: not known). An older entry has none. `quiet`: the reviewers of the round that do not block. `waits`: those of ADVISORY_REVIEWERS that do, as steps of the type. `none`: the type asked for nobody.
+// TYPE-REVIEW-NAME-1: a step with a `name` goes by it everywhere a reviewer is told by its role: review_reviewers, `quiet`,
+// the type of a report, the reviewer of an item. Only its agent has the role, so the binding says both (bindingLine).
 
 const stepRounds = (o) => (Array.isArray(o?.review_steps) ? o.review_steps : []);
 /** The entry of one review round, or null. */
 const stepsOf = (o, round) => stepRounds(o).find((x) => x && Number.isInteger(round) && x.round === round && Array.isArray(x.steps)) ?? null;
+/** The roles of the task's steps with a name: an agent of such a role can be the reviewer of a step, not of its role. */
+const stepRoles = (o) => new Set(stepRounds(o).flatMap((x) => (Array.isArray(x?.steps) ? x.steps : [])).filter((s) => s?.name && s.role).map((s) => s.role));
+/** What the binding of this reviewer says besides the commit and the round: { step, role } for a step with a name, else {}. */
+function stepBinding(o, round, type) {
+  const step = stepsOf(o, round)?.steps.find((s) => s?.name === type && s.role);
+  return step ? { step: step.name, role: step.role } : {};
+}
 /** The entry with the commit the merge may take, or null when the newest receive had no reviews of a type. */
 const receivedSteps = (o) => stepRounds(o).findLast((x) => x?.sha !== undefined) ?? null;
 /** The reviewers that do not block in one review round. A round nobody noted has none: then each one blocks. */
@@ -1016,6 +1025,9 @@ const quietIn = (o, round) => {
   const quiet = stepsOf(o, round)?.quiet;
   return Array.isArray(quiet) ? quiet : [];
 };
+
+/** What one of reviewersForTask's rows goes by: the name of its step, else its role. */
+const reviewerName = (x) => x.name ?? x.type;
 
 /**
  * Notes what a delivery's reviewers came from (changes `o`): `typed` is reviewersForTask's ({ type, steps }, empty without
@@ -1030,8 +1042,8 @@ function noteSteps(o, round, typed, reviewers, { sha = null, partial = false } =
   const rest = stepRounds(o)
     .filter((x) => x && x.round !== round)
     .map(({ none: _none, sha: was, partial: _partial, ...x }) => (kept && was !== undefined ? { ...x, sha: was } : x));
-  const quiet = reviewers.filter((x) => x.blocks === false).map((x) => x.type);
-  const waits = reviewers.filter((x) => x.step && x.blocks !== false && ADVISORY_REVIEWERS.includes(x.type)).map((x) => x.type);
+  const quiet = reviewers.filter((x) => x.blocks === false).map(reviewerName);
+  const waits = reviewers.filter((x) => x.step && x.blocks !== false).map(reviewerName).filter((t) => ADVISORY_REVIEWERS.includes(t));
   const entry = typed?.type
     ? [{
         round, type: typed.type, steps: typed.steps, ...at, ...(quiet.length ? { quiet } : {}),
@@ -1071,11 +1083,11 @@ function quietLines(o, reports, { cli = 'ravenseat' } = {}) {
 // for the current review. The round is the one roundOf gives at the receive's review_at (lib/deltaReview.js
 // reviewRecord keeps review_at only while no fix round came), so receive and the gate agree without a new field.
 
-const BINDING_RE = /\bReview binding: commit ([0-9a-f]{40}(?:[0-9a-f]{24})?), review round (\d{1,4})\b/g;
+const BINDING_RE = /\bReview binding: commit ([0-9a-f]{40}(?:[0-9a-f]{24})?), review round (\d{1,4})\b(?:, step ([a-z0-9-]+) as ([a-z0-9-]+))?/g;
 
-/** The line receive adds to a reviewer prompt (cli/merge/receive.mjs). */
-function bindingLine({ sha, round }) {
-  return `Review binding: commit ${sha}, review round ${round} (ravenseat counts your report for this commit and round only; nothing to do for you).`;
+/** The line receive adds to a reviewer prompt (cli/merge/receive.mjs). `step`, `role`: only for a step with a name (stepBinding). */
+function bindingLine({ sha, round, step = null, role = null }) {
+  return `Review binding: commit ${sha}, review round ${round}${step ? `, step ${step} as ${role}` : ''} (ravenseat counts your report for this commit and round only; nothing to do for you).`;
 }
 
 /**
@@ -1094,12 +1106,18 @@ function reviewerMessage(file, binding) {
  * user message can be a SendMessage from any agent, so a track could rebind an old clean report to a new commit by
  * sending a binding line. A reviewer continued for a later round stays unbound (unboundHint says so: start a new one).
  * Pinned by tests/guards/reviewBindingFirstMessage.test.mjs.
- * @returns {{ sha: string, round: number } | null}
+ * @returns {{ sha: string, round: number, step?: string, role?: string } | null}
  */
 function bindingOf(mission) {
-  const found = [...String(mission ?? '').matchAll(BINDING_RE)].map((m) => ({ sha: m[1], round: Number(m[2]) }));
+  const found = [...String(mission ?? '').matchAll(BINDING_RE)].map((m) => ({ sha: m[1], round: Number(m[2]), ...(m[3] ? { step: m[3], role: m[4] } : {}) }));
   if (!found.length) return null;
-  return found.every((b) => b.sha === found[0].sha && b.round === found[0].round) ? found[0] : null;
+  return found.every((b) => ['sha', 'round', 'step', 'role'].every((k) => b[k] === found[0][k])) ? found[0] : null;
+}
+
+/** Whose report an agent of this role gave, as { type, bound }: the step's its binding names. Another role's step counts for nobody. */
+function reporterOf(role, bound) {
+  if (!bound?.step) return { type: role, bound };
+  return bound.role === role ? { type: bound.step, bound } : { type: role, bound: null };
 }
 
 /** The review round a report belongs to: its binding's, else the fix rounds started before it ended (roundOf). */
@@ -1437,7 +1455,7 @@ function unreadHint(gate) {
  * The reviewer reports from a task's agents ({ type, row, text } each, as cli/tracks.mjs taskAgents or the board finds
  * them): one per reviewer transcript with text, with the time of its last done row, the parsed report (null when the
  * answer has no FINDINGS) and the binding in its mission (`bound`, null when none). A type the plugin does not know
- * still counts when receive chose it (a custom helper).
+ * still counts when receive chose it (a custom helper). `type` is the name of the step its binding names, when it has one.
  * `logic` is lib/queueLogic.js (REVIEWER_TYPES, reportFindings, lastAnswer, firstUserMessage), passed in so this file
  * stays free of the transcript readers. Shared by the CLI (cli/reviewItem.mjs) and the board, so both read alike.
  */
@@ -1446,12 +1464,14 @@ function reportsOf(agents, chosen, logic) {
   const known = Array.isArray(logic?.REVIEWER_TYPES) ? logic.REVIEWER_TYPES : [];
   const mission = (text) => (typeof logic?.firstUserMessage === 'function' ? logic.firstUserMessage(text) : null);
   return (agents ?? [])
-    .filter((x) => x?.text && (known.includes(x.type) || want.has(x.type)))
-    .map((x) => ({
-      type: x.type,
+    .filter((x) => x?.text)
+    .map((x) => ({ x, ...reporterOf(x.type, bindingOf(mission(x.text))) }))
+    .filter(({ x, type }) => known.includes(x.type) || want.has(type))
+    .map(({ x, type, bound }) => ({
+      type,
       time: x.row?.time ?? null,
       ...readReport(logic.lastAnswer(x.text, { client: x.row ?? null }), logic),
-      bound: bindingOf(mission(x.text)),
+      bound,
     }));
 }
 
@@ -1465,7 +1485,10 @@ function reportsOf(agents, chosen, logic) {
 // (reviewGate). Only a client the host does not start as its own agent may answer in a file (the caller passes those
 // ids: cli/tracks.mjs fileReportClients); a Claude reviewer's report comes from its transcript only.
 
-/** review-<type>-<client>.md: the type is a reviewer type (lower case, dashes), the client one registered id word. */
+/**
+ * review-<type>-<client>.md: the type is a reviewer type or a step's name (lower case, dashes), the client one registered id
+ * word. The last word is always the client, so a type that holds the name of a client or a role is still read one way.
+ */
 const FILE_REPORT_RE = /^review-([a-z0-9]+(?:-[a-z0-9]+)*)-([a-z0-9]+)\.md$/;
 
 /**
@@ -1484,7 +1507,8 @@ function fileReportName(name, clients) {
  * The reviewer reports in file form, shaped as reportsOf gives them ({ type, time, report, bound }) plus `client` and
  * `file` (the name): `files` are { name, text, time } (time: the file's last write, ISO), read by the caller. A name
  * fileReportName refuses, or a type neither known nor chosen, is left out, as reportsOf leaves out such a transcript.
- * The binding is read from the whole file (two lines that disagree are none, bindingOf). Pure: no file access.
+ * The binding is read from the whole file (two lines that disagree are none, bindingOf, and so is one of another step than
+ * the file's name says). Pure: no file access.
  * REVIEW-COUNT-1: a file with `running` (cli/tracks.mjs reviewFiles) is a first answer its reviewer is writing again. It
  * does not count, and reportItems gives its items only to a caller that may be its last reader (`last`). Its counts stay: a missing
  * review may only warn at the merge, and its HIGH must stop it.
@@ -1504,7 +1528,8 @@ function fileReportsOf(files, chosen, logic, { clients = [] } = {}) {
       const problem = 'it answered in the wrong form, and its second run is still going';
       Object.assign(read, { report: { ...read.report, note: problem }, problem, incomplete: true, running: true });
     }
-    out.push({ type: n.type, time: f.time ?? null, ...read, bound: bindingOf(text), client: n.client, file: f.name });
+    const bound = bindingOf(text);
+    out.push({ type: n.type, time: f.time ?? null, ...read, bound: bound?.step && bound.step !== n.type ? null : bound, client: n.client, file: f.name });
   }
   return out;
 }
@@ -2125,6 +2150,10 @@ module.exports = {
   roundOf,
   reportRound,
   bindingLine,
+  stepBinding,
+  stepRoles,
+  reporterOf,
+  reviewerName,
   reviewerMessage,
   bindingOf,
   gateOf,

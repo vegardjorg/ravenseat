@@ -69,6 +69,8 @@ describe('the type of a new task', () => {
   it('leaves the task as it is, with one line, when the match is invalid or there are no files to go by', () => {
     const invalid = match({ class: 'K', owned_files: ['src/a.js'] }, { taskTypes: { screens: { base: 'D', match: { paths: 'src/**' } } } });
     expect(invalid).toEqual({ type: undefined, class: 'K', lines: ['Task type screens: match.paths must be a list of texts, so it is left out.'] });
+    const misspelled = match({ class: 'K', owned_files: ['src/a.js'] }, { taskTypes: { screens: { base: 'D', match: { path: ['src/**'] } } } });
+    expect(misspelled).toEqual({ type: undefined, class: 'K', lines: ['Task type screens: the field match.path is unknown, so it is left out.'] });
     expect(match({ class: 'K' })).toEqual({ type: undefined, class: 'K', lines: ['T-1: no type chosen; it names no files to go by.'] });
     expect(match({ class: 'K', owned_files: ['README.md'] })).toEqual({ type: undefined, class: 'K', lines: [] });
   });
