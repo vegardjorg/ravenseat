@@ -6,9 +6,9 @@
 //   - Cancel and decline: only a task that is waiting (also on hold or in the batch queue) or proposed. A running,
 //     picked or review task is never cancelled from the board (an agent or a person may be working on it); the board
 //     shows the CLI command instead (cliCancelHint). Declining a proposal is cancelling it with the reason as a remark.
-//   - Edit: value (1-10), content minutes, class, model, effort, client and the description (the short human summary,
-//     lib/taskDescription.js), only for waiting and proposed tasks. The result is checked with queueLogic.validate,
-//     the same check `queue.mjs add` and `edit` run.
+//   - Edit: the fields in EDIT_FIELDS (the description is the short human summary, lib/taskDescription.js), only for
+//     waiting and proposed tasks. The result is checked with queueLogic.validate, the same check `queue.mjs add` and
+//     `edit` run.
 //   - runsWith: the open card's line about the model and effort the task will run with, and where each comes from.
 // =============================================================
 'use strict';
@@ -17,13 +17,16 @@ const L = require('./queueLogic.js');
 const DESC = require('./taskDescription.js');
 const MR = require('./modelRouting.js');
 const { clientErrors, namedClient } = require('./taskFields.js');
+const { isRepoDep } = require('./crossRepo.js');
 
 /** The statuses a task can be cancelled (or declined) from on the board and with `queue.mjs cancel`. */
 const CANCEL_STATUSES = new Set(['waiting', 'proposed']);
 /** The statuses the board's "Edit" form is shown for. */
 const EDIT_STATUSES = new Set(['waiting', 'proposed']);
 /** The fields the "Edit" form sets. */
-const EDIT_FIELDS = ['value', 'content_min', 'class', 'description', 'model', 'effort', 'client', 'type'];
+const EDIT_FIELDS = ['value', 'content_min', 'class', 'description', 'model', 'effort', 'client', 'type', 'title', 'owned_files', 'depends_on'];
+/** The longest title a board form takes. */
+const TITLE_MAX = 160;
 /** The name of a task type from a board form: the types the forms offer (lib/taskTypes.js), and those a task still names. */
 const TYPE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** The task classes (the same list queueLogic.validate checks). */
@@ -39,6 +42,61 @@ const cleanReason = (x) =>
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .trim()
     .slice(0, REASON_MAX);
+
+/** One line of text: control characters out, trimmed, no leading "-" (it would read as a flag). */
+const oneLine = (x) =>
+  String(x ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .replace(/^-+\s*/, '');
+
+/** A title from a board form. */
+function formTitle(x) {
+  const title = oneLine(x);
+  return { title, error: !title ? ['Title is missing'] : title.length > TITLE_MAX ? [`Title is over ${TITLE_MAX} characters`] : [] };
+}
+
+/**
+ * The owned files from a board form: a list, or text split on line breaks and commas (not a comma inside {a,b}).
+ * Repo-relative paths only; `max` is the most the form takes.
+ */
+function formFiles(x, max = Infinity) {
+  const raw = Array.isArray(x) ? x : String(x ?? '').split(/\n|,(?![^{}\n]*\})/);
+  const files = [];
+  const error = [];
+  for (const f of raw.map((y) => String(y ?? '').trim()).filter(Boolean)) {
+    const p = f.replace(/\\/g, '/');
+    if (/[\u0000-\u001f\u007f]/.test(p) || p.startsWith('-') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').includes('..'))
+      error.push(`files: ${f.slice(0, 80)} is not a path inside the project`);
+    else if (!files.includes(p)) files.push(p);
+  }
+  if (files.length > max) error.push(`files: at most ${max}`);
+  return { files, error };
+}
+
+/** The ids of a board form's "Waits on", each once. */
+const formWaits = (x) => [...new Set((Array.isArray(x) ? x : []).map((id) => String(id ?? '').trim()).filter(Boolean))];
+
+/**
+ * One line for each id in "Waits on" that no task has, archived ones counted as tasks. `add` and `edit` take such an id,
+ * and the task would then wait for ever, so the board forms ask here. `own` is the id of the task itself: waiting on that
+ * one is a ring, which the queue refuses in its own words.
+ */
+function unknownWaits(ids, queue, own) {
+  const known = new Set([own, ...(queue?.tasks ?? []).map((o) => o.id), ...Object.keys(queue?.archived ?? {})]);
+  return ids.filter((id) => !known.has(id) && !isRepoDep(id)).map((id) => `waits on: no task in the queue has the id ${id.slice(0, 80)}`);
+}
+
+/**
+ * What the task has now in the fields that are no longer as the Edit form was drawn with (`start`): the form sends whole
+ * lists, so saving over a newer one would drop what someone else added.
+ * @returns {object|null} { title?, owned_files?, depends_on? }, null when nothing moved
+ */
+function movedSince(o, start) {
+  const now = { title: o?.title ?? '', owned_files: o?.owned_files ?? [], depends_on: o?.depends_on ?? [] };
+  const moved = Object.entries(now).filter(([k, v]) => start?.[k] != null && !L.equalValue(v, start[k]));
+  return moved.length ? Object.fromEntries(moved) : null;
+}
 
 /** The remark a cancel writes: "cancelled: <reason>", "declined: <reason>", or just the word without a reason. */
 function cancelRemark(reason, { declined = false } = {}) {
@@ -120,9 +178,9 @@ function shownClient(id, cfg = require('./queueConfig.js').config({ fresh: true 
 }
 
 /**
- * Reads the "Edit" form ({ value, content_min, class, description?, model?, effort?, client?, type? }, strings or numbers) into
+ * Reads the "Edit" form (EDIT_FIELDS, strings or numbers; owned_files is text or a list, depends_on a list of ids) into
  * the fields to change. Only fields that are given are taken; an empty number field is left as it is, an empty
- * description, model, effort or client removes it.
+ * description, model, effort, client or list removes it, and an empty title is refused.
  * @returns {{ error: string[], field: object }}
  */
 function editFields(form) {
@@ -152,6 +210,17 @@ function editFields(form) {
     if (!CLASSES.includes(k)) error.push(`class must be one of ${CLASSES.join(', ')}`);
     else field.class = k;
   }
+  if (Object.hasOwn(f, 'title')) {
+    const x = formTitle(f.title);
+    error.push(...x.error);
+    field.title = x.title;
+  }
+  if (Object.hasOwn(f, 'owned_files')) {
+    const x = formFiles(f.owned_files);
+    error.push(...x.error);
+    field.owned_files = x.files;
+  }
+  if (Object.hasOwn(f, 'depends_on')) field.depends_on = formWaits(f.depends_on);
   // The description is different from the numbers: an EMPTY one is a choice (remove it), so it is taken whenever the
   // form sends the key. The board sends it only when the owner changed it. Trimmed text, or null to remove it.
   if (Object.hasOwn(f, 'description')) {
@@ -224,10 +293,13 @@ function editPlan(queue, id, form) {
   if (!EDIT_STATUSES.has(o.status))
     return { error: [`${id} is ${o.status}; only waiting and proposed tasks can be edited on the board`] };
   const r = editFields(form);
-  if (r.error.length) return { error: r.error };
+  // An id the task already waits on is not asked about: an older task can name one that is gone.
+  const waits = (r.field.depends_on ?? []).filter((x) => !(o.depends_on ?? []).includes(x));
+  const error = [...r.error, ...unknownWaits(waits, queue, id)];
+  if (error.length) return { error };
   const field = {};
   // The client is compared by what the task names (also with the old alias `runner`), as the form shows it.
-  const now = { ...o, client: shownClient(namedClient(o)) };
+  const now = { ...o, client: shownClient(namedClient(o)), owned_files: o.owned_files ?? [], depends_on: o.depends_on ?? [] };
   for (const [k, v] of Object.entries(r.field)) if (!L.equalValue(now[k], v)) field[k] = v;
   // With another type the class counts also when it is the one the task has: left out, the type would bring its own.
   if (field.type && r.field.class) field.class = r.field.class;
@@ -249,6 +321,11 @@ module.exports = {
   EDIT_STATUSES,
   EDIT_FIELDS,
   TYPE_NAME,
+  formTitle,
+  formFiles,
+  formWaits,
+  unknownWaits,
+  movedSince,
   clientValue,
   shownClient,
   CLASSES,

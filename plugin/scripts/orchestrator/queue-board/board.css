@@ -1758,6 +1758,54 @@ a.issue-link:hover {
   flex: 1 1 120px;
 }
 
+.actions .task-edit .field-wide,
+.actions .task-edit .waits {
+  flex-basis: 100%;
+}
+
+.actions .task-edit [aria-invalid='true'],
+.add-task [aria-invalid='true'] {
+  border-color: var(--color-error);
+}
+
+.actions .task-edit-error {
+  color: var(--color-error);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+/* "Waits on" in Add task and Edit: the tasks that match, and the chosen ones with Remove. */
+.waits-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--distance-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.waits-list[hidden] {
+  display: none;
+}
+
+.waits-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--distance-sm);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.waits-list .option-item {
+  min-height: 44px;
+}
+
+.waits-list .button-small {
+  flex: none;
+  min-height: 44px;
+}
+
 .actions .task-edit select {
   min-height: 44px;
   padding: var(--distance-sm) var(--distance-md);
@@ -4912,7 +4960,12 @@ body.with-option-line .board {
   color: var(--color-on-surface-variant);
 }
 
+.add-task textarea {
+  resize: vertical;
+}
+
 .bulk input,
+.add-task textarea,
 .bulk select {
   min-height: 44px;
   padding: var(--distance-sm) var(--distance-md);

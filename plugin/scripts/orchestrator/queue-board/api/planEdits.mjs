@@ -26,7 +26,8 @@ const P = require('../../lib/queuePlan.js');
 const PRIVACY = require('../../lib/queuePlanView.js');
 const PROPOSALS = require('../../lib/planProposal.js');
 const QARCH = require('../../lib/queueArchive.js');
-const { clientValue, TYPE_NAME } = require('../../lib/queueTaskEdit.js');
+const { clientValue, formFiles, formTitle, formWaits, unknownWaits, TYPE_NAME } = require('../../lib/queueTaskEdit.js');
+const { readQueueOrEmpty } = require('../../lib/stateFile.js');
 
 // ---- Quick capture ("+ New plan", P6 of the Plans rework) ----------------------------------------------------
 // POST /api/plan-capture { title, text? }. Saved at once, without a preview: a capture only adds an entry to the Inbox
@@ -224,31 +225,8 @@ const PLAN_ID = /^PL-[A-Za-z0-9ÆØÅæøå-]{1,60}$/;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const DOMAIN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 const TASK_CLASSES = ['K', 'D', 'D+', 'U'];
-const TITLE_MAX = 160;
 const MISSION_MAX = 20000;
 const FILES_MAX = 50;
-
-/** One line of text: control characters out, trimmed, no leading "-" (it would read as a flag). */
-const oneLine = (x) =>
-  String(x ?? '')
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .trim()
-    .replace(/^-+\s*/, '');
-
-/** The owned files from the form: a list, or text split on commas and line breaks. Repo-relative paths only. */
-function formFiles(x) {
-  const raw = Array.isArray(x) ? x : String(x ?? '').split(/[,\n]/);
-  const files = [];
-  const error = [];
-  for (const f of raw.map((y) => String(y ?? '').trim()).filter(Boolean)) {
-    const p = f.replace(/\\/g, '/');
-    if (/[\u0000-\u001f\u007f]/.test(p) || p.startsWith('-') || p.startsWith('/') || /^[A-Za-z]:/.test(p) || p.split('/').includes('..'))
-      error.push(`files: ${f.slice(0, 80)} is not a path inside the project`);
-    else if (!files.includes(p)) files.push(p);
-  }
-  if (files.length > FILES_MAX) error.push(`files: at most ${FILES_MAX}`);
-  return { files, error };
-}
 
 /**
  * The checked call for POST /api/plan-to-task (pure, exported for the tests): the task to add and the queue.mjs
@@ -266,9 +244,8 @@ export function planToTaskCall(b) {
   if (project && !DOMAIN.test(project)) error.push('Project: one short word (letters, digits, dot, dash or underscore)');
   const id = String(form.id ?? '').trim();
   if (!TASK_ID.test(id)) error.push('Id: letters, digits, dot, dash or underscore, up to 41, starting with a letter or digit');
-  const title = oneLine(form.title);
-  if (!title) error.push('Title is missing');
-  else if (title.length > TITLE_MAX) error.push(`Title is over ${TITLE_MAX} characters`);
+  const { title, error: titleError } = formTitle(form.title);
+  error.push(...titleError);
   const cls = String(form.class ?? 'K');
   if (!TASK_CLASSES.includes(cls)) error.push(`Class must be one of ${TASK_CLASSES.join(', ')}`);
   const domain = String(form.domain ?? '').trim();
@@ -279,8 +256,9 @@ export function planToTaskCall(b) {
     .trim();
   if (!mission) error.push('Mission is missing');
   else if (mission.length > MISSION_MAX) error.push(`Mission is over ${MISSION_MAX} characters`);
-  const f = formFiles(form.files);
+  const f = formFiles(form.files, FILES_MAX);
   error.push(...f.error);
+  const waits = formWaits(form.depends_on);
   const client = clientValue(form.client);
   error.push(...client.error);
   // A task with a type (lib/taskTypes.js) gets its class from the type when the form sends none; `add` settles it.
@@ -288,7 +266,7 @@ export function planToTaskCall(b) {
   if (type && !TYPE_NAME.test(type)) error.push('Task type: the name of a type (Settings > Task types)');
   if (b?.dry !== true && !expectValid(b?.expect)) error.push('invalid expect');
   if (error.length) return { error };
-  const task = { id, title, ...(type ? { type } : {}), ...(type && form.class == null ? {} : { class: cls }), domain, mission, owned_files: f.files, ...(project ? { project } : {}), ...(client.value ? { client: client.value } : {}) };
+  const task = { id, title, ...(type ? { type } : {}), ...(type && form.class == null ? {} : { class: cls }), domain, mission, owned_files: f.files, ...(waits.length ? { depends_on: waits } : {}), ...(project ? { project } : {}), ...(client.value ? { client: client.value } : {}) };
   const expect = b.dry === true || b.expect == null ? null : String(b.expect);
   const args = (file) => [
     'add',
@@ -314,6 +292,10 @@ async function planToTask(ctx, b) {
   if (withPlan && !FEATURES.plans) return no('The Plans room is off (features.plans in queue.config.json).', 403);
   const c = planToTaskCall(b);
   if (c.error.length) return no(c.error.join('\n'));
+  const unknown = c.task.depends_on ? unknownWaits(c.task.depends_on, readQueueOrEmpty(ctx.FILE), c.task.id) : [];
+  if (unknown.length) return no(unknown.join('\n'));
+  // The rules `add` prints under a refusal are for the one who writes a task by hand.
+  const refusal = (r) => errorText(r, 'ravenseat add failed').split('\nQUEUE RULES (add)')[0];
   const forPlan = c.plan ? ` for ${c.plan}` : '';
   const tmp = path.join(tmpDir(), `queue-board-${process.pid}-${crypto.randomUUID()}.json`);
   fs.writeFileSync(tmp, JSON.stringify(c.task));
@@ -336,7 +318,7 @@ async function planToTask(ctx, b) {
               error: [],
               can: true,
             }
-          : { ok: true, dry: true, changed: null, added: [], tasks: [], warnings: [], error: [errorText(r, 'ravenseat add failed')], can: false },
+          : { ok: true, dry: true, changed: null, added: [], tasks: [], warnings: [], error: [refusal(r)], can: false },
       };
     }
     ctx.clearQuick?.();
@@ -350,7 +332,7 @@ async function planToTask(ctx, b) {
           outdated,
           message: outdated
             ? 'The queue has changed since the preview. Preview again.'
-            : errorText(r, 'ravenseat add failed'),
+            : refusal(r),
         },
       };
     }
@@ -364,12 +346,14 @@ async function planToTask(ctx, b) {
         id: c.task.id,
         plan: c.plan,
         status,
-        message:
+        message: [
           status === 'proposed'
             ? `Added ${c.task.id}${forPlan} as a proposed task. It starts when approved (Approve on the board, or ravenseat approve ${c.task.id}).`
             : c.plan
               ? `Added ${c.task.id}${forPlan}; your auto-accept rules approved it, so it waits in the queue.`
               : `Added ${c.task.id}; it waits in the queue.`,
+          ...(r.data.parkedDependency ?? []), // it waits on a task that is on hold
+        ].join(' '),
       },
     };
   } finally {

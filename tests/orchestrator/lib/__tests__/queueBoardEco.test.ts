@@ -355,12 +355,31 @@ describe('Add task: an error is tied to its field (cicd-RV91)', () => {
   }
 
   describe('invalidFields', () => {
-    it('a Title line marks the title, a Project line the project, any other line no field', () => {
-      expect(T.invalidFields(['Title is missing.'])).toEqual({ title: true, project: false });
-      expect(T.invalidFields(['Project: one short word (letters, digits, dot, dash or underscore).'])).toEqual({ title: false, project: true });
-      expect(T.invalidFields(['The board does not answer.'])).toEqual({ title: false, project: false });
-      expect(T.invalidFields(null)).toEqual({ title: false, project: false });
+    it.each([
+      [['Title is missing.'], ['title']],
+      [['Project: one short word (letters, digits, dot, dash or underscore).'], ['project']],
+      [['Not added.\nfiles: ../x is not a path inside the project\nwaits on: no task in the queue has the id X'], ['files', 'waits']],
+      [['Nothing added:\n  A: owned_files src/a.js is a hotspot'], ['files']],
+      [['Nothing added: depends_on would create a cycle: A -> A'], ['waits']],
+      [['The board does not answer.'], []],
+      [null, []],
+    ])('%j marks %j', (errors, fields) => {
+      const bad = T.invalidFields(errors);
+      expect(Object.keys(bad).filter((name) => bad[name])).toEqual(fields);
     });
+  });
+
+  it('waitsMatches: every word in the id or the title, open tasks only, an id that starts with the text first', () => {
+    const tasks = [
+      { id: 'UI-1', title: 'Log in page', status: 'waiting' },
+      { id: 'LOG-2', title: 'Rotate', status: 'running' },
+      { id: 'LOG-3', title: 'Old', status: 'done' },
+    ];
+    const ids = (text: string, without?: string[]) => T.waitsMatches(tasks, text, without).map((k: Any) => k.id);
+    expect(ids('log')).toEqual(['LOG-2', 'UI-1']);
+    expect(ids('PAGE log')).toEqual(['UI-1']);
+    expect(ids('log', ['LOG-2'])).toEqual(['UI-1']);
+    expect(ids('  ')).toEqual([]);
   });
 
   describe('the form ties an error to its field', () => {

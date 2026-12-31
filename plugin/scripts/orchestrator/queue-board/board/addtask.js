@@ -1,8 +1,8 @@
 // board/addtask.js: "Add task" in the board's top bar (ECO-6, owner 17.12).
 //
 // The board could edit a task but not make one (only a plan entry's "Add to queue" could). This is one button beside
-// the search that opens a small form: title, description and an optional project (and, when another coding client is
-// installed or used, the client, with the class for that client's task; CLIENTS-UI-1). It writes through the same server
+// the search that opens a small form: title, description, project, files and what it waits on (and, when another coding
+// client is installed or used, the client, with the class for that client's task). It writes through the same server
 // action as the plan's Add to queue dialog (POST /api/plan-to-task, api/planEdits.mjs), only without a plan: first the
 // dry run (`ravenseat add --dry`, every check, nothing written), then the save with `expect` = the queue's version from
 // that dry run. So it is no new write path. Unlike a plan entry's task (a proposal), this is the owner's own action on
@@ -12,7 +12,7 @@
 // or the form's reasons in a list, the form kept), done (the dialog closes, the board's message line says what was added).
 //
 // A classic script in the board's shared scope, so everything is inside this function: window.QueueAddTask is the one
-// name it adds (the tests use create() with their own post()).
+// name it adds (the tests use create() with their own post()). Its waitsOn and invalidFields serve the Edit form too.
 (function (root) {
   'use strict';
   if (!root) return;
@@ -51,12 +51,17 @@
   const ERROR_ID = 'add-task-error';
 
   /**
-   * Which fields the error lines are about (pure): a line that starts with "Title" marks the title, "Project" the
-   * project. A server line about neither marks no field (it still shows in the list).
+   * Which fields the errors are about (pure), by the word a line starts with, or by the queue's own name for the field
+   * (owned_files, depends_on). An error about none of them marks no field (it still shows in the list).
    */
   function invalidFields(errors) {
-    const lines = (Array.isArray(errors) ? errors : []).map(String);
-    return { title: lines.some((x) => /^title\b/i.test(x)), project: lines.some((x) => /^project\b/i.test(x)) };
+    const text = (Array.isArray(errors) ? errors : []).map(String).join('\n');
+    return {
+      title: /^title\b/im.test(text),
+      project: /^project\b/im.test(text),
+      files: /^files\b|\bowned_files\b/im.test(text),
+      waits: /^waits on\b|\bdepends_on\b/im.test(text),
+    };
   }
 
   /**
@@ -81,7 +86,8 @@
         ...(project ? { project } : {}),
         ...(client ? { client } : {}),
         mission: description || title,
-        files: '',
+        files: String(field?.files ?? ''),
+        ...(field?.waits?.length ? { depends_on: [...field.waits] } : {}),
       },
       ...extra,
     };
@@ -100,9 +106,130 @@
     return e;
   }
 
+  /** How many tasks the "Waits on" search shows. */
+  const WAITS_SHOWN = 8;
+
+  /** The open tasks whose id or title has every word of the search (pure), an id that starts with it first. */
+  function waitsMatches(tasks, text, without = []) {
+    const words = String(text ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const starts = (k) => String(k.id).toLowerCase().startsWith(words[0]);
+    return tasks
+      .filter((k) => k?.id && !without.includes(k.id) && !['done', 'cancelled'].includes(k.status))
+      .filter((k) => words.every((w) => `${k.id} ${k.title ?? ''}`.toLowerCase().includes(w)))
+      .sort((a, b) => starts(b) - starts(a));
+  }
+
+  /**
+   * The "Waits on" choice of Add task and Edit: a search, the tasks that match as buttons, and the chosen ones with
+   * Remove. Enter takes the first match, Esc empties the search. `o`: id, value (ids), text (what the search has),
+   * tasks() (cards: id, title, status), self (the task itself), changed(ids, text).
+   * value() has a text left in the search as an id, so the server says so when no task has it.
+   */
+  function waitsOn(o) {
+    const doc = o.document ?? root.document;
+    const tasks = () => o.tasks?.() ?? [];
+    let chosen = [...(o.value ?? [])];
+    let locked = false;
+    const helpId = `${o.id}-help`;
+    const search = mk(doc, 'input', { id: o.id, type: 'text', autocomplete: 'off', 'aria-describedby': helpId });
+    search.value = o.text ?? '';
+    const status = mk(doc, 'p', { class: 'field-help waits-status', 'aria-live': 'polite' });
+    const found = mk(doc, 'ul', { class: 'waits-list', 'aria-label': 'Tasks that match' });
+    const list = mk(doc, 'ul', { class: 'waits-list', 'aria-label': 'Waits on' });
+    const typed = () => search.value.trim();
+    const matches = () => waitsMatches(tasks(), typed(), [o.self, ...chosen]);
+    const named = (id) => tasks().find((k) => String(k?.id).toLowerCase() === id.toLowerCase());
+
+    function draw(said) {
+      const hits = matches();
+      found.replaceChildren(
+        ...hits.slice(0, WAITS_SHOWN).map((k) =>
+          mk(doc, 'li', {}, mk(doc, 'button', { type: 'button', class: 'option-item', disabled: locked, text: `${k.id} ${k.title ?? ''}`.trim(), onclick: () => take(k.id) })),
+        ),
+      );
+      found.hidden = !hits.length;
+      list.replaceChildren(
+        ...chosen.map((id) =>
+          mk(
+            doc,
+            'li',
+            {},
+            mk(doc, 'span', { text: `${id} ${named(id)?.title ?? '(not on the board)'}` }),
+            mk(doc, 'button', { type: 'button', class: 'button button-outline button-small', disabled: locked, text: 'Remove', 'aria-label': `Remove ${id}`, onclick: () => drop(id) }),
+          ),
+        ),
+      );
+      list.hidden = !chosen.length;
+      const more = hits.length > WAITS_SHOWN ? `, the first ${WAITS_SHOWN} shown` : '';
+      status.textContent = said ?? (!typed() ? '' : hits.length ? `${hits.length} open ${hits.length === 1 ? 'task matches' : 'tasks match'}${more}.` : 'No open task matches.');
+    }
+    function changed(said) {
+      draw(said);
+      o.changed?.([...chosen], search.value);
+    }
+    function take(id) {
+      chosen.push(id);
+      search.value = '';
+      changed(`Waits on ${id}.`);
+      search.focus();
+    }
+    function drop(id) {
+      chosen = chosen.filter((x) => x !== id);
+      changed(`${id} removed.`);
+      search.focus();
+    }
+    search.addEventListener('input', () => changed());
+    search.addEventListener('keydown', (e) => {
+      if (!typed() || !['Enter', 'Escape'].includes(e.key)) return;
+      e.preventDefault(); // Enter would send the form
+      e.stopPropagation(); // Esc would close it
+      if (e.key === 'Escape') {
+        search.value = '';
+        changed();
+        return;
+      }
+      const hits = matches();
+      const first = hits.find((k) => k.id.toLowerCase() === typed().toLowerCase()) ?? hits[0];
+      if (first) take(first.id);
+    });
+    draw();
+    return {
+      field: mk(
+        doc,
+        'div',
+        { class: 'field waits' },
+        mk(doc, 'label', { for: o.id, text: 'Waits on (optional)' }),
+        search,
+        mk(doc, 'p', { id: helpId, class: 'field-help', text: 'Search by id or title. The task starts when these are done.' }),
+        status,
+        found,
+        list,
+      ),
+      control: search,
+      value: () => (typed() ? [...new Set([...chosen, named(typed())?.id ?? typed()])] : [...chosen]),
+      lock(on) {
+        if (locked === on) return;
+        locked = on;
+        search.disabled = on;
+        draw();
+      },
+    };
+  }
+
+  /** Marks a field invalid and points it at the errors, or takes that away; its help text stays. */
+  function markInvalid(control, on, errorId, helpId = null) {
+    if (on) control.setAttribute('aria-invalid', 'true');
+    else control.removeAttribute?.('aria-invalid');
+    const describedBy = [helpId, on ? errorId : null].filter(Boolean).join(' ');
+    if (describedBy) control.setAttribute('aria-describedby', describedBy);
+    else control.removeAttribute?.('aria-describedby');
+  }
+
   /**
    * The form. `o.post(path, body)` resolves the server's answer or throws an Error with `.answer` (board/api.js api()).
-   * `o.ids()` and `o.projects()` give the queue's task ids (for a free id) and projects (the suggestions). `o.done(answer)`
+   * `o.ids()` and `o.projects()` give the queue's task ids (for a free id) and projects (the suggestions), `o.tasks()`
+   * the cards for "Waits on". `o.done(answer)`
    * runs after a save. `o.clientField(options)` makes the client choice (board/clients.js) and `o.classes` are the
    * classes offered with another client; without them the form has neither. `o.typeField(options)` makes the choice of a
    * task type (board/taskTypes.js), null when there is none to choose. Returns { el, state(), submit(), field }.
@@ -117,6 +244,8 @@
     const listId = 'add-task-projects';
     const project = mk(doc, 'input', { id: 'add-task-project', type: 'text', list: listId, autocomplete: 'off', 'aria-describedby': 'add-task-project-help' });
     const list = mk(doc, 'datalist', { id: listId });
+    const files = mk(doc, 'textarea', { id: 'add-task-files', rows: '3', spellcheck: 'false', 'aria-describedby': 'add-task-files-help' });
+    const waits = waitsOn({ document: doc, id: 'add-task-waits', tasks: o.tasks, changed: () => fromInputs() });
     const errorBox = mk(doc, 'ul', { id: ERROR_ID, class: 'guard-list bulk-stop add-task-error', role: 'alert', hidden: true });
     const hint = mk(doc, 'p', { class: 'field-help add-task-hint', 'aria-live': 'polite', tabindex: '-1' });
     const add = mk(doc, 'button', { type: 'submit', class: 'button button-filled add-task-save' });
@@ -179,6 +308,8 @@
       row('Description (optional)', description),
       row('Project (optional)', project, 'One short word; empty is no project.'),
       list,
+      row('Files it may change (optional)', files, 'One path per line. A folder ends with a slash.'),
+      waits.field,
       type?.field,
       ...(client ? [client.field, klassRow] : []),
       errorBox,
@@ -193,7 +324,8 @@
       const v = view(f.state());
       const was = shown;
       shown = f.state().phase;
-      for (const c of [title, description, project, klass]) c.disabled = v.locked;
+      for (const c of [title, description, project, files, klass]) c.disabled = v.locked;
+      waits.lock(v.locked);
       client?.lock(v.locked);
       if (type) type.select.disabled = v.locked;
       add.disabled = v.addDisabled;
@@ -205,23 +337,27 @@
       // cicd-RV91 L2: the field an error is about is marked invalid and points at the error list, so a screen reader
       // names the field with the error.
       const bad = invalidFields(v.error);
-      for (const [name, control, help] of [['title', title, null], ['project', project, 'add-task-project-help']]) {
-        if (bad[name]) control.setAttribute('aria-invalid', 'true');
-        else control.removeAttribute?.('aria-invalid');
-        const describedBy = [help, bad[name] ? ERROR_ID : null].filter(Boolean).join(' ');
-        if (describedBy) control.setAttribute('aria-describedby', describedBy);
-        else control.removeAttribute?.('aria-describedby');
-      }
+      const controls = { title, project, files, waits: waits.control };
+      for (const [name, control] of Object.entries(controls)) markInvalid(control, bad[name], ERROR_ID, name === 'title' ? null : `add-task-${name}-help`);
       // The fields are disabled while saving, which drops the focus out of the dialog (Esc and the focus trap would
-      // stop working): the hint line holds it while saving, and the title gets it back after a failed save.
+      // stop working): the hint line holds it while saving. A failed save gives it to the field that is wrong, or the title.
       const to = focusAfter(was, shown);
       if (to === 'hint') hint.focus();
-      else if (to === 'title') title.focus();
+      else if (to === 'title') (controls[Object.keys(controls).find((name) => bad[name])] ?? title).focus();
     }
 
     const fromInputs = () =>
-      f.input({ title: title.value, description: description.value, project: project.value, client: client?.value(), class: klass.value, type: typed });
-    for (const c of [title, description, project]) c.addEventListener('input', fromInputs);
+      f.input({
+        title: title.value,
+        description: description.value,
+        project: project.value,
+        files: files.value,
+        waits: waits.value(),
+        client: client?.value(),
+        class: klass.value,
+        type: typed,
+      });
+    for (const c of [title, description, project, files]) c.addEventListener('input', fromInputs);
 
     const submit = () => {
       fromInputs();
@@ -235,7 +371,7 @@
     // The project suggestions: the projects the queue already has.
     list.replaceChildren(...projectList(projects()).map((p) => mk(doc, 'option', { value: p })));
     draw();
-    return { el, submit, state: f.state, title, description, project };
+    return { el, submit, state: f.state, title, description, project, files, waits };
   }
 
   /** The queue's projects for the suggestions: each once, sorted. */
@@ -275,12 +411,12 @@
    */
   function flow(o = {}) {
     const ids = () => (typeof o.ids === 'function' ? o.ids() : []);
-    const s = { phase: 'empty', error: [], field: { title: '', description: '', project: '', client: '', class: '', type: '' } };
+    const s = { phase: 'empty', error: [], field: { title: '', description: '', project: '', files: '', waits: [], client: '', class: '', type: '' } };
     const changed = () => o.changed?.();
     const state = () => ({ phase: s.phase, error: [...s.error], field: { ...s.field } });
 
     function input(field) {
-      for (const k of Object.keys(s.field)) s.field[k] = String(field?.[k] ?? '');
+      for (const k of Object.keys(s.field)) s.field[k] = k === 'waits' ? [...(field?.waits ?? [])] : String(field?.[k] ?? '');
       if (s.phase !== 'saving') {
         s.phase = s.field.title.trim() ? 'ready' : 'empty';
         s.error = [];
@@ -377,6 +513,7 @@
       post: (p, b) => api(p, b),
       ids: () => tasks().map((k) => k?.id).filter(Boolean),
       projects: () => tasks().map((k) => k?.project).filter(Boolean),
+      tasks,
       typeField, // board/taskTypes.js
       clientField, // board/clients.js; the classes are board/edit.js's
       classes: TASK_CLASSES.map((c) => ({ value: c, text: `${c} ${TASK_CLASS_NAMES[c]}` })),
@@ -410,6 +547,6 @@
     return button;
   }
 
-  root.QueueAddTask = Object.freeze({ suggestId, localErrors, invalidFields, body, view, focusAfter, flow, projectList, create, open, close, mount });
+  root.QueueAddTask = Object.freeze({ suggestId, localErrors, invalidFields, body, view, focusAfter, flow, projectList, waitsMatches, waitsOn, markInvalid, create, open, close, mount });
   mount();
 })(typeof window !== 'undefined' ? window : null);

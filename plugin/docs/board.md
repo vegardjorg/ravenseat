@@ -407,13 +407,21 @@ card (unless the closing click put focus somewhere else, which is kept). On a na
 a scrim; a click on the scrim closes it, except while a form in it has unsaved changes. A new
 value in the gear reaches an open board on its next refresh, also while the panel is open.
 
+**Add task.** The button beside the search adds a waiting task: a title, and if you like a description, a project, the
+files it may change and what it waits on. **Files it may change** takes one path per line; a folder ends with a slash.
+**Waits on** takes more than one task: type a part of an id or a title and press the task, or Enter for the first match;
+**Remove** takes one off again. A path outside the project, an id no task has and a ring (two tasks that wait on each
+other) are refused in the form, at the field, and nothing is written.
+
 **Cancel, decline and edit.** For a waiting task (also on hold or in the batch queue) the detail panel has **Edit**
-(value 1-10, content minutes and class, checked like `ravenseat add` / `ravenseat edit`) and **Cancel task**; for a proposal it has
+(title, description, files, waits on, value 1-10, content minutes, class, client, model and effort, checked like
+`ravenseat add` / `ravenseat edit`) and **Cancel task**; for a proposal it has
 **Edit** and **Decline**. Cancel and decline ask first, with an optional one-line reason, and run `ravenseat cancel <id>
 --remark "cancelled: …"` or `"declined: …"` (the same result as `ravenseat set <id> cancelled --remark …`, but logged).
 Edit runs `ravenseat edit <id> --json '{…}'`. All three go through `/api/task-edit` and give **Undo** for 30 seconds. The
 new value shows at once, with "Saving …" on the card and in the panel until the save is done. A refused save puts the old
-value back, says why, and keeps what you wrote for the form. A running, picked or
+value back, says why, and keeps what you wrote for the form. If the title, files or waits on changed while the form was
+open, the form says what they are now, and your next save replaces them. A running, picked or
 review task is never cancelled from the board, since an agent or a person may be working on it: the panel shows `ravenseat set <id> cancelled --remark "<why>"` instead. In **Decisions** each proposal has
 **Decline** next to **Approve**; it asks for an optional reason first.
 
@@ -926,7 +934,7 @@ tab it can, but there it gets no data from the board. The plugin's own script st
 ## Empty queue
 
 When the queue has no task that is not done or cancelled, Flat and Project lanes show a first-run card instead of
-empty columns: 1. add work (say "add to the queue" in Claude Code, or `ravenseat add --file`), 2. start the queue with
+empty columns: 1. add work (the **Add task** button, say "add to the queue" in Claude Code, or `ravenseat add --file`), 2. start the queue with
 `/ravenseat:queue`, 3. answer questions in **Decisions** (the tab at the top with the count), plus a link to the help.
 A queue that has never had a task also offers the demo board above it (see Demo mode).
 
