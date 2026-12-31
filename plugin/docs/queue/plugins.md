@@ -100,7 +100,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
-| `ntfy` | `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: how many questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
+| `ntfy` | `queue.idle`, `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: that the queue is idle, how many new questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
 | `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
 | `discord` | `queue.idle`, `question.opened`, `question.answered` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
@@ -457,27 +457,27 @@ message, with a number or your own words, and that is your answer. Make your own
 
 ### ntfy
 
-`ntfy` sends a ping to your phone when a question waits on you. Install the ntfy app, subscribe to a topic with a long random name, and set
+`ntfy` sends a ping to your phone when a question waits on you and when the queue is idle. Install the ntfy app, subscribe to a topic with a long random name, and set
 `NTFY_TOPIC` to that name, or to the https URL of a topic on your own server, as an environment variable for your user. Open a new terminal
 and run `ravenseat plugins enable ntfy`. A password manager can make the name: 30 letters and numbers, no other signs.
 
 - **One way.** An ntfy message does not say who sent it, so nothing is read from the topic. Answer on the board.
-- **The ping only says how many questions wait**, at most once an hour. That is all that is sent unless you ask for more.
+- **The ping only says how many new questions wait**, a few seconds after they came. Many at once give one ping, and no question is counted in two. The first ping can have the number of all that wait. When the queue is idle you get one ping, without a number. That is all that is sent unless you ask for more.
 - `NTFY_QUESTION_TEXT=on` sends each new question as a ping of its own instead: its text, its choices and the recommendation. **Anyone who
   knows the name of a public topic can read it**, and send false messages to it. On ntfy.sh a topic is public unless you reserve it with a
   paid plan, a message is kept for about 12 hours, and it also passes through Google's Firebase on its way to the phone.
 - **`NTFY_QUESTION_TEXT` on or off counts only after you [restart the background reader](#restart-the-background-reader)**, which sends the
   texts. Turned on, you get counts until then, and the first question can give both a count and its text. Turned off, the texts still come
-  until then, and the first count can be missing. To stop the texts at once, run `ravenseat plugins disable ntfy`.
+  until then. To stop the texts at once, run `ravenseat plugins disable ntfy`.
 - For a topic with a password, add ntfy's `?auth=` to the URL. The log of that server can then hold the whole address, so use a token that
   can only write to this topic. With your own server, an iPhone gets quick pings only when `upstream-base-url` is set on it.
 - A long question is cut, and says so. The choices are always shown whole.
-- When ntfy is down or asks to wait, the text comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
+- When ntfy is down or asks to wait, the text or the count comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
   When a text still waits after three tries, a count is sent. Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's
   name is never written there, only a hash of its address.
 - **It replaces `ntfy-owner-needed`**, which still works. With both on, `ravenseat plugins` warns you.
-- `ravenseat plugins test ntfy` sends a real ping with a count. With the texts on, it sends nothing once the background reader sends them:
-  let the queue ask you a question instead. Before the reader's first events, or when a text still waits after three tries, it sends a count.
+- `ravenseat plugins test ntfy` sends a real ping that the queue is idle. `ravenseat hooks test owner.needed` sends a count only before the
+  background reader's first events, when it has another topic, or when something still waits after three tries.
 - Not yet tried against the real ntfy.
 
 ## Before you turn one on
@@ -526,7 +526,7 @@ A test of these runs in the project's main folder, not in a new worktree.
 | `standup-note` | nothing | writes task ids and titles to a local file | local | `test` writes a line for `SAMPLE-1` in today's file |
 | `notify-sound` | a sound device | plays a sound | local | `test` plays it |
 | `ntfy-owner-needed`, `notify-discord`, `slack-queue-idle` | an ntfy topic or a webhook address | sends a count to ntfy, Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
-| `ntfy` | an ntfy topic | sends a count. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping**; see [ntfy](#ntfy) for when it does not |
+| `ntfy` | an ntfy topic | sends a count, and that the queue is idle. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping** |
 
 ### Answers from your phone
 
