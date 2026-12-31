@@ -28,6 +28,8 @@ const TE = require('../../../../plugin/scripts/orchestrator/lib/queueTaskEdit.js
   cliCancelHint: (o: Task) => string | null;
   editFields: (form: unknown) => { error: string[]; field: Record<string, unknown> };
   editPlan: (queue: unknown, id: string, form: unknown) => { error: string[]; field?: Record<string, unknown> };
+  formFiles: (x: unknown, max?: number) => { files: string[]; error: string[] };
+  movedSince: (o: Task, start: unknown) => Record<string, unknown> | null;
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const L = require('../../../../plugin/scripts/orchestrator/lib/queueLogic.js') as {
@@ -329,6 +331,33 @@ describe('the rules (pure)', () => {
     expect(TE.editPlan(queue, 'X', { value: '7' }).error[0]).toMatch(/unknown task X/);
     // The same check as add/edit: a task without a title is refused.
     expect(TE.editPlan(queue, 'B', { value: '7' }).error).toContain('title missing');
+  });
+
+  it('formFiles: lines and commas part the paths, not the commas of a {a,b} pattern', () => {
+    expect(TE.formFiles('src/{a,b}.js, lib/\nsrc\\c.js\n\nlib/')).toEqual({ files: ['src/{a,b}.js', 'lib/', 'src/c.js'], error: [] });
+    expect(TE.formFiles('a\nb', 1).error).toEqual(['files: at most 1']);
+  });
+
+  it('editPlan: title, files and waits on; only an id that is new to the task is asked about', () => {
+    const queue = { tasks: [task('A', 'waiting', { depends_on: ['GONE'] }), task('B', 'waiting')], projects: {}, archived: { OLD: {} } };
+    const plan = (form: object) => TE.editPlan(queue, 'A', form);
+    expect(plan({ title: ' New ', owned_files: 'src/a.js', depends_on: ['GONE', 'B', 'OLD', 'B'] })).toEqual({
+      error: [],
+      field: { title: 'New', owned_files: ['src/a.js'], depends_on: ['GONE', 'B', 'OLD'] },
+    });
+    expect(plan({ depends_on: [] }).field).toEqual({ depends_on: [] });
+    expect(plan({ owned_files: '', depends_on: ['GONE'] }).error).toEqual(['nothing changed']);
+    expect(plan({ title: ' ', owned_files: '/etc/x', depends_on: ['NOPE'] }).error).toEqual([
+      'Title is missing',
+      'files: /etc/x is not a path inside the project',
+      'waits on: no task in the queue has the id NOPE',
+    ]);
+  });
+
+  it('movedSince: what the task has now in a field the form was not drawn with; null when nothing moved', () => {
+    const o = task('A', 'waiting', { owned_files: ['a', 'b'] });
+    expect(TE.movedSince(o, { title: 'Task A', owned_files: ['a'], depends_on: [] })).toEqual({ owned_files: ['a', 'b'] });
+    for (const start of [{ owned_files: ['a', 'b'] }, {}, null, undefined, 'x']) expect(TE.movedSince(o, start)).toBeNull();
   });
 
   it('editPlan: a task stored with the alias runner can be given another client, or the default one', () => {

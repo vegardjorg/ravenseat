@@ -53,7 +53,7 @@ function taskEditActions(k) {
       class: 'button button-outline',
       text: 'Edit',
       'aria-expanded': String(f?.mode === 'edit'),
-      title: 'Change the value, the estimated size, the class, the client, the model, the effort and the description. "Undo" is ready afterwards.',
+      title: 'Change the title, the files, what it waits on, the value, the estimated size, the class, the client, the model, the effort and the description. "Undo" is ready afterwards.',
       onclick: () => open('edit'),
     }),
     el('button', {
@@ -98,7 +98,11 @@ function taskFormDirty() {
     differs(v.description, startDescription) ||
     differs(v.model, d?.run?.model) ||
     differs(v.effort, d?.run?.effort) ||
-    differs(v.client, d?.run?.client)
+    differs(v.client, d?.run?.client) ||
+    differs(v.title, k.title) ||
+    differs(v.owned_files, k.owned_files?.join('\n')) ||
+    differs(v.depends_on, k.depends_on) ||
+    Boolean(v.waitsText?.trim())
   );
 }
 /** Closes the open form and puts focus back on the button that opened it. */
@@ -116,16 +120,47 @@ function escapeCloses(form, text) {
     closeTaskForm(text);
   });
 }
-/** The "Edit" form: value (1-10), content minutes, class, type, client, model, effort and description, from the task as it is. */
+/**
+ * The "Edit" form, from the task as it is. Title, files and waits on go with what the task had when the owner first
+ * changed them (`f.start`), so the server can say that someone else changed them meanwhile. `f.error`: why the last save
+ * was refused.
+ */
 function editForm(k, f) {
   const v = f.values;
+  const task = { title: k.title ?? '', owned_files: k.owned_files ?? [], depends_on: k.depends_on ?? [] };
+  const touch = (name) => ((f.start ??= {})[name] ??= task[name]);
   const keep = (name) => (e) => (v[name] = e.target.value);
   // Value, size and class: `v` holds one only while it differs from what the form was drawn with, so Save never puts
   // back an older value over one the CLI set while the form was open.
   const keepChanged = (name, shown) => (e) => {
-    if (e.target.value === shown) delete v[name];
-    else v[name] = e.target.value;
+    if (e.target.value === shown) {
+      delete v[name];
+      delete f.start?.[name];
+    } else {
+      v[name] = e.target.value;
+      if (name in task) touch(name);
+    }
   };
+  const title = el('input', { id: 'edit-title', type: 'text', maxlength: '160', autocomplete: 'off', value: v.title ?? task.title });
+  title.addEventListener('input', keepChanged('title', task.title));
+  const filesNow = task.owned_files.join('\n');
+  const files = el('textarea', { id: 'edit-files', rows: '3', spellcheck: 'false', 'aria-describedby': 'edit-files-help' });
+  files.value = v.owned_files ?? filesNow;
+  files.addEventListener('input', keepChanged('owned_files', filesNow));
+  // board/addtask.js, the same choice as in Add task.
+  const waits = globalThis.QueueAddTask?.waitsOn({
+    id: 'edit-waits',
+    self: k.id,
+    value: v.depends_on ?? task.depends_on,
+    text: v.waitsText,
+    tasks: () => [...t.perId.values()].map((x) => x.k),
+    changed: (ids, text) => {
+      touch('depends_on');
+      v.depends_on = ids;
+      v.waitsText = text;
+      clearError();
+    },
+  });
   const value = el('input', {
     id: 'edit-value',
     type: 'number',
@@ -210,6 +245,20 @@ function editForm(k, f) {
   });
   klass.addEventListener('change', client.explain);
   client.field.style.setProperty('flex-basis', '100%'); // a row of its own: the reason under it can be long
+  const error = f.error ? el('p', { id: 'edit-error', class: 'task-edit-text task-edit-error', text: f.error }) : null;
+  const mark = (bad) => {
+    const m = globalThis.QueueAddTask?.markInvalid;
+    m?.(title, bad.title, 'edit-error');
+    m?.(files, bad.files, 'edit-error', 'edit-files-help');
+    if (waits) m?.(waits.control, bad.waits, 'edit-error', 'edit-waits-help');
+  };
+  const clearError = () => {
+    if (!f.error) return;
+    f.error = null;
+    error?.remove();
+    mark({});
+  };
+  if (error) mark(globalThis.QueueAddTask?.invalidFields([f.error]) ?? {});
   const form = el(
     'form',
     { class: 'task-edit' },
@@ -241,6 +290,7 @@ function editForm(k, f) {
             (run && !run.models?.length ? ` Another model: ravenseat edit ${k.id} --model <name>.` : ''),
         }),
       ),
+      el('div', { class: 'field field-wide' }, el('label', { for: 'edit-title', text: 'Title' }), title),
       el(
         'div',
         { class: 'field' },
@@ -255,6 +305,15 @@ function editForm(k, f) {
             : 'Fetching the task …',
         }),
       ),
+      el(
+        'div',
+        { class: 'field field-wide' },
+        el('label', { for: 'edit-files', text: 'Files it may change (optional)' }),
+        files,
+        el('p', { id: 'edit-files-help', class: 'task-edit-text', text: 'One path per line. A folder ends with a slash.' }),
+      ),
+      waits?.field,
+      error,
       el(
         'div',
         { class: 'task-edit-buttons' },
@@ -282,8 +341,13 @@ function editForm(k, f) {
     if (run && model.value !== (run.model ?? '')) fields.model = model.value;
     if (run && effort.value !== (run.effort ?? '')) fields.effort = effort.value;
     if (run && client.value() !== (run.client ?? '')) fields.client = client.value();
-    taskWrite({ type: 'edit', id: k.id, form: fields }, `${k.id} is changed`);
+    for (const name of ['title', 'owned_files']) if (v[name] != null) fields[name] = v[name];
+    const ids = waits?.value() ?? task.depends_on;
+    if (String(ids) !== String(task.depends_on)) fields.depends_on = ids;
+    const start = Object.fromEntries(Object.keys(task).filter((name) => name in fields).map((name) => [name, f.start?.[name] ?? task[name]]));
+    taskWrite({ type: 'edit', id: k.id, form: fields, ...(Object.keys(start).length ? { start } : {}) }, `${k.id} is changed`);
   });
+  form.addEventListener('input', clearError);
   escapeCloses(form, 'Edit');
   return form;
 }
@@ -368,6 +432,9 @@ function cardWith(k, body) {
   const out = { ...k };
   if (f.class) out.class = f.class;
   if (f.type != null) out.type = f.type || undefined;
+  if (f.title?.trim()) out.title = f.title.trim();
+  if (f.owned_files != null) out.owned_files = f.owned_files.split('\n').map((x) => x.trim()).filter(Boolean);
+  if (f.depends_on) out.depends_on = f.depends_on;
   if (f.value) out.value = Number(f.value);
   if (f.content_min) {
     out.content_min = Number(f.content_min);
@@ -443,7 +510,9 @@ function saveRefused(save, e) {
   if (Object.keys(wrote).length) {
     const open = t.taskForm?.id === id ? t.taskForm : null;
     if (t.selected === id && (!open || open.mode === mode)) {
-      t.taskForm = { id, mode, values: { ...wrote, ...open?.values } };
+      // An outdated save gives what the task has now: the owner has seen it then, so the next save may replace it.
+      const start = { ...body.start, ...e.answer?.now, ...open?.start };
+      t.taskForm = { id, mode, values: { ...wrote, ...open?.values }, start, error: e.message };
       kept = '\nWhat you wrote is still in the form.';
     } else {
       const key = `${id}|${mode}`;

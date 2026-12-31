@@ -207,10 +207,10 @@ async function undo(ctx, b) {
 
 /**
  * "Cancel task", "Decline" and "Edit" from the detail panel. The body: { type: 'cancel'|'decline'|'edit', id, reason?,
- * form?: { value?, content_min?, class?, description?, model?, effort?, client?, type? }, expect? }. The rules are in lib/queueTaskEdit.js (only waiting and proposed;
- * decline only a proposal; the edit checked with queueLogic.validate). The write is `queue.mjs cancel` or `queue.mjs edit`
- * with --by theBoard (and --expect-changed when the board sends it), both logged in the changelog: the answer has `log`,
- * which "Undo" sends back as { nr } to /api/undo, as after a bulk action.
+ * form?, start?, expect? }. The rules and the form's fields are in lib/queueTaskEdit.js. The write is `queue.mjs cancel` or
+ * `queue.mjs edit` with --by theBoard, both logged: "Undo" sends the answer's `log` back as { nr } to /api/undo.
+ * `start` is what the form was drawn with (movedSince); a list also goes with --expect-changed, so nothing changes it
+ * between that check and the write.
  */
 async function taskEdit(ctx, b, queueNow) {
   const { queueJson } = ctx;
@@ -223,6 +223,7 @@ async function taskEdit(ctx, b, queueNow) {
   const fv = expectValue ? ['--expect-changed', expectValue] : [];
   const queue = queueNow();
   const o = (queue.tasks ?? []).find((x) => x.id === id);
+  const outdatedText = 'The queue has changed since you opened the task. Look at it again.';
   let args;
   if (type === 'cancel' || type === 'decline') {
     const f = TE.cancelError(o);
@@ -236,8 +237,15 @@ async function taskEdit(ctx, b, queueNow) {
       return no('catalog.captureAnswers is off: the proposal is not kept as a "not building" entry');
     args = ['cancel', id, '--remark', remark, ...keep, '--by', 'theBoard', '--json', ...fv];
   } else if (type === 'edit') {
+    const now = o ? TE.movedSince(o, b.start) : null;
+    if (now) {
+      const names = { title: 'Title', owned_files: 'Files', depends_on: 'Waits on' };
+      const lines = Object.entries(now).map(([k, v]) => `${names[k]} now: ${[v].flat().join(', ') || 'none'}`);
+      return { status: 409, answer: { ok: false, outdated: true, now, message: [outdatedText, ...lines].join('\n') } };
+    }
     const p = TE.editPlan(queue, id, b.form);
     if (p.error.length) return no(p.error.join('\n'));
+    if (!fv.length && queue.changed && (p.field.owned_files || p.field.depends_on)) fv.push('--expect-changed', queue.changed);
     args = ['edit', id, '--json', JSON.stringify(p.field), '--by', 'theBoard', '--answer-json', ...fv];
   } else return no(`unknown action ${type}`);
   const r = await queueJson(args);
@@ -253,13 +261,13 @@ async function taskEdit(ctx, b, queueNow) {
         ok: false,
         outdated,
         message: outdated
-          ? 'The queue has changed since you opened the task. Look at it again.'
+          ? outdatedText
           : errorText(r, `ravenseat ${args[0]} failed`),
       },
     };
   }
-  // A description over the soft limit is saved with a WARNING (lib/taskDescription.js); the board shows the line.
-  const warning = Array.isArray(r.data.descriptionWarning) ? r.data.descriptionWarning.join(' ') : '';
+  // Saved with a WARNING the board shows: a description over the soft limit, or a wait on a task that is on hold.
+  const warning = [r.data.descriptionWarning, r.data.parkedDependency].filter(Array.isArray).flat().join(' ');
   // decline --keep: the KEEP line (the draft's id, or why it was not written) goes to the owner as an info line.
   const keepLine = typeof r.data.keep?.line === 'string' ? [r.data.keep.line] : [];
   return {
