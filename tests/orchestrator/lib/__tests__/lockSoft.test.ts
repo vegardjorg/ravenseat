@@ -185,6 +185,24 @@ describe('hard locks still block in soft mode', () => {
     expect(RC.blockers(t[1], t, [])).toEqual([]);
   });
 
+  it('a path is judged once per config: the schedule asks about the same few files thousands of times', () => {
+    let reads = 0;
+    const counted = (hotspots: string[]) => ({
+      get hotspots() {
+        reads += 1;
+        return hotspots;
+      },
+    });
+    const c = counted(['src/nav.ts']);
+    for (let i = 0; i < 50; i += 1) {
+      expect(RC.isHardPath('src/nav.ts', c)).toBe(true);
+      expect(RC.isHardPath('src/a.ts', c)).toBe(false);
+    }
+    // hotspotsOf reads the list twice for each path it judges.
+    expect(reads).toBe(4);
+    expect(RC.isHardPath('src/nav.ts', counted([]))).toBe(false);
+  });
+
   it('owner_db objects and shared patches are never soft', () => {
     withConfig({ locks: { mode: 'soft' } });
     const db = [running('A', { owned_files: [], owner_db: ['public.users'] }), task('B', { owned_files: [], owner_db: ['users'] })];
