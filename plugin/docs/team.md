@@ -160,9 +160,13 @@ Each person chooses on their own computer, and nothing is written in a folder yo
   taken for deleted files.
 - **Never shared, either way:** pictures and other files that are not text, key files, private paths, every file and folder whose name starts
   with a dot, and instruction files for agents such as `CLAUDE.md`. Links and names that Windows reads as another file are left out too.
-- **You make a shared file private later:** it leaves the shared set at the next look. It stays in the git history, and the others keep their copy.
-- **To get a text out of the history,** take it out of the files, then delete the branch `ravenseat-team-folders` at your Git host, which may keep
-  old commits for a while. Each of you removes the shared folders with `folders remove`, and can then add them again.
+- **You make a shared file private later:** one you have sent leaves the shared set at the next look. It stays in the git history, and the others
+  keep their copy. One you have only received is left alone on your computer, and the others go on sharing it.
+- **To get a text out of the history:**
+  1. **Each of you takes the text out of your own files in the folder**, also out of files that were deleted or made private by someone else: you
+     still have your copy, and it is sent again if it is there in step 3.
+  2. When all have done that, delete the branch `ravenseat-team-folders` at your Git host, which may keep old commits for a while.
+  3. Each of you removes the shared folders with `folders remove`, and can then add them again.
 - **Known keys in a text are masked in what is sent.** Your own file keeps them. A key in a form Ravenseat does not know is not masked. When a
   colleague changes a file where yours holds a key, their version is put beside yours.
 - **Limits:** 1 MB for a file, and 2,000 files or 50 MB for a folder. `ravenseat team folders` names what is left out.

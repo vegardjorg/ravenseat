@@ -31,6 +31,11 @@ const keyOf = (p) => p.normalize('NFC').toLowerCase();
 const under = (p, dir) => p === dir || p.startsWith(`${dir}/`);
 /** "a.md is", or "a.md, b.md are", for a line to the user. */
 const named = (list) => `${list.slice(0, 5).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''} ${list.length === 1 ? 'is' : 'are'}`;
+/**
+ * Did this computer send the file, going by what is remembered of it? byMe: a send went through. trying: the hash of one whose
+ * answer may never have come, so it is mine when that very version lies in the repo.
+ */
+const isMine = (was, sha) => Boolean(was?.byMe || (was?.trying && was.trying === sha));
 /** The path and each folder above it. */
 const upwards = (p) => p.split('/').map((_, i, all) => all.slice(0, all.length - i).join('/'));
 
@@ -315,7 +320,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
       if (!f) continue;
       const sum = sums.get(f.path);
       const rule = whyNotShared(rules, f.path, rel);
-      if (rule) barred.push({ key, file, why: rule });
+      if (rule) barred.push({ key, file, sha: x.sha, why: rule });
       let why = rule ?? (x.plain ? null : 'it is no ordinary file') ?? (x.size > LIMITS.file ? 'over 1 MB' : null);
       if (!why && files.has(key)) why = 'only its case differs from another file';
       if (!why && (++sum.files > LIMITS.files || (sum.bytes += x.size) > LIMITS.folder)) why = 'the folder is over the limit';
@@ -383,11 +388,12 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
     const beside = (w) => (w ? { theirs: w.theirs, beside: statOf(path.join(root, w.copy)) !== null } : null);
 
     const { value: plan, tip } = await side.exchange(async (view) => {
-      if (!view.tip && s.seen && folders.length) throw new Fault('the shared folders are not in the repo any more. If they were removed on purpose, remove each one here too: ravenseat team folders remove <path>. After that you can add them again');
+      if (!view.tip && s.seen && folders.length) throw new Fault('the shared folders are not in the repo any more. If they were removed on purpose, remove each one here too: ravenseat team folders remove <path>. To add them again sends your own copies, so first take out of them what the team is not to have');
       const { people, files: there, left, barred } = readView(view, folders);
       const files = {};
-      // What I exchanged and a rule keeps out now, such as a path made private since, leaves the newest commit, as in a backup (mayKeep).
-      const hidden = barred.filter((x) => s.files.get(x.key)?.base);
+      // What I sent and a rule keeps out now, such as a path made private since, leaves the newest commit, as in a backup (mayKeep).
+      // What I only received stays there: my private paths are no rule for the others.
+      const hidden = barred.filter((x) => isMine(s.files.get(x.key), x.sha));
       for (const x of hidden) files[x.file] = null;
       const todo = [];
       const later = { bytes: 0 };
@@ -445,6 +451,9 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
       if (Object.keys(files).length) {
         if (!view.tip) files['folders.json'] = { format: FORMAT, project: share.project };
         if (Object.values(files).some((v) => Buffer.isBuffer(v))) await share.checkRepo(share.url()); // a repo made public since the join gets nothing
+        const sends = todo.filter((r) => r.act === 'send');
+        for (const r of sends) s.files.set(r.key, { path: r.path, ...r.was, trying: r.sent });
+        if (sends.length) save(s); // before the send, whose answer may never come
       }
       return { files, value: { todo, anew, hidden, left: [...local.left, ...left], offers: offersOf(view, people, s) } };
     }, { until });
@@ -477,10 +486,10 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
     for (const { key, act, here, theirs, was, path: rel, sent } of todo) {
       const now_ = here ? { path: rel, raw: here.raw, sent: here.sent, size: here.size, mtime: here.mtime } : null;
       if (act === 'forget' || act === 'drop') s.files.delete(key);
-      else if (act === 'same') s.files.set(key, { ...now_, base: theirs.sha });
-      else if (act === 'send') s.files.set(key, { ...now_, base: sent });
+      else if (act === 'same') s.files.set(key, { ...now_, base: theirs.sha, byMe: isMine(was, theirs.sha) });
+      else if (act === 'send') s.files.set(key, { ...now_, base: sent, byMe: true });
       else if (act === 'keep') {
-        s.files.set(key, { ...now_, base: was.base, out: true });
+        s.files.set(key, { ...now_, base: was.base, byMe: was.byMe, out: true });
         if (!was.out) out.push(rel);
       } else if (now_) s.files.set(key, { ...was, ...now_, base: was?.base ?? null });
     }
@@ -510,7 +519,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
         try {
           if (r.act === 'write') {
             put(base, r.path, bytes, r.here?.raw ?? null);
-            s.files.set(r.key, { path: r.path, base: r.theirs.sha });
+            s.files.set(r.key, { path: r.path, base: r.theirs.sha, byMe: isMine(r.was, r.theirs.sha) });
           } else await putBeside(s, r, bytes, { base, tip, news });
         } catch (e) {
           left(r, whyFailed(e));
@@ -584,7 +593,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
       if (!s.folders.length) s.seen = false; // the first tick may make the branch, also after it was removed
       s.folders.push({ path: f.path, dir: f.dir, from: f.from });
       // What was exchanged before and is not here now is received again, not taken for deleted.
-      for (const [key, x] of s.files) if (under(key, keyOf(f.path)) && !statOf(path.join(root, x.path))) s.files.delete(key);
+      for (const [key, x] of s.files) if (under(key, keyOf(f.path)) && !statOf(path.join(root, x.path))) s.files.set(key, { path: x.path, byMe: x.byMe, trying: x.trying });
     });
     return f;
   }

@@ -450,15 +450,26 @@ describe('when something goes wrong', () => {
     expect(t.text('notes/a.md')).toBe('one');
   });
 
-  it('a file made private after it was shared leaves the repo, is told once, and stays on both computers', async () => {
+  it('a file made private later: only the one who sent it takes it out of the repo, told once, and the copies here stay', async () => {
     const t = team();
     const cfg: Obj = {};
-    const { kari } = await t.both({ cfg });
-    kari.write('notes/b.md', 'b');
+    const { kari, ola } = await t.both({ cfg });
+    for (const [f, body] of [['b', 'b'], ['c', 'mine'], ['d', 'd']]) kari.write(`notes/${f}.md`, body);
+    // The send of b arrives and its answer does not. With c a colleague was first, so mine was never sent.
+    t.repo.before = () => {
+      t.repo.before = null;
+      t.plant('files/notes/b.md', 'b');
+      t.plant('files/notes/c.md', 'theirs');
+    };
     await kari.exchange();
-    cfg.privatePaths = ['notes/a.md'];
-    expect((await kari.exchange()).news).toEqual([expect.stringMatching(/^notes\/a\.md is taken out of what the team shares: a private path/)]);
-    expect([t.text('notes/a.md'), t.text('notes/b.md'), kari.read('notes/a.md')]).toEqual([null, 'b', 'one']);
+    t.plant('files/notes/a.md', 'two'); // a change by a colleague to what I sent
+    for (const p of [kari, ola]) await p.exchange();
+    const texts = () => ['a', 'b', 'c', 'd'].map((f) => t.text(`notes/${f}.md`));
+    cfg.privatePaths = ['notes/a.md', 'notes/b.md', 'notes/c.md'];
+    expect((await ola.exchange()).news).toEqual([]);
+    expect(texts()).toEqual(['two', 'b', 'theirs', 'd']);
+    expect((await kari.exchange()).news).toEqual([expect.stringMatching(/^notes\/a\.md, notes\/b\.md are taken out of what the team shares: a private path/)]);
+    expect([...texts(), kari.read('notes/a.md')]).toEqual([null, null, 'theirs', 'd', 'two']);
     expect((await kari.exchange()).news).toEqual([]);
   });
 
