@@ -27,7 +27,8 @@ Claude Code, Codex and Antigravity can each run the whole queue. You can also mi
 Free and open source (MIT) · No Ravenseat telemetry · [15+ bundled plugins](plugin/docs/queue/plugins.md#the-catalog) · [Build your own](#hook-in-your-own-code)
 
 
-https://github.com/user-attachments/assets/6a31e464-74a6-4033-817f-8e0f4a200438
+
+https://github.com/user-attachments/assets/3631f402-eeef-43c9-98af-53ed688a2359
 
 
 
