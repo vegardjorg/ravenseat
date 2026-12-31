@@ -226,14 +226,10 @@ function enableMain(p, { root, configFile, out, ask, interactive }) {
   };
   const named = { block: p.block, may: p.may, decides: p.decides, over: p.yes || null };
   if (!interactive || p.may.length || p.decides) return finish(named);
-  let open = null;
-  try {
-    open = PF.openAt(p.name, at);
-  } catch {
-    open = null; // error-ignored: turnOn reads the same config and says what is wrong with it
-  }
+  const open = PF.tryOpen(p.name, at);
   const rows = open ? PF.enableRows(open) : [];
   if (!rows.some((x) => x.known)) return finish(named);
+  for (const l of open.warning) out(l);
   out(`${open.plugin.title} (${p.name}) asks for:`);
   for (const l of PF.powerLines(rows)) out(l);
   return askPowers(rows, (q) => ask(q, { closed: null })).then((ticked) => {

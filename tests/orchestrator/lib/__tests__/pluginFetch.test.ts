@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { cmdHooks, hooksMain } from '../../../../plugin/scripts/orchestrator/cli/hooks.mjs';
-import { pluginAction } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
+import { hooksToggle, pluginAction } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -1425,7 +1425,7 @@ describe('an update says which option it did not use', () => {
     const no = await cli(p, ['update', NAME, '--yes', '--may', 'push,answer'], oneCommit(m));
     expect(no.code).toBe(1);
     expect(no.text).toMatch(/up to date/);
-    expect(no.text).toMatch(/--may push was not used: .*answered no/);
+    expect(no.text).toMatch(/--may push was not used: .*answered no.*\(ravenseat plugins enable slack-merged --may push gives it\)/);
     expect(no.text).toMatch(/--may answer was not used: the plugin does not ask for it/);
     expect(readConfig(p).plugins[NAME].may).toEqual(['approve']);
     const has = await cli(p, ['update', NAME, '--yes', '--may', 'approve'], oneCommit(m));
@@ -1578,17 +1578,42 @@ describe('enable gives a plugin its powers and its place', () => {
     expect([...readConfig(p).plugins[NAME].may].sort()).toEqual(['approve', 'push']);
   });
 
-  it('files that are not the ones added: the old powers are asked about, not given back', async () => {
+  const CHANGED = /The files of [\w-]+ are not as they were added/;
+  it.each([
+    ['the number: not given back', 'off', '1', []],
+    ['Enter: given, and said before the question', 'off', '', ['push']],
+    ['Enter, for one that is on', 'on', '', ['approve', 'push']],
+  ])('files that are not the ones added, %s', async (_what, state, answer, may) => {
     const p = project();
-    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants: ['push'] }));
-    await cli(p, ['disable', NAME], null);
+    const wanted = state === 'on' ? ['approve', 'push'] : ['push'];
+    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants: wanted }));
+    if (state === 'off') await cli(p, ['disable', NAME], null);
     fs.appendFileSync(path.join(pluginDir(p), 'index.mjs'), '// edited\n');
-    const r = await cli(p, ['enable', NAME], null, ['1']);
+    const r = await cli(p, ['enable', NAME], null, [answer]);
     expect(r.asked).toHaveLength(1);
-    expect(mayNow(p)).toEqual([]);
-    expect(r.text).toContain(`ravenseat plugins enable ${NAME} --may push`);
-    expect((await cli(p, ['enable', NAME, '--may', 'push'], null)).code).toBe(0);
-    expect(mayNow(p)).toEqual(['push']);
+    expect(r.text.split('asks for:')[0]).toMatch(CHANGED);
+    expect(r.text.split('asks for:')[1]).toMatch(CHANGED);
+    expect([...mayNow(p)].sort()).toEqual(may);
+    if (!may.length) expect(r.text).toContain(`ravenseat plugins enable ${NAME} --may push`);
+    const named = await cli(p, ['enable', NAME, '--may', wanted.join(',')], null);
+    expect(named.code).toBe(0);
+    expect(named.text).toMatch(CHANGED);
+    expect([...mayNow(p)].sort()).toEqual(wanted);
+  });
+
+  it('pair says that the files are not the ones added, before it asks', async () => {
+    const p = project();
+    await cli(p, ['add', LINK, '--yes'], oneCommit({ ...base, events: ['question.opened'], wants: ['owner-answer'] }));
+    expect((await cli(p, ['pair', NAME], null, ['n'], { folder: p.root })).text).not.toMatch(CHANGED);
+    fs.appendFileSync(path.join(pluginDir(p), 'index.mjs'), '// edited\n');
+    expect((await cli(p, ['pair', NAME], null, ['n'], { folder: p.root })).text).toMatch(CHANGED);
+  });
+
+  it('"only you can give" names just the powers that Claude has to ask about', async () => {
+    const weak = await cli(own({ ...base, wants: ['approve', 'push', 'queue'] }), ['enable', NAME], null);
+    expect(weak.text).toContain(`--may approve,push,queue`);
+    expect(weak.text).not.toMatch(/only you can/i);
+    expect((await cli(own(), ['enable', NAME], null)).text).toMatch(/--may approve,push,push-force \(only you can give push-force\)/);
   });
 
   it('a sample that is one file, and a chat plugin that ships', async () => {
@@ -1626,6 +1651,16 @@ describe('enable gives a plugin its powers and its place', () => {
     const off = await cli(piped, ['disable', name], null);
     expect(off.text).toMatch(/no longer decides/);
     expect(place(piped)?.[point]).toBeUndefined();
+    // The board has no question, so its answer names the command, from the Plugins tab and from the Hooks panel.
+    const { root, configFile } = piped;
+    const tab = async (on: boolean) => ((await pluginAction({ do: on ? 'on' : 'off', name }, { root, configFile, env: {} })) as Any).answer;
+    const panel = async (on: boolean) => hooksToggle({ name, on }, { root, configFile }).answer as Any;
+    for (const turn of [tab, panel]) {
+      expect(await turn(true)).toMatchObject({ ok: true, message: expect.stringContaining(`ravenseat plugins enable ${name} --decides ${point}`) });
+      expect((await cli(piped, ['enable', name, '--decides', point], null)).code).toBe(0);
+      expect((await turn(true)).message).not.toMatch(/--decides/);
+      expect((await turn(false)).message).toMatch(/no longer decides/);
+    }
   });
 
   it('the place of another plugin is named, and is taken only on a yes', async () => {

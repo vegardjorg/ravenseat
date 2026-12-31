@@ -712,11 +712,13 @@ function isAsAdded(name, root, record) {
   }
 }
 
+const editedText = (name) => `The files of ${name} are not as they were added`;
+
 /**
  * For `plugins enable|disable <name>`: { write, notes }. write is the writer hookCatalog.js gets: for a plugin that was added
  * here, the same write also keeps plugins.<name> true to what happened. Off keeps the powers the user had given. On gives
- * those back to the files they were given to; when the folder holds other files, an entry that is new gets none, and
- * notes (filled by the write) says so. more and point (turnOn, checked there): the powers and the place (pluginDecide.js)
+ * those back to the files they were given to; when the folder holds other files, an entry that is new gets none. notes
+ * (filled by the write) says so, and also when the powers in `more` go to other files. more and point (turnOn, checked there): the powers and the place (pluginDecide.js)
  * the user gives now, also to a plugin that has no record.
  */
 function switchWriter(name, on, { root, configFile, write = writeAtomic, more = [], point = null }) {
@@ -734,13 +736,14 @@ function switchWriter(name, on, { root, configFile, write = writeAtomic, more = 
   const switched = (file, text) => {
     let [next, may] = [text, given];
     if (on) {
-      const back = !given.length || isAsAdded(name, root, record) ? given : [];
-      next = withPowers(text, name, root, { before, given: back, more });
+      const edited = record && given.length + more.length > 0 && !isAsAdded(name, root, record);
+      next = withPowers(text, name, root, { before, given: edited ? [] : given, more });
       const now = parseJson(next);
       may = givenPowers(now, name, root);
       const lost = given.filter((w) => !hasPower(more, w));
-      if (back !== given && lost.length && entriesOf(now, name, root).some((x) => !before.includes(x.event)))
-        notes.push(`The files of ${name} are not as they were added, so it does not get its powers back (${lost.join(', ')}). To give them anyway: ravenseat plugins enable ${name} --may ${lost.join(',')}`);
+      if (edited && lost.length && entriesOf(now, name, root).some((x) => !before.includes(x.event)))
+        notes.push(`${editedText(name)}, so it does not get its powers back (${lost.join(', ')}). To give them anyway: ravenseat plugins enable ${name} --may ${lost.join(',')}`);
+      else if (edited && more.length) notes.push(`${editedText(name)}. The powers you gave now (${more.join(', ')}) are for the files as they are.`);
     }
     if (point) next = SV().setJsonText(next, ['pluginDecides', point], name);
     return write(file, record ? SV().setJsonText(next, ['plugins', name], { ...record, on, may }) : next);
@@ -749,8 +752,9 @@ function switchWriter(name, on, { root, configFile, write = writeAtomic, more = 
 }
 
 /**
- * What the user can say yes to when the plugin is turned on: { plugin, powers, places }. powers: powersOf's rows it does not
- * have; places: { point, by } for each place (pluginDecide.js pointsOf) it does not have, by: the plugin that has it, or null.
+ * What the user can say yes to when the plugin is turned on: { plugin, powers, places, warning }. powers: powersOf's rows it
+ * does not have; places: { point, by } for each place (pluginDecide.js pointsOf) it does not have, by: the plugin that has it,
+ * or null; warning: the lines to show above a question about powers: the files of an added plugin are not the ones added.
  * Null when there is no such plugin or it cannot be turned on: enable then says why. Throws when the config cannot be read.
  */
 function openAt(name, { root, configFile, obj = readConfig(configFile).obj }) {
@@ -758,11 +762,20 @@ function openAt(name, { root, configFile, obj = readConfig(configFile).obj }) {
   if (!plugin || cannotTurnOn(plugin)) return null;
   const PD = require('./pluginDecide.js');
   const record = recordOf(obj, name);
+  const edited = record !== null && !isAsAdded(name, root, record);
   // Stored powers come back only to the files that were added (switchWriter).
-  const lost = record && !entriesOf(obj, name, root).length && !isAsAdded(name, root, record);
-  const has = lost ? [] : heldPowers(obj, name, root);
+  const has = edited && !entriesOf(obj, name, root).length ? [] : heldPowers(obj, name, root);
   const places = PD.pointsOf(plugin).map((point) => ({ point, by: PD.pickOf(obj, point) }));
-  return { plugin, powers: powersOf(plugin).filter((p) => !hasPower(has, p.power)), places: places.filter((x) => x.by !== name) };
+  return { plugin, powers: powersOf(plugin).filter((p) => !hasPower(has, p.power)), places: places.filter((x) => x.by !== name), warning: edited ? [`${editedText(name)}.`] : [] };
+}
+
+/** openAt for a text only: null also when the config cannot be read, which the write that follows says. */
+function tryOpen(name, at) {
+  try {
+    return openAt(name, at);
+  } catch {
+    return null; // error-ignored: see above
+  }
 }
 
 /**
@@ -813,15 +826,10 @@ function checkPlace({ plugin, places }, point, over) {
   if (by !== null && over !== true && over !== by) refuse(`${shown(by)} decides the ${PD.WHAT[point]} now. To let ${name} do it instead: ravenseat plugins enable ${name} --decides ${point} --yes`);
 }
 
-/** What enable says about places: the one that was given, and how to give one the plugin does not have. */
-function placeLines(name, { root, configFile, decides }) {
+/** What enable says about places, also on the board: the one that was given, and how to give one the plugin does not have. */
+function placeLines(name, { root, configFile, decides = null }) {
   const PD = require('./pluginDecide.js');
-  let open = null;
-  try {
-    open = openAt(name, { root, configFile });
-  } catch {
-    open = null; // error-ignored: the plugin is on; only the hint is left out
-  }
+  const open = tryOpen(name, { root, configFile });
   const lines = decides ? [`${name} decides the ${PD.WHAT[decides]} now (pluginDecides.${decides} in queue.config.json).`] : [];
   if (!open) return lines;
   const points = PD.pointsOf(open.plugin);
@@ -1306,7 +1314,7 @@ function unusedOptions(plan, { may = [], discardEdits = false }) {
     else if (!power) say(`--may ${shown(w)}`, 'the plugin does not ask for it', true);
     else if (!power.known) say(`--may ${w}`, 'it needs a newer Ravenseat', true);
     else if (plan.look.cannotTurnOn) say(`--may ${w}`, `${name} cannot be turned on now, ${plan.look.cannotTurnOn}`, true);
-    else say(`--may ${w}`, `there is no new version, and you have answered no to it before. To give it, remove ${name} and add it again, or put it in "may" on its entry in queue.config.json`, true);
+    else say(`--may ${w}`, `there is no new version, and you have answered no to it before (ravenseat plugins enable ${name} --may ${w} gives it)`, true);
   }
   return { lines, missed };
 }
@@ -1376,4 +1384,4 @@ function powersNow(cfg, name, root) {
   return onlyKnown(lists.flatMap((x) => onlyKnown(x?.may)));
 }
 
-module.exports = { POWER_TEXT, powersNow, linkNames, LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, openAt, enableRows, turnOn, askedAtEnable, powerLines, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };
+module.exports = { POWER_TEXT, powersNow, linkNames, LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, tryOpen, enableRows, turnOn, placeLines, askedAtEnable, powerLines, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };

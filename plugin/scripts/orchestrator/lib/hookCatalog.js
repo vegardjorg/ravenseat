@@ -655,8 +655,12 @@ function powerNotes({ name, wants, may = [], stored = [] }) {
   const lines = [];
   if (may.length) lines.push(`Has these powers, from you: ${may.join(', ')}.`);
   if (stored.length) lines.push(`Gets these powers back when you turn it on, if its files are as they were added: ${stored.join(', ')}.`);
-  if (asks.length)
-    lines.push(`Asks for: ${asks.map((w) => (w.why ? `${w.power} (${w.why})` : w.power)).join(', ')}. The plugin cannot turn that on; only you can, with: ravenseat plugins enable ${name} --may ${[...new Set(asks.map((w) => w.power))].join(',')}`);
+  if (asks.length) {
+    const words = [...new Set(asks.map((w) => w.power))].join(',');
+    // The push guard's own reading of that command: the powers Claude has to ask the owner about.
+    const owners = require('./approval/calls.js').pluginPowerOf(['plugins', 'enable', name, '--may', words])?.powers ?? [];
+    lines.push(`Asks for: ${asks.map((w) => (w.why ? `${w.power} (${w.why})` : w.power)).join(', ')}. The plugin cannot turn that on. To give it: ravenseat plugins enable ${name} --may ${words}${owners.length ? ` (only you can give ${owners.join(', ')})` : ''}`);
+  }
   return lines;
 }
 

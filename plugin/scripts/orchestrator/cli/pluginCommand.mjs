@@ -135,6 +135,7 @@ export function pairMain({ mode, name }, { root, folder, cfg, out, configFile, a
     return 1;
   }
   const PF = require('../lib/pluginFetch.js');
+  for (const l of PF.tryOpen(name, { root, configFile })?.warning ?? []) out(l);
   out(`${without} ${IB.WORD}: ${PF.POWER_TEXT[IB.WORD]}.`);
   return ask(`Give ${name} the power ${IB.WORD}${plugin.on.length ? '' : ' and turn it on'}? [y/N] `).then((answer) => {
     if (!/^(y|yes)$/i.test(answer.trim())) {

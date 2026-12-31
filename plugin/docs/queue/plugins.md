@@ -615,9 +615,10 @@ single-file hook with an entry in `queue.config.json` needs no change.
 - In a terminal, `enable` asks about each power the plugin wants and does not have, with the same ticks as
   [Add a plugin](#add-a-plugin). Enter turns it on with the ticked ones. Without a terminal it gives none, and prints the command that
   does: `ravenseat plugins enable <name> --may <power>`, with a comma or one more `--may` for more powers.
+  When the files of a plugin you added are not as they were added, it says so before it asks.
 - A plugin that can decide the task order or the number of tracks (`team`, `fair-share`) gets that place in the same question, or
   with `--decides order` or `--decides slots`. When another plugin has the place, it is named and not ticked; without a terminal
-  `--yes` replaces it.
+  `--yes` replaces it. The board asks no such question: when you turn one on there, its answer names the command.
 - `ravenseat plugins disable <name>` removes those entries, and the `order` or `slots` line that names the plugin, and keeps the folder.
 - `ravenseat plugins new <name> --event <event>` makes a plugin that works as it is. See
   [Make a plugin](#make-a-plugin).
