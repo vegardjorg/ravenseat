@@ -66,6 +66,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Add task and Edit on the board take the files a task may change and what it waits on, Edit takes the title too, and the card on an empty board has the Add task button first.
 - People on one project can share folders that git leaves out, such as notes, both ways through the team's private repo: `ravenseat team folders`. When two change the same file, both versions are kept.
 - Take Ravenseat's setup out of a project again with `ravenseat setup --undo`: it lists what goes, `--apply` does it, and your queue and everything you changed stay.
+- A track sees its minutes used against the estimate ("Time: 42 of about 90 min") in its own precheck, heavy, show and prepare-track calls.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

@@ -34,7 +34,7 @@ Before starting tracks:
 - **Start tracks together.**
 - **Ownership:** every task declares its files (`owned_files`) and DB objects (`owner_db`); `queue.mjs` refuses to
   start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`; after the start a
-  track adds each further file with edit --add-files, and some files still wait for the owner. Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
+  track adds files with edit --add-files (some wait for the owner). Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
   `add` warns or refuses (`planChecks.ownershipProse`) when they disagree.
 - **Failure paths** (K, D, D+): a mission section after "Content", one line per way the change can fail (input,
   state, error, concurrency): `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`. `add`
@@ -46,7 +46,7 @@ Before starting tracks:
   `scripts/orchestrator/lib/queueConfig.js`). Otherwise `merge-track.mjs` stops
   (exit 4, before the merge); `ravenseat merge <ID> --allow-guard` overrides after reading the diff and logs
   `guard-overridden`. A file ANOTHER active task owns (running, in review or picked) stops it too.
-  Other files outside the ownership only warn.
+  Other unowned files only warn.
 
 After tracks:
 - `ravenseat receive` runs the quick gates on each delivered tip (`gate_check`).
@@ -73,8 +73,9 @@ for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.m
 **Setup (first call):** `ravenseat prepare-track <TRACK> --branch <BRANCH> --scratchpad
 "<scratchpad-root>"`, run from the worktree. It links shared folders (`node_modules`) from the main tree, creates
 `<scratchpad>/<TRACK>/` (`<folder>` below) and sets the branch. On `DENIES …`: stop and report.
-- NEVER `npm install` or `npm ci` in the worktree (it writes into the main tree), never `rm -rf` on
+- NEVER `npm install` or `npm ci` in the worktree (it writes to the main tree), never `rm -rf` on
   the links, and do not commit them.
+- `Time: 42 of about 90 min` is time used against plan, never a stop.
 - Scratchpad: only `<folder>`. File lock errors: try again.<CLIENT_SCRIPTS>
 <!-- class: U -->
 - Plan files: `<folder>/plans/<name>.md`, never `plans/` in the worktree (lost with it); receive copies them to the
@@ -84,7 +85,7 @@ for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.m
 **Reading and context:**
 <!-- when: fix -->
 <CLIENT_AUTOLOAD>
-- Independent calls in one turn, at most one slow command (`heavy`, `gates`, `test`, vitest) per turn, as the
+- Independent calls in one turn, at most one slow command (`heavy`, `gates`, `test`, vitest), as the
   last call; no sleep or wait loops.
 - <CLIENT_CONTEXT_CAP>: commit what is done, write `<folder>/handover.md` (done, remaining, next command, open
   questions, at most 5 `Ruled out: tried X, failed because Y` lines), run `draft-result`, then
@@ -132,12 +133,12 @@ names the file, so the owner can add it to the task.
   "1=<task>:a,b" (the answer applies it). Then list its id under "Owner questions" in `track-result.md` and count it in
   `ownerQuestions=<n>` on the RESULT line<CLIENT_ASK_BLOCKING>. A question only in free text is marked "Not
   filled in by the agent". Do the parts that do not depend on the answer; never build a hard-to-reverse choice on a guess.
-- Decide the rest yourself; list each non-trivial assumption under "Assumptions" (see Report).
+- Decide the rest yourself; list each non-trivial assumption under "Assumptions".
 <!-- /when -->
 
 **Git:** `prepare-track` runs `git checkout -B <BRANCH> <base>`; HEAD must be <HEAD> or newer.
 - Commit only on your own branch with `git commit -- <files>` (new files: `git add` first) after searching for
-  conflict markers. One plain command per call: no `&&`, `;`, `cd`, `git -C` or pipe after git (other shapes are denied).
+  conflict markers. One plain command per call: no `&&`, `;`, `cd`, `git -C` or pipe after git.
 <!-- when: conventional -->
 - Commit subjects: `<type>(<area>): <summary>` (feat, fix or chore; lower-case start, no full stop).
 <!-- /when -->
@@ -252,9 +253,9 @@ again):
 `<folder>/track-result.md`<CLIENT_REPORT_WITH> (no `--force`), NEVER in the answer. Both
 START with one line, no spaces in values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
-The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`.
+The answer is at most 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`.
 `track-result.md` holds each finding fixed (file:line) or why not, **Owner questions** and **Assumptions** ("none" if
-none), the `WIRE` lines, and how each acceptance criterion is met (`acceptance`; new bonus lines: `bonus`). Also `Door: one-way` or `Door: two-way` (one-way:
+none), the `WIRE` lines, and how each acceptance criterion is met (`acceptance`; new bonus lines: `bonus`). `Door: one-way` or `Door: two-way` (one-way:
 hard to undo) and `Blast radius: <one word>` (what breaks if wrong), on own lines; never a guard.
 A fixed bug that is easy to repeat gets one line `GATE <failure class> @ <file:line>`. If the file is
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say so.

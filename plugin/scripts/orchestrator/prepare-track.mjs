@@ -379,3 +379,5 @@ console.log(
     startLines,
   ),
 );
+const time = require('./lib/trackClock.js').timeLineHere({ cwd: WT, prefix: K.branchPrefix });
+if (time) console.log(time);

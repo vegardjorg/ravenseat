@@ -189,9 +189,10 @@ export function packageScripts(dir, base, show = gitShow) {
  * stood still: STALLED), 2 setup error.
  * `changed()`: changedFiles of this run; `runShell`, `writeGateLog`, `logRun`: the run's own (gates.mjs);
  * `logCommand(command, r)`: a command's output into the --log file, quoted (in gates.mjs, where a guard test reads it);
- * `readScripts(cwd, base)`: the package.json scripts for the guard test decision (packageScripts; a test passes its own).
+ * `readScripts(cwd, base)`: the package.json scripts for the guard test decision (packageScripts; a test passes its own);
+ * `trackTime({ cwd, prefix })`: the track's time line or null (lib/trackClock.js timeLineHere; a test passes its own).
  */
-export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun, logCommand, readScripts = null }) {
+export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun, logCommand, readScripts = null, trackTime = null }) {
   // The gate log files of the precheck commands that were not green, for the row and the red line.
   const precheckRedLogs = [];
   let nodeSafety = null;
@@ -219,6 +220,8 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     else console.error(`precheck: ${ch.error}`);
     return 2;
   }
+  const time = json ? null : (trackTime ?? require('../../lib/trackClock.js').timeLineHere)({ cwd, prefix: K.branchPrefix });
+  if (time) console.log(time);
   // PRECHECK-GUARDS-2: a branch that changed a guard file also runs the guard tests, last (the cheap checks stop first).
   // Not when the quick gate runs in a container: the guard tests are the project's code too, and receive runs that gate.
   const guard = P.containerGate(K.gates) ? null : guardTestCheck({
