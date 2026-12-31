@@ -1,0 +1,1 @@
+Changed: The `linear` and `jira` plugins can now also make an issue for each new task, off until you set `LINEAR_CREATE=on` or `JIRA_CREATE=on`. The `linear-sync` and `jira-sync` samples no longer ship: a copy you have turned on goes on working, and the plugins use the links it stored once you turn it off

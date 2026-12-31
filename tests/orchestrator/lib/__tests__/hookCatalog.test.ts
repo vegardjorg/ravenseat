@@ -7,9 +7,9 @@
 // file; (3) diff-hygiene and migration-safety answer a note by default and a block only with --block; (4)
 // bootstrap-codegen runs nothing and exits 0 without a known codegen tool; (5) enable and disable are refused from a
 // track worktree; (6) wave 2 (HOOKS-SAMPLES-2): eight more samples enable and disable on their events (notify-sound on
-// two), auto-approve-rules never approves a protected path, guard file, other class or code file; (7) team samples
-// (HOOKS-TEAMS-1): linear-sync and jira-sync create or link an issue on task.added, move it on after.merge, comment on
-// after.push, send nothing and write nothing without env, and never print a credential (fake HTTP only). Unit level: no child process (the samples' pure parts are imported, the runner is a stub).
+// two), auto-approve-rules never approves a protected path, guard file, other class or code file; (7) a retired
+// sample is refused with the way on, and a copy in use is listed and can be turned off. Unit level: no child process (the
+// samples' pure parts are imported, the runner is a stub).
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -85,8 +85,8 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     expect(contract).toContain('(plugins.md#the-catalog)');
   });
 
-  it('each of the 14 samples passes the plugin format, and each env name it lists is read by its script', () => {
-    expect(HC.SAMPLES).toHaveLength(14);
+  it('each of the 12 samples passes the plugin format, and each env name it lists is read by its script', () => {
+    expect(HC.SAMPLES).toHaveLength(12);
     for (const s of HC.SAMPLES) {
       const r = PM.checkManifest(HC.sampleManifest(s));
       expect(r.error, s.name).toBeNull();
@@ -230,7 +230,7 @@ describe('enable and disable', () => {
   it('enable names a required key that is missing and never prints the value of a key (PLUGIN-FIX-1)', () => {
     const { root, configFile } = project();
     const env = { JIRA_BASE_URL: 'https://fake-acme.example', JIRA_API_TOKEN: 'fake-jira-token-1', JIRA_PROJECT: '' };
-    const lines = HC.enableSample('jira-sync', { root, configFile, env }).lines;
+    const lines = HC.enableSample('jira', { root, configFile, env }).lines;
     expect(lines).toContain('Not set in your environment: JIRA_EMAIL, JIRA_PROJECT');
     expect(lines.join('\n')).not.toMatch(/fake-/);
     const set = HC.enableSample('sqlite-test-clone', { root, configFile, env: { SQLITE_TEST_DB: 'fake-1.db' } }).lines.join('\n');
@@ -416,23 +416,33 @@ describe('a plugin that ships as a folder (PLUGIN-POLL-1)', () => {
   });
 });
 
-describe('the linear plugin and the sample linear-sync (PLUGIN-LINEAR-1)', () => {
-  const LINE = 'Clashes with linear-sync, which is on too: both write to Linear. Keep one of them: ravenseat plugins disable linear-sync, or ravenseat plugins disable linear.';
+describe('the retired samples linear-sync and jira-sync', () => {
+  it.each([['linear-sync', 'linear', 'Linear', 'LINEAR_CREATE'], ['jira-sync', 'jira', 'Jira', 'JIRA_CREATE']])('%s is refused; a copy in use is listed with %s as the way on, and can be turned off', (name, use, service, create) => {
+    const way = `${name} no longer ships with Ravenseat: ${use} makes the issues too when ${create}=on is set where the queue runs, and uses the links ${name} stored. It comments the merge, but not the push. While ${name} is on, ${use} makes none. Turn that on with: ravenseat plugins enable ${use}. A copy of ${name} that is on goes on working until you turn it off with: ravenseat plugins disable ${name}`;
+    expect(HC.catalogLines().join('\n')).not.toContain(name);
+    expect(fs.existsSync(path.join(HC.SAMPLE_DIR, `${name}.mjs`))).toBe(false);
 
-  it.each([['linear', 'linear-sync'], ['linear-sync', 'linear']])('a warning shows when both are on: %s first, then %s', (first, second) => {
-    const { root, configFile } = project();
-    const env = { LINEAR_API_KEY: 'fake-lin-key-1' };
-    const notices = () => HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env }).plugins.map((p: { name: string }) => [p.name, HC.noticeLines(p).filter((l: string) => l.startsWith('Clashes'))]);
-    const one = HC.enableSample(first, { root, configFile, env });
-    expect(one.code, one.lines.join('\n')).toBe(0);
-    expect(one.lines.join('\n')).not.toMatch(/Clashes/);
-    const both = HC.enableSample(second, { root, configFile, env });
-    expect(both.code).toBe(0);
-    const clash = second === 'linear' ? LINE : LINE.replace('Clashes with linear-sync', 'Clashes with linear').replace('disable linear-sync, or ravenseat plugins disable linear.', 'disable linear, or ravenseat plugins disable linear-sync.');
-    expect(both.lines.filter((l: string) => l.startsWith('Clashes'))).toEqual([clash]);
-    expect(Object.fromEntries(notices())).toMatchObject({ linear: [LINE], 'linear-sync': [expect.stringMatching(/^Clashes with linear, which is on too/)] });
-    HC.disableSample(first, { root, configFile });
-    expect(notices().flatMap(([, lines]: [string, string[]]) => lines)).toEqual([]);
+    const events = ['task.added', 'after.merge', 'after.push'];
+    const entry = { cmd: ['node', `.ravenseat/hooks/${name}.mjs`], required: false };
+    const { root, configFile } = project(`${JSON.stringify({ hooks: Object.fromEntries(events.map((ev) => [ev, [entry]])) }, null, 2)}\n`);
+    const copy = path.join(root, '.ravenseat', 'hooks', `${name}.mjs`);
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '../../../../legacy-plugins', `${name}.mjs`), copy);
+    const o = { root, configFile, env: {} };
+    const text = fs.readFileSync(configFile, 'utf8');
+    expect(HC.enableSample(name, o)).toEqual({ code: 1, lines: [way] });
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(text);
+
+    const notices = () => Object.fromEntries(HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env: {} }).plugins.map((p: { name: string }) => [p.name, HC.noticeLines(p)]));
+    expect(notices()[name]).toContain(way);
+    expect(HC.enableSample(use, o).code).toBe(0);
+    const clash = (a: string, b: string) => `Clashes with ${b}, which is on too: both write to ${service}. Keep one of them: ravenseat plugins disable ${b}, or ravenseat plugins disable ${a}.`;
+    expect(notices()).toEqual({ [name]: expect.arrayContaining([way, clash(name, use)]), [use]: expect.arrayContaining([clash(use, name)]) });
+
+    expect(HC.disableSample(name, o).code).toBe(0);
+    expect(fs.readFileSync(configFile, 'utf8')).not.toContain(name);
+    expect(JSON.stringify(notices())).not.toContain('Clashes');
+    expect(fs.existsSync(copy)).toBe(true);
   });
 });
 
@@ -972,326 +982,5 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     calls.length = 0; // a bundle that is not committed: localSamples.test.ts
     expect(BS.run({ input: payload('-b'), block: true, env, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
     expect(calls).toEqual([]);
-  });
-});
-
-// ---- team samples (HOOKS-TEAMS-1): linear-sync and jira-sync, fake HTTP only ----
-const TEAM_EVENTS = ['task.added', 'after.merge', 'after.push'];
-const LINEAR_KEY = 'fake-lin-api-key-123';
-const JIRA_TOKEN = 'fake-jira-token-456';
-const JIRA_ENV = { JIRA_BASE_URL: 'https://acme.atlassian.net/', JIRA_EMAIL: 'bot@example.com', JIRA_API_TOKEN: JIRA_TOKEN, JIRA_PROJECT: 'ENG' };
-const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
-const PUSH_SHA = 'ffeeddccbbaa99887766554433221100ffeeddcc';
-
-type Call = { url: string; init: { method: string; headers: Record<string, string>; body?: string; redirect?: string } };
-const reply = (status: number, body: unknown) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
-
-/** A fake Linear GraphQL endpoint: answers by the operation in the query and records every call. */
-function fakeLinear() {
-  const calls: Call[] = [];
-  const send = async (url: string, init: Call['init']) => {
-    calls.push({ url, init });
-    const q = JSON.parse(init.body ?? '{}').query as string;
-    if (q.includes('issueCreate')) return reply(200, { data: { issueCreate: { success: true, issue: { id: 'uuid-7', identifier: 'ENG-7' } } } });
-    if (q.includes('issueUpdate')) return reply(200, { data: { issueUpdate: { success: true } } });
-    if (q.includes('commentCreate')) return reply(200, { data: { commentCreate: { success: true } } });
-    if (q.includes('states')) return reply(200, { data: { issue: { team: { states: { nodes: [{ id: 'state-done' }] } } } } });
-    if (q.includes('teams')) return reply(200, { data: { teams: { nodes: [{ id: 'team-1' }] } } });
-    return reply(200, { data: { issue: { id: 'uuid-12', identifier: 'ENG-12' } } });
-  };
-  const ops = () => calls.map((c) => JSON.parse(c.init.body ?? '{}'));
-  return { calls, send, ops };
-}
-
-/** A fake Jira Cloud REST API: answers by method and path and records every call. */
-function fakeJira() {
-  const calls: Call[] = [];
-  const send = async (url: string, init: Call['init']) => {
-    calls.push({ url, init });
-    const p = new URL(url).pathname;
-    if (init.method === 'POST' && p.endsWith('/rest/api/3/issue')) return reply(201, { key: 'ENG-7' });
-    if (init.method === 'GET' && p.endsWith('/transitions'))
-      return reply(200, { transitions: [{ id: '11', to: { statusCategory: { key: 'indeterminate' } } }, { id: '31', to: { statusCategory: { key: 'done' } } }] });
-    if (init.method === 'POST' && p.endsWith('/transitions')) return reply(204, null);
-    if (init.method === 'POST' && p.endsWith('/comment')) return reply(201, { id: '1' });
-    return reply(200, { key: 'ENG-12' });
-  };
-  return { calls, send };
-}
-
-const teamPayload = (root: string, event: string, extra: object = {}) => ({ schema: 'ravenseat.hook.v1', event, projectRoot: root, baseBranch: 'main', ...extra });
-
-describe('team samples: linear-sync and jira-sync in the catalog', () => {
-  it('both are listed on task.added, after.merge and after.push, shipped, never blocking, and enable and disable on all three events', () => {
-    for (const name of ['linear-sync', 'jira-sync']) {
-      const s = HC.sampleFor(name);
-      expect(s.events).toEqual(TEAM_EVENTS);
-      expect(s.event).toBe('task.added');
-      expect(s.blockable).toBe(false);
-      expect(fs.existsSync(path.join(HC.SAMPLE_DIR, `${name}.mjs`))).toBe(true);
-      expect(HC.catalogLines().join('\n')).toContain(`  ${name} (${TEAM_EVENTS.join(', ')}): `);
-      const { root, configFile } = project();
-      expect(HC.enableSample(name, { root, configFile }).code).toBe(0);
-      const rel = `.ravenseat/hooks/${name}.mjs`;
-      const hooks = readConfig(configFile).hooks;
-      expect(Object.keys(hooks)).toEqual(TEAM_EVENTS);
-      for (const ev of TEAM_EVENTS) expect(hooks[ev]).toEqual([{ cmd: ['node', rel], required: false }]);
-      expect(HC.enableSample(name, { root, configFile, block: true }).code).toBe(2);
-      const off = HC.disableSample(name, { root, configFile });
-      expect(off.code).toBe(0);
-      expect(off.lines.join('\n')).toContain('hooks.task.added and hooks.after.merge and hooks.after.push');
-      expect(readConfig(configFile).hooks).toBeUndefined();
-      expect(fs.existsSync(path.join(root, ...rel.split('/')))).toBe(true);
-    }
-  });
-});
-
-describe('the jira plugin and the sample jira-sync (PLUGIN-JIRA-1)', () => {
-  it.each([['jira', 'jira-sync'], ['jira-sync', 'jira']])('a warning shows on both when both are on: %s first, then %s', (first, second) => {
-    const { root, configFile } = project();
-    const line = (name: string, other: string) => `Clashes with ${other}, which is on too: both write to Jira. Keep one of them: ravenseat plugins disable ${other}, or ravenseat plugins disable ${name}.`;
-    const clashes = (lines: string[]) => lines.filter((l) => l.startsWith('Clashes'));
-    const one = HC.enableSample(first, { root, configFile, env: JIRA_ENV });
-    expect(one.code, one.lines.join('\n')).toBe(0);
-    expect(clashes(one.lines)).toEqual([]);
-    expect(clashes(HC.enableSample(second, { root, configFile, env: JIRA_ENV }).lines)).toEqual([line(second, first)]);
-    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env: JIRA_ENV });
-    const shown = Object.fromEntries(plugins.map((p: { name: string }) => [p.name, clashes(HC.noticeLines(p))]));
-    expect(shown).toEqual({ jira: [line('jira', 'jira-sync')], 'jira-sync': [line('jira-sync', 'jira')] });
-  });
-});
-
-describe('team samples: linear-sync', () => {
-  it('without LINEAR_API_KEY: one note per event, no network call, nothing written', async () => {
-    const LS = await import(`${EX}/linear-sync.mjs`);
-    const { root } = project();
-    let sent = 0;
-    const send = async () => {
-      sent += 1;
-      return reply(200, {});
-    };
-    for (const ev of TEAM_EVENTS) {
-      const lines: string[] = [];
-      const e = teamPayload(root, ev, { task: { id: 'A-1', title: 'Add login', class: 'K', mergeSha: SHA }, push: { sha: PUSH_SHA, branch: 'main' } });
-      expect(await LS.main({ input: JSON.stringify(e), env: {}, send, root, out: (l: string) => lines.push(l) })).toBe(0);
-      expect(lines).toEqual([JSON.stringify({ note: 'linear-sync: LINEAR_API_KEY is not set, nothing sent' })]);
-    }
-    expect(sent).toBe(0);
-    expect(fs.existsSync(path.join(root, '.ravenseat'))).toBe(false);
-  });
-
-  it('creates an issue on task.added, links "[ENG-12]" instead, moves it to done on after.merge and comments the push once', async () => {
-    const LS = await import(`${EX}/linear-sync.mjs`);
-    const { root } = project();
-    const env = { LINEAR_API_KEY: LINEAR_KEY };
-    const f = fakeLinear();
-    const added = teamPayload(root, 'task.added', { task: { id: 'A-1', title: 'Add login', class: 'K' } });
-    expect(await LS.run(added, { env, send: f.send, root })).toBe('linear-sync: created ENG-7 for A-1');
-    const create = f.ops().find((o) => o.query.includes('issueCreate'));
-    expect(create.variables.input).toEqual({ id: expect.stringMatching(/^[0-9a-f-]{36}$/), teamId: 'team-1', title: 'A-1: Add login', description: 'Ravenseat task A-1 (class K).' });
-    for (const c of f.calls) {
-      expect(c.url).toBe('https://api.linear.app/graphql');
-      expect(c.init.headers.Authorization).toBe(LINEAR_KEY);
-      expect(c.init.redirect).toBe('error');
-    }
-    const file = LS.linkFile(root);
-    expect(JSON.parse(fs.readFileSync(file, 'utf8')).tasks['A-1']).toEqual({ issue: 'ENG-7', issueId: 'uuid-7' });
-
-    f.calls.length = 0;
-    expect(await LS.run(added, { env, send: f.send, root })).toMatch(/A-1 is already linked to ENG-7/);
-    expect(f.calls).toHaveLength(0);
-
-    const linked = teamPayload(root, 'task.added', { task: { id: 'B-2', title: 'Fix [ENG-12] crash', class: 'U' } });
-    expect(await LS.run(linked, { env: { ...env, LINEAR_TEAM_ID: 'team-x' }, send: f.send, root })).toBe('linear-sync: linked B-2 to ENG-12');
-    expect(f.ops().map((o) => o.variables)).toEqual([{ id: 'ENG-12' }]);
-
-    f.calls.length = 0;
-    const merged = teamPayload(root, 'after.merge', { task: { id: 'A-1', title: 'Add login', mergeSha: SHA } });
-    expect(await LS.run(merged, { env, send: f.send, root })).toBe(`linear-sync: ENG-7 moved to done (${SHA.slice(0, 7)})`);
-    const ops = f.ops();
-    expect(ops.find((o) => o.query.includes('issueUpdate')).variables).toEqual({ id: 'uuid-7', input: { stateId: 'state-done' } });
-    expect(ops.find((o) => o.query.includes('commentCreate')).variables.input).toEqual({ issueId: 'uuid-7', body: `Merged in ${SHA}.` });
-
-    f.calls.length = 0;
-    const pushed = teamPayload(root, 'after.push', { push: { sha: PUSH_SHA, branch: 'main' } });
-    expect(await LS.run(pushed, { env, send: f.send, root })).toMatch(/commented the push ffeeddc on 1 issue$/);
-    expect(f.ops().map((o) => o.variables.input)).toEqual([{ issueId: 'uuid-7', body: `Pushed ${PUSH_SHA} to main.` }]);
-    f.calls.length = 0;
-    expect(await LS.run(pushed, { env, send: f.send, root })).toMatch(/no merged issue waits/);
-    expect(f.calls).toHaveLength(0);
-    expect(await LS.run(teamPayload(root, 'after.merge', { task: { id: 'Z-9' } }), { env, send: f.send, root })).toMatch(/no linked issue for Z-9/);
-  });
-
-  it('creates nothing when the key sees more than one team and LINEAR_TEAM_ID is not set', async () => {
-    const LS = await import(`${EX}/linear-sync.mjs`);
-    const { root } = project();
-    const send = async () => reply(200, { data: { teams: { nodes: [{ id: 't1' }, { id: 't2' }] } } });
-    const e = teamPayload(root, 'task.added', { task: { id: 'A-1', title: 'x' } });
-    expect(await LS.run(e, { env: { LINEAR_API_KEY: LINEAR_KEY }, send, root })).toMatch(/more than one team: set LINEAR_TEAM_ID/);
-    expect(fs.existsSync(LS.linkFile(root))).toBe(false);
-  });
-});
-
-describe('team samples: jira-sync', () => {
-  // KS-S62 (review HOOKS-TEAMS-1 tests#1 L1, L2): only the bracket form links; a bare queue id in a title is plain text.
-  it('linkedKey reads "[KEY-n]" only, never a bare queue id; configFrom refuses a bad project key', async () => {
-    const JS = await import(`${EX}/jira-sync.mjs`);
-    expect(JS.linkedKey('Fix login [ENG-12]')).toBe('ENG-12');
-    expect(JS.linkedKey('HOOKS-TEAMS-1: team samples')).toBeNull();
-    expect(JS.linkedKey('see ENG-12 and [eng-12]')).toBeNull();
-    expect(JS.linkedKey(null)).toBeNull();
-    const env = { JIRA_BASE_URL: 'https://x.atlassian.net', JIRA_EMAIL: 'a@example.invalid', JIRA_API_TOKEN: 'fake-token', JIRA_PROJECT: 'eng' };
-    expect(JS.configFrom(env).skip).toMatch(/JIRA_PROJECT is not a project key/);
-  });
-
-  it('without the four settings: one note naming the missing ones, no network call, nothing written', async () => {
-    const JS = await import(`${EX}/jira-sync.mjs`);
-    const { root } = project();
-    let sent = 0;
-    const send = async () => {
-      sent += 1;
-      return reply(200, {});
-    };
-    for (const ev of TEAM_EVENTS) {
-      const lines: string[] = [];
-      const e = teamPayload(root, ev, { task: { id: 'A-1', title: 'Add login', mergeSha: SHA }, push: { sha: PUSH_SHA } });
-      expect(await JS.main({ input: JSON.stringify(e), env: {}, send, root, out: (l: string) => lines.push(l) })).toBe(0);
-      expect(lines).toEqual([JSON.stringify({ note: 'jira-sync: JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT are not set, nothing sent' })]);
-    }
-    expect(await JS.run(teamPayload(root, 'task.added', { task: { id: 'A-1' } }), { env: { JIRA_API_TOKEN: JIRA_TOKEN }, send, root })).toBe(
-      'jira-sync: JIRA_BASE_URL, JIRA_EMAIL, JIRA_PROJECT are not set, nothing sent',
-    );
-    expect(await JS.run(teamPayload(root, 'task.added', { task: { id: 'A-1' } }), { env: { ...JIRA_ENV, JIRA_BASE_URL: 'http://acme.atlassian.net' }, send, root })).toMatch(
-      /JIRA_BASE_URL is not https:/,
-    );
-    expect(sent).toBe(0);
-    expect(fs.existsSync(path.join(root, '.ravenseat'))).toBe(false);
-  });
-
-  it('creates an issue on task.added, links "[ENG-12]" instead, transitions to done on after.merge and comments the push once', async () => {
-    const JS = await import(`${EX}/jira-sync.mjs`);
-    const { root } = project();
-    const f = fakeJira();
-    const added = teamPayload(root, 'task.added', { task: { id: 'A-1', title: 'Add login', class: 'K' } });
-    expect(await JS.run(added, { env: JIRA_ENV, send: f.send, root })).toBe('jira-sync: created ENG-7 for A-1');
-    expect(f.calls).toHaveLength(1);
-    expect(f.calls[0].url).toBe('https://acme.atlassian.net/rest/api/3/issue');
-    expect(f.calls[0].init.headers.Authorization).toBe(`Basic ${Buffer.from(`bot@example.com:${JIRA_TOKEN}`).toString('base64')}`);
-    expect(f.calls[0].init.redirect).toBe('error');
-    const fields = JSON.parse(f.calls[0].init.body ?? '{}').fields;
-    expect(fields).toMatchObject({ project: { key: 'ENG' }, issuetype: { name: 'Task' }, summary: 'A-1: Add login', labels: ['ravenseat', 'class-K'] });
-    expect(JSON.parse(fs.readFileSync(JS.linkFile(root), 'utf8')).tasks['A-1']).toEqual({ issue: 'ENG-7' });
-
-    f.calls.length = 0;
-    expect(await JS.run(added, { env: JIRA_ENV, send: f.send, root })).toMatch(/already linked to ENG-7/);
-    expect(await JS.run(teamPayload(root, 'task.added', { task: { id: 'B-2', title: '[ENG-12] Fix crash' } }), { env: JIRA_ENV, send: f.send, root })).toBe(
-      'jira-sync: linked B-2 to ENG-12',
-    );
-    expect(f.calls.map((c) => `${c.init.method} ${c.url}`)).toEqual(['GET https://acme.atlassian.net/rest/api/3/issue/ENG-12?fields=summary']);
-
-    f.calls.length = 0;
-    const merged = teamPayload(root, 'after.merge', { task: { id: 'A-1', mergeSha: SHA } });
-    expect(await JS.run(merged, { env: JIRA_ENV, send: f.send, root })).toBe(`jira-sync: ENG-7 moved to done (${SHA.slice(0, 7)})`);
-    expect(f.calls.map((c) => `${c.init.method} ${new URL(c.url).pathname}`)).toEqual([
-      'GET /rest/api/3/issue/ENG-7/transitions',
-      'POST /rest/api/3/issue/ENG-7/transitions',
-      'POST /rest/api/3/issue/ENG-7/comment',
-    ]);
-    expect(JSON.parse(f.calls[1].init.body ?? '{}')).toEqual({ transition: { id: '31' } });
-    expect(JSON.stringify(JSON.parse(f.calls[2].init.body ?? '{}'))).toContain(`Merged in ${SHA}.`);
-
-    f.calls.length = 0;
-    const pushed = teamPayload(root, 'after.push', { push: { sha: PUSH_SHA, branch: 'main' } });
-    expect(await JS.run(pushed, { env: JIRA_ENV, send: f.send, root })).toMatch(/commented the push ffeeddc on 1 issue$/);
-    expect(f.calls.map((c) => `${c.init.method} ${new URL(c.url).pathname}`)).toEqual(['POST /rest/api/3/issue/ENG-7/comment']);
-    expect(await JS.run(pushed, { env: JIRA_ENV, send: f.send, root })).toMatch(/no merged issue waits/);
-  });
-});
-
-describe('team samples: a credential never appears in a note, a block or the link file', () => {
-  const cases = [
-    { file: 'linear-sync.mjs', env: { LINEAR_API_KEY: LINEAR_KEY }, secrets: [LINEAR_KEY] },
-    { file: 'jira-sync.mjs', env: JIRA_ENV, secrets: [JIRA_TOKEN, Buffer.from(`bot@example.com:${JIRA_TOKEN}`).toString('base64')] },
-  ];
-  it.each(cases)('$file: a thrown error with the secret, an HTTP 401 and a junk answer give short notes without it', async ({ file, env, secrets }) => {
-    const mod = await import(`${EX}/${file}`);
-    const { root } = project();
-    const lines: string[] = [];
-    const out = (l: string) => lines.push(l);
-    const leak = async (_url: string, init: Call['init']) => {
-      throw new Error(`fetch failed: ${init.headers.Authorization} ${JSON.stringify(env)}`);
-    };
-    const denied = async () => ({ ok: false, status: 401, json: async () => ({ message: `bad token ${secrets[0]}` }), text: async () => secrets[0] });
-    const junk = async () => ({ ok: true, status: 200, json: async () => ({ errors: [{ message: secrets[0] }], key: '' }) });
-    // a merged link so after.merge and after.push reach the network too
-    fs.mkdirSync(path.join(root, '.ravenseat', 'hooks'), { recursive: true });
-    fs.writeFileSync(mod.linkFile(root), JSON.stringify({ tasks: { 'M-1': { issue: 'ENG-3', issueId: 'uuid-3', merged: SHA } } }));
-    for (const send of [leak, denied, junk])
-      for (const ev of TEAM_EVENTS) {
-        const e = teamPayload(root, ev, { task: { id: ev === 'after.merge' ? 'M-1' : 'N-1', title: 'New', mergeSha: SHA }, push: { sha: PUSH_SHA, branch: 'main' } });
-        expect(await mod.main({ input: JSON.stringify(e), env, send, root, out })).toBe(0);
-      }
-    expect(lines).toHaveLength(9);
-    for (const l of lines) expect(Object.keys(JSON.parse(l))).toEqual(['note']);
-    expect(lines.join('\n')).toMatch(/HTTP 401/);
-    expect(lines.join('\n')).toMatch(/the request failed \(Error\)/);
-    const written = fs.readFileSync(mod.linkFile(root), 'utf8');
-    for (const s of secrets) {
-      expect(lines.join('\n')).not.toContain(s);
-      expect(written).not.toContain(s);
-    }
-  });
-});
-
-// FIX-HOOKS-SAMPLES-1 (external review 18.12, M7): the link file is written to a temp file in its folder and renamed
-// over the old one, never written in place; a failed rename keeps the old file and leaves no temp file behind.
-describe('team samples: the link file is written atomically', () => {
-  /** The real file calls, each recorded; `failRename` makes the next N renames fail with that code. */
-  function recordingIo() {
-    const calls: [string, string, string?][] = [];
-    const io = {
-      failRename: [] as string[],
-      mkdirSync: (d: string, o: object) => fs.mkdirSync(d, o),
-      writeFileSync: (f: string, t: string) => (calls.push(['write', f]), fs.writeFileSync(f, t)),
-      rename: async (a: string, b: string) => {
-        calls.push(['rename', a, b]);
-        const code = io.failRename.shift();
-        if (code) throw Object.assign(new Error(code), { code });
-        await fs.promises.rename(a, b);
-      },
-      rmSync: (f: string, o: object) => fs.rmSync(f, o),
-    };
-    return { io, calls };
-  }
-
-  it.each(['linear-sync.mjs', 'jira-sync.mjs'])('%s writeLinks: temp file plus rename, a busy target retried, old file kept on a failure', async (file) => {
-    const mod = await import(`${EX}/${file}`);
-    const { root } = project();
-    const target = mod.linkFile(root);
-    const dir = path.dirname(target);
-    await mod.writeLinks(target, { tasks: { 'A-1': { issue: 'ENG-1' } } });
-    const { io, calls } = recordingIo();
-    const next = { tasks: { 'A-1': { issue: 'ENG-1', merged: SHA } } };
-    // One EPERM (a Windows reader holds the file) is retried; the file is never written in place.
-    io.failRename.push('EPERM');
-    await mod.writeLinks(target, next, io);
-    const tmp = calls[0][1];
-    expect(path.dirname(tmp)).toBe(dir);
-    expect(tmp).toMatch(/\.tmp$/);
-    expect(calls).toEqual([['write', tmp], ['rename', tmp, target], ['rename', tmp, target]]);
-    expect(mod.readLinks(target)).toEqual(next);
-    expect(fs.readdirSync(dir)).toEqual([path.basename(target)]);
-    // Another failure is not retried: it throws, the old file stays whole and the temp file is gone.
-    io.failRename.push('ENOSPC');
-    await expect(mod.writeLinks(target, { tasks: {} }, io)).rejects.toThrow('ENOSPC');
-    expect(mod.readLinks(target)).toEqual(next);
-    expect(fs.readdirSync(dir)).toEqual([path.basename(target)]);
-    // A target that stays busy, whatever the code says: five tries, then it throws and leaves no temp file.
-    calls.length = 0;
-    io.failRename.push('EPERM', 'EBUSY', 'EACCES', 'EPERM', 'EBUSY');
-    await expect(mod.writeLinks(target, { tasks: {} }, io)).rejects.toThrow('EBUSY');
-    expect(calls.filter(([what]) => what === 'rename')).toHaveLength(5);
-    expect(mod.readLinks(target)).toEqual(next);
-    expect(fs.readdirSync(dir)).toEqual([path.basename(target)]);
   });
 });

@@ -1,7 +1,8 @@
-// linear 1.2.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Linear issue with a chosen label becomes a proposed
+// linear 1.3.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Linear issue with a chosen label becomes a proposed
 // task, and the issue then follows the task: in progress, done, cancelled. issues.mjs gives the Issues page the open issues,
 // and shares the calls and the link files here. An issue made into a task or a plan on that page gives no proposal here.
-// `ravenseat linear check` is check() at the end: it only reads, in Linear and nowhere else.
+// With LINEAR_CREATE=on a new task also gets an issue (tasks.mjs). `ravenseat linear check` is check() at the end: it only reads,
+// in Linear and nowhere else.
 //
 // A LOOK (every 5 minutes) asks Linear for the issues with the label that changed since the last look. Linear does not
 // promise that a new label changes updatedAt, so once an hour it asks for all of them. An issue it does not know gives
@@ -16,16 +17,20 @@
 // reporter text, and the issue's address (addressOf). Comments are never read: with your own key they carry your name, so they could not be told from yours.
 //
 // The key is only sent in the Authorization header to api.linear.app, and never printed or written to a file. No redirect is
-// followed. An issue made or linked by the sample linear-sync is left to that one. Plain Node 18+, no imports from Ravenseat.
+// followed. An issue made or linked by the older sample linear-sync is left alone while LINEAR_CREATE is off. Plain Node
+// 18+, no imports from Ravenseat.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { adopt, commentMerge, makeIssues, noteNew, syncIsOn } from './tasks.mjs'; // it imports from here too: used in functions only
+
 export const NAME = 'linear';
 export const ENV_KEY = 'LINEAR_API_KEY';
 const ENV_LABEL = 'LINEAR_LABEL';
+const ENV_CREATE = 'LINEAR_CREATE';
 export const ENV_TEAM = 'LINEAR_TEAM_ID';
 const LABEL = 'ravenseat-import';
 const API = 'https://api.linear.app/graphql';
@@ -36,7 +41,7 @@ const ALL_MS = 55 * 60_000; // all labelled issues once an hour, with a look eve
 const OVERLAP_MS = 2 * 60_000; // a change can become visible a little after its own time
 const IMPORT_MAX = 10; // issues per look
 const COMMANDS_MAX = 40; // per minute: Ravenseat pauses a plugin at more than 60
-const TRIES = 5;
+export const TRIES = 5;
 const TITLE_MAX = 160;
 const TELL_MAX = 40; // lines for the user per look: Ravenseat reads at most 100 lines of a run
 
@@ -78,7 +83,7 @@ function quote(text, { secret, title = '' }) {
 // ---- the files ----
 
 /** A JSON file: its object, `none` when it is not there, or null when it is damaged. Throws when it cannot be read. */
-function readJson(file, none, good) {
+export function readJson(file, none, good) {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
@@ -87,7 +92,7 @@ function readJson(file, none, good) {
     throw new Quiet(`${path.basename(file)} cannot be read (${e?.code ?? 'error'})`, { stop: true });
   }
   try {
-    const o = JSON.parse(text);
+    const o = JSON.parse(text.replace(/^\uFEFF/, ''));
     return isMap(o) && good(o) ? o : null;
   } catch {
     return null;
@@ -124,12 +129,17 @@ async function writeJson(file, o) {
 export const linkFile = (dir) => path.join(path.dirname(dir), NAME, `${NAME}.json`);
 
 /** The link file's object: with no links when it is not there, null when it is damaged. */
-export const readLinks = (dir) => readJson(linkFile(dir), { links: {} }, (o) => isMap(o.links) && Object.values(o.links).every(isMap) && (o.page === undefined || isMap(o.page)));
+export const readLinks = (dir) => readJson(linkFile(dir), { links: {} }, (o) => isMap(o.links) && Object.values(o.links).every(isMap) && (o.page === undefined || isMap(o.page)) && (o.make === undefined || (isMap(o.make) && Object.values(o.make).every(isMap))));
 
-/** What the sample linear-sync holds: issue ids and issue keys. */
-export function syncedIssues(dir) {
+/** The link file of the older sample linear-sync, or one without tasks. Only read. */
+export function readSync(dir) {
   const o = readJson(path.join(dir, 'linear-sync.json'), { tasks: {} }, (x) => isMap(x.tasks) && (x.waiting === undefined || isMap(x.waiting)));
   if (!o) throw new Quiet('linear-sync.json is damaged, so it is not known which issues are its own: nothing is imported or moved', { stop: true });
+  return o;
+}
+
+/** What linear-sync holds: issue ids and issue keys. o: readSync. */
+export function syncedIssues(o) {
   const [made, waiting] = [Object.values(o.tasks), Object.values(o.waiting ?? {})];
   const named = waiting.map((w) => /\[([A-Z][A-Z0-9]{0,9}-\d{1,9})\]/.exec(String(w?.title ?? ''))?.[1]);
   return new Set([...made.flatMap((l) => [l?.issueId, l?.issue]), ...waiting.map((w) => w?.uuid), ...named].filter(Boolean));
@@ -151,7 +161,7 @@ const M_MOVE = 'mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(
  * One GraphQL call, not tried again here: the next look does that. Never gives the key or the answer's text in an error.
  * ctx: { key, send, requestMs? }, requestMs(): the milliseconds this call may take.
  */
-async function gql(ctx, query, variables) {
+export async function gql(ctx, query, variables) {
   let res;
   let body = null;
   try {
@@ -231,6 +241,7 @@ async function move(id, link, ctx) {
     else if (ENDED.includes(link.want)) link.ended = link.want;
     else delete link.ended;
   }
+  if (link.commit) await commentMerge(id, link, ctx);
   settle(link);
 }
 
@@ -253,7 +264,7 @@ function askCli(env) {
 }
 
 /** The task, or the issue of the Issues page (linear:ENG-12), as `info --json` gives it. Null when there is none with this id. */
-async function taskOf(id, ctx) {
+export async function taskOf(id, ctx) {
   const r = await ctx.ask(['info', id, '--json']);
   if (r.code !== 0) {
     if (/unknown task/i.test(`${r.err}${r.out}`)) return null;
@@ -280,6 +291,7 @@ async function wantedOf(id, link, ctx) {
   }
   delete link.follows;
   delete link.declined;
+  delete link.commit;
   // A batch has no approval time of its own, so one on any task on the way counts. What was started was agreed on too.
   const agreed = (t) => Boolean(t?.approved || t?.started);
   let accepted = agreed(task);
@@ -293,10 +305,12 @@ async function wantedOf(id, link, ctx) {
     task = next;
     accepted ||= agreed(task);
   }
-  if (task?.status === 'cancelled' && !accepted) {
+  // An issue made for the task is the task's own, so it ends with it, also when that was only a proposal.
+  if (task?.status === 'cancelled' && !accepted && link.made !== 'new') {
     link.declined = true;
     return null;
   }
+  if (ctx.makes && link.made && link.sent !== 'completed' && task?.status === 'done' && /^[0-9a-f]{7,64}$/i.test(task.merge_commit ?? '')) link.commit = task.merge_commit;
   return TYPES[task?.status] ?? null;
 }
 
@@ -329,7 +343,7 @@ async function follow(ctx, place) {
   let failed = 0; // in a row
   for (const [id, link] of due) {
     if (ctx.left() <= 0) break;
-    if (ctx.synced.has(id)) {
+    if (ctx.synced.has(id) && !(ctx.makes && link.made)) {
       settle(link);
       continue;
     }
@@ -487,6 +501,32 @@ function placeOf(cursor, now) {
 
 // ---- one run ----
 
+/** Is LINEAR_CREATE on? Only then does a task's title go out in a new issue. */
+const isOn = (env) => /^on$/i.test(String(env[ENV_CREATE] ?? '').trim());
+
+/**
+ * May this run make issues? Not while linear-sync is on: only one of them may, or a task gets two. Null when that is not known: a new
+ * task is then kept for later. The user is told once.
+ */
+function mayMake(ctx, root, env) {
+  const { data } = ctx;
+  let line = null;
+  let may = true;
+  try {
+    if (syncIsOn(root, env)) {
+      may = false;
+      line = `${ENV_CREATE} is on, but linear-sync is on too, so that one makes the issues and this plugin makes none. To change over: ravenseat plugins disable linear-sync`;
+    }
+  } catch (e) {
+    may = null;
+    line = reason(e);
+  }
+  if (line && data.why !== line) ctx.tell(line);
+  if (line) data.why = line;
+  else delete data.why;
+  return may;
+}
+
 /**
  * Handles one batch. An event run ends with 0 also when Linear is down: the change is in the link file, and batches that fail
  * would pause the plugin. A look that did not work ends with 1. One that only has lines for the user is a good one, with its cursor.
@@ -515,7 +555,11 @@ export async function main({
     say('stdin was not a ravenseat.events.v1 batch');
     return 1;
   }
-  const isLook = !batch.events.length;
+  const creates = isOn(env);
+  // With LINEAR_CREATE off a new task is nothing to this plugin: as if the event did not come.
+  const events = batch.events.filter((e) => creates || e?.name !== 'task.created');
+  if (batch.events.length && !events.length) return 0;
+  const isLook = !events.length;
   const key = String(env[ENV_KEY] ?? '').trim();
   if (!key) {
     say(`${ENV_KEY} is not set, so nothing was read or sent`);
@@ -561,18 +605,25 @@ export async function main({
     ctx.saved = JSON.stringify(ctx.data);
     const links = Object.values(ctx.data.links);
     const place = isLook ? placeOf(batch.poll?.cursor, now()) : null;
+    ctx.makes = creates && mayMake(ctx, path.resolve(dir, '..', '..'), env);
     // Once an hour, also for what changed while the plugin was off.
     if (isLook && place.all) for (const l of links) if (l.want || !(l.declined || ENDED.includes(l.sent))) l.check = true;
     if (!isLook) {
-      const changed = new Set(batch.events.filter((e) => e?.name === 'task.status-changed').map((e) => e.task));
+      const changed = new Set(events.filter((e) => e?.name === 'task.status-changed').map((e) => e.task));
       const mine = links.filter((l) => changed.has(l.task) || changed.has(l.follows));
-      if (!mine.length) return 0;
+      const isNew = ctx.makes !== false && noteNew(ctx.data, events);
+      if (!mine.length && !isNew) return 0;
       for (const l of mine) l.check = true;
     }
     await ctx.save();
     kept = true;
-    ctx.synced = syncedIssues(dir);
-    // The import first: it takes at most 30 of the commands, and many open tasks to look up could take them all.
+    const sync = readSync(dir);
+    ctx.synced = syncedIssues(sync);
+    if (ctx.makes) {
+      adopt(ctx.data, sync);
+      await makeIssues(ctx, place?.all);
+    }
+    // The import before the moves: it takes at most 30 of the commands, and many open tasks to look up could take them all.
     let works = true;
     if (isLook)
       try {
@@ -651,6 +702,7 @@ export async function check({ env = process.env, send = fetch, now = Date.now, o
       `${teams.length === 1 ? 'Team' : 'Teams'}: ${teams.slice(0, 10).join(', ')}${teams.length > 10 ? `, and ${teams.length - 10}${teams.length === 50 ? ' or more' : ''} others` : ''}`,
       'The key may read issues. Linear does not say if it may also move them: a key with only read access imports issues, but they do not follow their tasks',
       `Open issues with the label "${clean(label, 100)}": ${open}`,
+      ...(isOn(env) ? [`${ENV_CREATE} is on: a new task gets an issue, with its id, title and class`] : []),
     ];
     for (const line of lines) out(line.replaceAll(key, '…'));
     return 0;

@@ -4,7 +4,7 @@
 // Locks: (1) a labelled issue gives one proposal, also after a restart or a crash, and one without the label gives none; (2)
 // the import is always a proposal framed as reporter text, and no comment is ever read; (3) the issue follows the task, also
 // into a batch; (4) Linear down: the newest state is kept and sent later; (5) a team without a state of the type gives one
-// line and nothing is guessed; (6) an issue of linear-sync is left alone; (7) issues.mjs prints all the open issues for the
+// line and nothing is guessed; (6) an issue of linear-sync is left alone, and only with LINEAR_CREATE=on a new task gets one issue, never two; (7) issues.mjs prints all the open issues for the
 // Issues page or fails, and one made into something there gives no second task. Unit level: a fake Linear, a fake command line
 // and a fake clock, no child process and no network. The real scripts with the real command line are one test in
 // queueProposals.test.ts and one in queueIssues.test.ts.
@@ -64,6 +64,12 @@ function setup() {
     requests: [] as Req[],
     commands: [] as string[][],
     moves: [] as [string, string][],
+    /** The input of every issue that was made here. */
+    made: [] as { id: string; teamId: string; title: string; description: string }[],
+    comments: [] as [string, string][],
+    teams: ['team-1'],
+    /** Linear makes the issue, but its answer does not come in time. */
+    lateCreate: false,
     addFails: null as null | ((id: string) => { code: number; err: string } | null),
     /** A crash right after the task is in the queue. */
     dieAfterAdd: false,
@@ -93,6 +99,21 @@ function setup() {
       const x = s.issues.find((i) => i.id === v.id);
       if (!x) return reply(200, { errors: [{ message: 'Entity not found' }] });
       return reply(200, { data: { issue: { id: x.id, state: x.state, team: { states: { nodes: s.states.filter((st) => st.type === type) } } } } });
+    }
+    if (q.includes('issueCreate')) {
+      s.made.push(v.input);
+      issue(100 + s.made.length, { id: v.input.id, title: v.input.title, description: v.input.description, labels: [] });
+      if (s.lateCreate) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      return reply(200, { data: { issueCreate: { success: true, issue: { id: v.input.id, identifier: `ENG-${100 + s.made.length}` } } } });
+    }
+    if (q.includes('commentCreate')) {
+      s.comments.push([v.input.issueId, v.input.body]);
+      return reply(200, { data: { commentCreate: { success: true } } });
+    }
+    if (q.includes('teams(')) return reply(200, { data: { teams: { nodes: s.teams.map((id) => ({ id })) } } });
+    if (q.includes('issue(id: $id) { id identifier }')) {
+      const x = s.issues.find((i) => i.id === v.id || i.identifier === v.id);
+      return reply(200, x ? { data: { issue: { id: x.id, identifier: x.identifier } } } : { errors: [{ message: 'Entity not found' }] });
     }
     const { labels, updatedAt } = v.filter;
     const rows = s.issues.filter((i) => i.labels.includes(labels.name.eq) && (!updatedAt || i.updatedAt >= updatedAt.gte)).sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
@@ -128,6 +149,7 @@ function setup() {
   };
   return Object.assign(s, {
     root,
+    send,
     issue,
     give,
     run,
@@ -315,8 +337,8 @@ describe('nothing starts without the owner', () => {
     const file = JSON.parse(fs.readFileSync(path.join(__dirname, EX, 'linear', 'ravenseat-plugin.json'), 'utf8'));
     const { plugin, error } = PM.checkManifest(file);
     expect(error).toBeNull();
-    expect(plugin).toMatchObject({ name: 'linear', events: ['task.status-changed'], wants: [], poll: 300, unknownNeeds: [], laterEvents: [] });
-    expect(plugin.env.map((e: { name: string }) => e.name)).toEqual(['LINEAR_API_KEY', 'LINEAR_LABEL', 'LINEAR_TEAM_ID']);
+    expect(plugin).toMatchObject({ name: 'linear', events: ['task.created', 'task.status-changed'], wants: [], poll: 300, unknownNeeds: [], laterEvents: [] });
+    expect(plugin.env.map((e: { name: string }) => e.name)).toEqual(['LINEAR_API_KEY', 'LINEAR_LABEL', 'LINEAR_TEAM_ID', 'LINEAR_CREATE']);
   });
 
   it('its answer is a cursor only, never an action', async () => {
@@ -988,5 +1010,122 @@ describe('an issue made by linear-sync is not imported', () => {
     s.task('LIN-ENG-1').status = 'done';
     await s.changed('LIN-ENG-1');
     expect(s.moves).toEqual([]);
+  });
+});
+
+describe('an issue for each new task, only with LINEAR_CREATE=on', () => {
+  /** A project where it is on. add: a new task and its event. config: what queue.config.json has. */
+  function creating(env: Record<string, string> = { LINEAR_CREATE: 'on' }) {
+    const s = setup();
+    const file = path.join(s.root, 'queue.config.json');
+    const config = (o: unknown) => fs.writeFileSync(file, typeof o === 'string' ? o : JSON.stringify(o));
+    config({});
+    Object.assign(s.env, { QUEUE_CONFIG: file }, env);
+    const add = (id: string, more: Partial<Task> = {}) => {
+      s.tasks.push({ id, status: 'waiting', title: 'Do it', class: 'K', ...more });
+      return s.run([{ id: 'n', name: 'task.created', task: id, data: { title: more.title ?? 'Do it', class: 'K', added_by: more.added_by ?? 'owner' } }]);
+    };
+    const sync = (o: unknown) => fs.writeFileSync(path.join(s.dir, 'linear-sync.json'), JSON.stringify(o));
+    return Object.assign(s, { add, config, sync });
+  }
+
+  it.each([[{}], [{ LINEAR_CREATE: 'off' }]] as Record<string, string>[][])('with %j a new task sends nothing, writes nothing and says nothing', async (env) => {
+    const s = creating(env);
+    expect(await s.add('T-1')).toEqual({ code: 0, out: '', err: '' });
+    expect([s.requests, s.commands, fs.existsSync(s.file)]).toEqual([[], [], false]);
+    s.sync({ tasks: { 'T-2': { issue: 'ENG-2', issueId: uuid(2) } }, waiting: { 'T-3': { title: 'x', class: 'K' } } });
+    await s.look();
+    await s.look(60);
+    expect(s.requests.filter((r) => r.query.startsWith('mutation'))).toEqual([]);
+    expect(fs.existsSync(s.file)).toBe(false);
+  });
+
+  it('a new task gets one issue, which is done after the merge and never comes back as a proposal', async () => {
+    const s = creating();
+    await s.add('T-1');
+    await s.run([{ id: 'n2', name: 'task.created', task: 'T-1', data: { title: 'Do it', class: 'K' } }]);
+    expect(s.made).toEqual([{ id: expect.any(String), teamId: 'team-1', title: 'T-1: Do it', description: 'Ravenseat task T-1 (class K).' }]);
+    const { id } = s.made[0];
+    Object.assign(s.issues[0], { labels: ['ravenseat-import'], description: 'someone changed it' }); // the link knows it
+    await s.look();
+    await s.look(60);
+    expect(LI.itemsOf(s.issues, { links: s.links(), synced: new Set() })).toEqual([]);
+    expect([s.adds(), s.moves]).toEqual([[], []]);
+    Object.assign(s.task('T-1'), { status: 'done', merge_commit: 'abc1234' });
+    await s.changed('T-1');
+    await s.changed('T-1');
+    await s.look(60);
+    expect([s.moves, s.comments]).toEqual([[[id, 'done']], [[id, 'Merged in abc1234.']]]);
+    expect(s.made).toHaveLength(1);
+  });
+
+  it('a task that was made from an issue gets none, by the label or on the Issues page', async () => {
+    const s = creating();
+    s.issue(1);
+    await s.look();
+    await s.run([{ id: 'n', name: 'task.created', task: 'LIN-ENG-1', data: { title: 'x', class: 'K', added_by: 'hook:linear' } }]);
+    await s.add('T-9', { source: 'Issue linear:ENG-9' });
+    await s.look();
+    expect(s.made).toEqual([]);
+  });
+
+  it('a create without an answer is looked up before it is sent again', async () => {
+    const s = creating();
+    s.lateCreate = true;
+    await s.add('T-1');
+    s.lateCreate = false;
+    await s.look();
+    expect(s.made).toHaveLength(1);
+    expect(s.links()[s.made[0].id]).toMatchObject({ issue: 'ENG-101', task: 'T-1' });
+  });
+
+  it('with more than one team it asks for LINEAR_TEAM_ID once, and makes the issue when that is set', async () => {
+    const s = creating();
+    s.teams = ['team-1', 'team-2'];
+    await s.add('T-1');
+    expect([await s.look(), await s.look()].map((r) => r.err).join('\n').match(/set LINEAR_TEAM_ID/g)).toHaveLength(1);
+    s.env.LINEAR_TEAM_ID = 'team-2';
+    await s.look();
+    expect(s.made.map((i) => i.teamId)).toEqual(['team-2']);
+  });
+
+  it('what linear-sync stored is used: its link follows the task, and a create it did not finish is found', async () => {
+    const s = creating();
+    s.issue(5, { labels: [] });
+    s.issue(6, { labels: [] });
+    s.tasks.push({ id: 'T-5', status: 'running' }, { id: 'T-6', status: 'waiting' }, { id: 'T-7', status: 'done' });
+    s.sync({ tasks: { 'T-5': { issue: 'ENG-5', issueId: uuid(5) }, 'T-7': { issue: 'ENG-7', issueId: uuid(7), merged: true } }, waiting: { 'T-6': { title: 'Do it', class: 'K', uuid: uuid(6) } } });
+    await s.look();
+    await s.run([{ id: 'n', name: 'task.created', task: 'T-5', data: { title: 'Do it', class: 'K' } }]);
+    await s.look(60);
+    expect(s.made).toEqual([]);
+    expect(Object.values(s.links()).map((l) => (l as { task: string }).task).sort()).toEqual(['T-5', 'T-6']);
+    Object.assign(s.task('T-5'), { status: 'done', merge_commit: 'abc1234' });
+    await s.changed('T-5');
+    expect(s.moves).toEqual([[uuid(5), 'doing'], [uuid(5), 'done']]);
+  });
+
+  it('while linear-sync is on, or it is not known if it is, none is made and one line says so', async () => {
+    const s = creating();
+    s.config({ hooks: { 'task.added': [{ cmd: ['node', '.ravenseat/hooks/linear-sync.mjs'] }] } });
+    await s.add('T-1');
+    const said = [await s.look(), await s.look(), await s.look(60)].map((r) => r.err).join('\n');
+    expect(said.match(/linear-sync is on too/g)).toHaveLength(1);
+    s.config('{ half');
+    await s.add('T-2');
+    expect((await s.look()).err).toMatch(/queue\.config\.json is damaged/);
+    expect(s.made).toEqual([]);
+    s.config({}); // turned off: T-1 was for linear-sync to make, T-2 waited
+    await s.look();
+    expect(s.made.map((i) => i.title)).toEqual(['T-2: Do it']);
+  });
+
+  it('a title with the key of an issue links that one, and "[UTF-8]" does not', async () => {
+    const s = creating();
+    s.issue(3, { labels: [] });
+    await s.add('T-1', { title: 'Do it [ENG-3]' });
+    await s.add('T-2', { title: 'Read [UTF-8] files' });
+    expect(s.made.map((i) => i.title)).toEqual(['T-2: Read [UTF-8] files']);
+    expect(s.links()[uuid(3)]).toMatchObject({ issue: 'ENG-3', task: 'T-1' });
   });
 });
