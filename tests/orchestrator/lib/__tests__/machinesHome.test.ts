@@ -398,7 +398,7 @@ describe('saveReport', () => {
 describe('two people and one list in a bare repo', () => {
   const CLI = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
   const TEAM = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'team', 'index.mjs');
-  const emptyRepo = (dir: string, url: string) => git(dir, ['init', '-q', '--bare', '--template=', url]);
+  const emptyRepo = (dir: string, url: string) => /* raw-git-init-ok: join takes only a repo without branches, and the template repos all have one */ git(dir, ['init', '-q', '--bare', '--template=', url]);
   const cliBefore = process.env.RAVENSEAT_CLI;
   afterAll(() => {
     if (cliBefore === undefined) delete process.env.RAVENSEAT_CLI;
