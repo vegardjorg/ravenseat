@@ -750,6 +750,15 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       expect(auto).toContain('The one exception is the "Clear window:" line after a push');
       expect(auto).not.toMatch(OWNER_TALK);
     });
+
+    it('the rule block carries the rule in one line', () => {
+      const md = readFileSync(join(__dirname, '..', '..', '..', '..', 'plugin', 'CLAUDE.queue.md'), 'utf8');
+      const line = (KV.orchestratorRules(md) as string).split('\n').filter((l: string) => l.includes('**Compaction is silent'));
+      expect(line.length).toBe(1);
+      expect(line[0]).toMatch(/auto/);
+      expect(line[0]).toMatch(/context size/);
+      expect(line[0]).toMatch(/new session/);
+    });
   });
 
   // IN-17: the orchestrator rules come back after compaction from their one source, the "## Orchestrator rules"
