@@ -314,6 +314,9 @@ migration, a hotspot, `CLAUDE*.md`, `README.md`, `package.json`; `locks` in the 
 waits. A task may still change a file it does not own: the merge guard names it, `ravenseat
 conflicts` predicts the overlap from the running worktrees, and a real merge conflict goes to a fix round with its context.
 
+Two chats that edit the same file directly on main can still overwrite each other. How to keep several windows open
+without that: [One main window, and side windows](guide.md#one-main-window-and-side-windows).
+
 **Verified by:** [`rt03-two-sessions`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/__tests__/redteam/rt03-two-sessions.test.ts),
 [`mergeLock`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/mergeLock.test.ts),
 [`queueLock`](https://github.com/vegardjorg/ravenseat/blob/main/tests/orchestrator/lib/__tests__/queueLock.test.ts),
