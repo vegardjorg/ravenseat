@@ -212,15 +212,10 @@ Fake secrets in tests start with `fake-` (or `secretScan.testPrefix`), only unde
 <!-- /class -->
 
 <!-- when: tests -->
-**When to write a test:** a criterion needs proof, not a new test: an existing test, a command, a lint or a type check
-counts, and one test may prove several. Write one for a fault that would lose work, merge or push the wrong thing, leave
-wrong state, leak a secret or stop the queue, and one (red first) for each real bug that happened; for a review finding
-only when it names a real caller or user action that reaches the fault. None for wording, docs, layout, source code read
-as text, a retired setting or advice that stops nothing. One table per function, one flow test per command, E2E only for
-whole flows per client; a row before a new test, a new test before a new file. A fix round with more test lines than
-product lines says why, or names the tests it replaces.
-
 <!-- when: fix -->
+**Tests:** (red first) only for a fault a named caller or user action reaches; an existing check is proof. More test
+than product lines: say why.
+
 **Gates:** NEVER your own check script, `--quick`, `--full` or the whole suite. Before delivery: a green
 `ravenseat gates --precheck --log "<folder>/gates.log"` (foreground; on `RUNNING` run its `Next:`), the check the fix
 round names, the done command if any, and the targeted tests your fix reaches (at most 10 files a call; more:
@@ -229,6 +224,13 @@ check you could not run: `Not run: <check> (<reason>)`, never as passed. Commit 
 own gate run is never evidence; never write gate evidence or queue files<CLIENT_EVIDENCE_GUARD>.
 <!-- /when -->
 <!-- when: !fix -->
+**When to write a test:** a criterion needs proof, not a new test: an existing test, a command, a lint or a type check
+counts, and one test may prove several. Write one for a fault that would lose work, merge or push the wrong thing, leave
+wrong state, leak a secret or stop the queue, and one (red first) for each real bug that happened; for a review finding
+only when it names a real caller or user action that reaches the fault. None for wording, docs, layout, source code read
+as text, a retired setting or advice that stops nothing. One table per function, one flow test per command, E2E only for
+whole flows per client; a row before a new test, a new test before a new file.
+
 **Gates** (`ravenseat gates`; NEVER write your own check script; read a red gate's `--log` file instead of running it
 again):
 - Precheck first, every time: `ravenseat gates --precheck` (cheap checks on your changed files). TIMEOUT (exit 3) means a check was only slow: say so in the report.
