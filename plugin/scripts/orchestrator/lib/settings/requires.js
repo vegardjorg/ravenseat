@@ -40,6 +40,8 @@ const REQUIRES = Object.freeze({
   'testWeakening.findingLog': ['testWeakening.enabled'],
   'testWeakening.markers': ['testWeakening.enabled'],
   'testWeakening.silentSkip': ['testWeakening.enabled'],
+  // lib/testRoom.js modeOf: off with the parent.
+  'testWeakening.room': ['testWeakening.enabled'],
   // board/checks.js drawChecksTab: the dot sits on the tab, which is hidden with the tab off.
   'checksPanel.marker': ['checksPanel.mode'],
   // cli/inspection.mjs: with inspection.mode off nothing is scanned or proposed.

@@ -1,0 +1,1 @@
+Added: a task that adds more test lines than it has room for (half of its new code lines, at least 100, plus 40 per fix round) gets one warning in the precheck and at `receive`; `testWeakening.room` set to `stop` sends it back instead, and `off` turns the count off.

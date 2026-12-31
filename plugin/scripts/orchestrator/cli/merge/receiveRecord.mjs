@@ -200,7 +200,7 @@ export function receiveRecord({
   gateCheck, doneCheck, recordAttempt, secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip,
   reviewBase, picked, delta, copied, customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase,
   fixKind, catalogCheck, wiringRead, prompts, diff, pin, commitFixes = { claims: [], skipped: [] }, reportOnly = false,
-  reviewChoice = null, typed = {}, reviewRound = null,
+  reviewChoice = null, typed = {}, reviewRound = null, testRoom = null,
 }) {
   const PD = require('./lib/pluginDecide.js');
   const DSIG = require('./lib/decisionSignals.js');
@@ -245,6 +245,9 @@ export function receiveRecord({
     // The decision signals of this delivery replace the last ones ("Decided for you" reads them).
     if (signalRecord) o.decision_signals = signalRecord;
     else delete o.decision_signals;
+    // The test size of this delivery (lib/testRoom.js). Not checked: no field, which reads as unknown and never as 0.
+    if (testRoom) o.test_room = require('./lib/testRoom.js').record(testRoom, { at: new Date().toISOString(), tip: pin?.tip ?? reviewTip });
+    else delete o.test_room;
     // This delivery's door and blast radius replace the last ones, the reviewers' calls with them (a new round is
     // reviewed again; merge records the reviewers' lines).
     if (dangerValues) o.merge_danger = MDG.record(dangerValues, { at: new Date().toISOString() });

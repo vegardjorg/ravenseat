@@ -283,8 +283,20 @@ describe('queue.mjs receive with test weakening', () => {
       cwd: folder,
     });
     const pkg = path.join(scratch, 'rev-A', '00-package.md');
-    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '', pkg: fs.existsSync(pkg) ? fs.readFileSync(pkg, 'utf8') : '' };
+    const after = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
+    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '', pkg: fs.existsSync(pkg) ? fs.readFileSync(pkg, 'utf8') : '', task: after };
   };
+
+  // lib/testRoom.js: 131 new test lines minus the 1 of the deleted file, no code, so the room is the floor of 100.
+  it.each([['stop', 1], ['warn', 0]])('test size over the room, setting %s: exit %i', (room, code) => {
+    const stop = room === 'stop';
+    const m = setup({ testWeakening: { room } }, { base: '', tip: `it('a', () => {});\n${'x();\n'.repeat(130)}` });
+    expect(m.code, m.error).toBe(code);
+    expect(m.out).toContain(stop ? "NOT DONE: A's test size is red" : 'WARN test size: this task adds 130 lines');
+    expect(m.pkg.includes("- `src/b.test.ts`: 'b'")).toBe(!stop); // the package is made only for a delivery that goes on
+    expect(m.task.test_room).toMatchObject({ room: 100, use: 130, code: 0, rounds: 0 });
+    expect((m.task.resumed ?? []).length).toBe(stop ? 1 : 0); // the stop starts a fix round
+  });
 
   it('prints one WARN line and writes the section', () => {
     const m = setup({});

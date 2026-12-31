@@ -1234,9 +1234,10 @@ function heldFiles(task, tasks) {
  *   `lines` = the client's own lines (owned, verify, commit, result; null drops the line), by default the `checklist` of
  *   the task's client addendum (CX-SEC-1: a read-only Codex track is not told to commit or run the gates).
  *   `held` = heldFiles' result: one more line with at most HELD_MAX names; none when it is empty.
+ *   `testSize` = lib/testRoom.js missionLine: how many new test lines fit; null (the setting is off) gives no line.
  * @returns {string}
  */
-function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, lines = clientChecklist(task), testLevel = 'default', held = [] } = {}) {
+function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, lines = clientChecklist(task), testLevel = 'default', held = [], testSize = null } = {}) {
   const list = (x, n) => {
     const l = Array.isArray(x) ? x.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : [];
     if (!l.length) return null;
@@ -1271,6 +1272,7 @@ function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, l
     testLevel === 'lint'
       ? '- [ ] Verify (test level lint): lint green and only the test files you added or changed green, run once at the end; no gates, no other tests.'
       : own('verify', `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`),
+    reportOnly || cls === 'U' ? null : testSize,
     handIn && `- [ ] ${handIn}`,
     handIn && reportOnly ? null : own('commit', '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.'),
     own('result', '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.'),

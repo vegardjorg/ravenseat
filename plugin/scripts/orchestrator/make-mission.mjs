@@ -377,7 +377,7 @@ for (let i = 0; i < parts.length; i += 2) {
   const readLine = readBlock ? `${readBlock}\n\n` : '';
   // U5: the checklist last (recency), from the queue task when there is one (missionText.js missionChecklist).
   // tests.runFiles null = no runner named (V3, P1-11); class U gets no test clause.
-  const checklist = O.missionChecklist(task, { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls, testLevel, held: O.heldFiles(task, queueTasks) });
+  const checklist = O.missionChecklist(task, { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls, testLevel, held: O.heldFiles(task, queueTasks), testSize: require('./lib/testRoom.js').missionLine(K.testWeakening) });
   // The lint rules at the end of the per-track part (after the protocol they override), from code, so a project's own
   // template without the `tests` sections gets them too. The lint commands are the quick gate's lint steps.
   const lintRules =
