@@ -436,4 +436,4 @@ function cli({ args, pluginRoot, setupRecordFile, copyPairs, extra = [], track =
   return failed.length ? 1 : 0;
 }
 
-module.exports = { isOwn, recordOwn, keepBefore, plan, cli };
+module.exports = { isOwn, recordOwn, keepBefore, cli };
