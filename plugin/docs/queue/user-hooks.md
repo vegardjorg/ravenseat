@@ -107,17 +107,16 @@ and move your own changes over.
 
 ### Phone ping while you are away
 
-Two samples tell you when the queue needs you or is done, so you can leave it running:
+These tell you when the queue needs you or is done, so you can leave it running:
 
-- `ravenseat hooks enable ntfy-owner-needed`, then set `NTFY_TOPIC` in the environment the queue runs in: a topic name
-  (sent to `https://ntfy.sh/<topic>`) or the https URL of a topic on your own ntfy server. Subscribe to the same topic in
-  the ntfy phone app. The ping says only how many questions wait on you.
+- `ravenseat plugins enable ntfy`, with `NTFY_TOPIC` set to a topic name or the https URL of a topic on your own server. The
+  setup, and what it sends, is in [ntfy](plugins.md#ntfy).
 - `ravenseat hooks enable slack-queue-idle`, then set `SLACK_WEBHOOK_URL` to a Slack incoming webhook URL (https only).
   The message says that the queue is idle or that it needs you, and how many questions wait. `notify-discord` does the
   same with `DISCORD_WEBHOOK_URL`. If one of them was already on, run its `enable` again: it adds the second event.
 
 The URL or topic is read only from the environment, never from the config or the script: anyone who has it can post to
-you or read your pings, so treat it as a secret. Without it a sample sends nothing and answers one note. Each sends one
+you or read your pings, so treat it as a secret. The rest of this part is about the two samples. Without the URL a sample sends nothing and answers one note. Each sends one
 short request with counts only (no task ids, titles or file names), never follows a redirect, stops after 10 s and always
 exits 0, so a failed ping is one row in `hooks.log` and the queue goes on. When the service answers 429 or 5xx, the
 request is tried once more after the time the service asks for, if that fits in the 10 s. `ravenseat hooks test owner.needed` (or

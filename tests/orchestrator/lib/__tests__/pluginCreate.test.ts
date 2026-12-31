@@ -435,10 +435,10 @@ describe('the routes of the Plugins tab', () => {
     expect(log.rows[0].note).toBe('"to [the value of MY_PLACE]"');
     expect(pluginLog({ ...p, name: 'my-plugin', env }).rows).toHaveLength(1);
     // A sample is logged under the name of its script. In the catalog, its note is masked too.
-    fs.appendFileSync(path.join(p.folder, 'hooks.log'), `${JSON.stringify({ time: '2026-12-23T12:00:00.000Z', event: 'owner.needed', hook: 'ntfy-owner-needed.mjs', result: 'ok', exit: 0, note: `"to ${FAKE}"` })}\n`);
-    expect(pluginLog({ ...p, name: 'ntfy-owner-needed', env }).rows).toHaveLength(1);
-    const after = pluginsList({ ...p, env: { NTFY_TOPIC: FAKE } });
-    expect(after.catalog.find((s: Any) => s.name === 'ntfy-owner-needed').last.note).toBe('"to [the value of NTFY_TOPIC]"');
+    fs.appendFileSync(path.join(p.folder, 'hooks.log'), `${JSON.stringify({ time: '2026-12-23T12:00:00.000Z', event: 'owner.needed', hook: 'slack-queue-idle.mjs', result: 'ok', exit: 0, note: `"to ${FAKE}"` })}\n`);
+    expect(pluginLog({ ...p, name: 'slack-queue-idle', env }).rows).toHaveLength(1);
+    const after = pluginsList({ ...p, env: { SLACK_WEBHOOK_URL: FAKE } });
+    expect(after.catalog.find((s: Any) => s.name === 'slack-queue-idle').last.note).toBe('"to [the value of SLACK_WEBHOOK_URL]"');
     expect(JSON.stringify(after.catalog)).not.toContain(FAKE);
   });
 
