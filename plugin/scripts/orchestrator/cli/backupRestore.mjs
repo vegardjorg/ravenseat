@@ -56,6 +56,22 @@ function folderLines(f, folders) {
   return out;
 }
 
+/**
+ * What is not brought back, one by one and never "and 3 more": the owner decides on --yes from this. Only the files behind a
+ * folder that is a link here (lib/backupRestore.js keepNamedDocs) are one entry with their number: they share one reason.
+ */
+function skippedText(skipped) {
+  const linked = new Map();
+  const out = [];
+  for (const x of skipped) {
+    const link = /^(.+) here is a link to another place$/.exec(x.why)?.[1];
+    if (link) linked.set(link, { n: (linked.get(link)?.n ?? 0) + 1, why: x.why });
+    else out.push(`${R.show(x.file)} (${x.why})`);
+  }
+  for (const [link, { n, why }] of linked) out.push(`${count(n, 'file')} in project/${link} (${why})`);
+  return out.join(', ');
+}
+
 /** What was found, for the preview and the end. */
 function foundLines(f, docs, folders) {
   const out = [
@@ -64,8 +80,7 @@ function foundLines(f, docs, folders) {
   ];
   if (f.others.length) out.push(`also in the repo: ${few(f.others.map((x) => `${R.show(x.machine)} (${x.time})`))}. Only one is taken; --machine <name> takes another.`);
   if (f.masked.length) out.push(`Keys were masked in the copy, and do not come back: ${few(f.masked.map((x) => R.show(x.file)))}.`);
-  // Named one by one, never "and 3 more": the owner decides on --yes from this.
-  if (f.skipped.length) out.push(`not brought back: ${f.skipped.map((x) => `${R.show(x.file)} (${x.why})`).join(', ')}.`);
+  if (f.skipped.length) out.push(`not brought back: ${skippedText(f.skipped)}.`);
   if (f.untrusted.length) out.push(`The security check of issues was turned off for ${few(f.untrusted)} on the other computer. That choice does not come back: turn it off again on the board's Issues page, or with ${CLI} issues security-check <source> off.`);
   if (docs.length) out.push(`plan documents written into the project: ${docs.map(R.show).join(', ')}.`);
   out.push(...folderLines(f, folders));

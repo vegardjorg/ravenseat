@@ -336,7 +336,8 @@ describe('what is refused when a route is written', () => {
   it('doctor checks the setting, and receive gives the task\'s own choice to the start of its reviewers', () => {
     const cli = (file: string) => fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/cli', file), 'utf8');
     expect(cli('doctor.mjs')).toContain("require('./lib/clientRoutes.js').setupProblems(own.clientRoutes)");
-    expect(cli('merge/receiveRecord.mjs')).toContain('routedPrompts(prompts, reviewerList, r?.client_routes)');
+    // What they do with it: taskTypeReviewName.test.ts, "the task's own client_routes win".
+    expect(cli('merge/receiveRecord.mjs')).toMatch(/routedPrompts\([^)]*\.client_routes\)/);
   });
 
   it('a task with a choice of its own is never folded into another, nor another into it', () => {

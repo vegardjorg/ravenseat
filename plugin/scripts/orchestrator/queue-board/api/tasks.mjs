@@ -210,7 +210,8 @@ async function undo(ctx, b) {
  * form?, start?, expect? }. The rules and the form's fields are in lib/queueTaskEdit.js. The write is `queue.mjs cancel` or
  * `queue.mjs edit` with --by theBoard, both logged: "Undo" sends the answer's `log` back as { nr } to /api/undo.
  * `start` is what the form was drawn with (movedSince); a list also goes with --expect-changed, so nothing changes it
- * between that check and the write.
+ * between that check and the write. That stamp is the whole queue's: when another task's write made it old, the edit is
+ * checked and sent once more.
  */
 async function taskEdit(ctx, b, queueNow) {
   const { queueJson } = ctx;
@@ -224,6 +225,18 @@ async function taskEdit(ctx, b, queueNow) {
   const queue = queueNow();
   const o = (queue.tasks ?? []).find((x) => x.id === id);
   const outdatedText = 'The queue has changed since you opened the task. Look at it again.';
+  const isOutdated = (r) => r.code === 6 || r.data?.outdated === true;
+  /** The answer when the task is no longer as it was: what it has now in those fields (movedSince). */
+  const movedAnswer = (now) => {
+    const names = { title: 'Title', owned_files: 'Files', depends_on: 'Waits on' };
+    const lines = Object.entries(now).map(([k, v]) => `${names[k]} now: ${[v].flat().join(', ') || 'none'}`);
+    return { status: 409, answer: { ok: false, outdated: true, now, message: [outdatedText, ...lines].join('\n') } };
+  };
+  /** The edit call for the queue as read; the stamp is only for a list, and never replaces the one the caller sent. */
+  const editArgs = (q, field) => {
+    const stamp = !fv.length && q.changed && (field.owned_files || field.depends_on) ? ['--expect-changed', q.changed] : fv;
+    return ['edit', id, '--json', JSON.stringify(field), '--by', 'theBoard', '--answer-json', ...stamp];
+  };
   let args;
   if (type === 'cancel' || type === 'decline') {
     const f = TE.cancelError(o);
@@ -238,23 +251,28 @@ async function taskEdit(ctx, b, queueNow) {
     args = ['cancel', id, '--remark', remark, ...keep, '--by', 'theBoard', '--json', ...fv];
   } else if (type === 'edit') {
     const now = o ? TE.movedSince(o, b.start) : null;
-    if (now) {
-      const names = { title: 'Title', owned_files: 'Files', depends_on: 'Waits on' };
-      const lines = Object.entries(now).map(([k, v]) => `${names[k]} now: ${[v].flat().join(', ') || 'none'}`);
-      return { status: 409, answer: { ok: false, outdated: true, now, message: [outdatedText, ...lines].join('\n') } };
-    }
+    if (now) return movedAnswer(now);
     const p = TE.editPlan(queue, id, b.form);
     if (p.error.length) return no(p.error.join('\n'));
-    if (!fv.length && queue.changed && (p.field.owned_files || p.field.depends_on)) fv.push('--expect-changed', queue.changed);
-    args = ['edit', id, '--json', JSON.stringify(p.field), '--by', 'theBoard', '--answer-json', ...fv];
+    args = editArgs(queue, p.field);
   } else return no(`unknown action ${type}`);
-  const r = await queueJson(args);
+  let r = await queueJson(args);
+  if (type === 'edit' && !fv.length && isOutdated(r)) {
+    const fresh = queueNow();
+    const task = (fresh.tasks ?? []).find((x) => x.id === id);
+    const now = task ? TE.movedSince(task, { title: o.title ?? '', owned_files: o.owned_files ?? [], depends_on: o.depends_on ?? [] }) : null;
+    if (now) return movedAnswer(now);
+    const p = TE.editPlan(fresh, id, b.form);
+    if (p.error.length) return no(p.error.join('\n'));
+    args = editArgs(fresh, p.field);
+    r = await queueJson(args);
+  }
   ctx.clearQuick();
   console.log(
     `${new Date().toLocaleTimeString('en-GB')} ${type} ${id}: ${r.ok && r.data?.ok === true ? 'ok' : `failed (${errorText(r, '?')})`}`,
   );
   if (!r.ok || r.data?.ok !== true) {
-    const outdated = r.code === 6 || r.data?.outdated === true;
+    const outdated = isOutdated(r);
     return {
       status: 409,
       answer: {

@@ -127,13 +127,14 @@ function dataFolder(env, root) {
 const namesKept = (env) => new Set(String(env[ENV_KEEP] ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean));
 
 /**
- * A function that puts *** for the values of the variables in ENV_KEEP, also as they stand in an address: a test can print one, and
- * the config can hold one. A value under 4 characters stays, since it would hide parts of other words. Base64 output is not read.
+ * A function that puts *** for the values of the variables in ENV_KEEP, also as they stand in an address (both ways to encode one)
+ * and in JSON text: a test can print one, and the config can hold one. A value under 4 characters stays, since it would hide parts of other words. Base64 output is not read.
  */
 function masker(env) {
   const names = namesKept(env);
   const values = Object.entries(env).filter(([name, value]) => names.has(name.toUpperCase()) && String(value ?? '').length >= 4).map(([, value]) => String(value));
-  const hidden = [...new Set(values.flatMap((v) => [v, encodeURIComponent(v)]))].sort((a, b) => b.length - a.length); // one can hold another
+  const formsOf = (v) => [v, encodeURIComponent(v), new URLSearchParams({ v }).toString().slice('v='.length), JSON.stringify(v).slice(1, -1)];
+  const hidden = [...new Set(values.flatMap(formsOf))].sort((a, b) => b.length - a.length); // one can hold another
   return (text) => hidden.reduce((t, v) => t.replaceAll(v, '***'), text);
 }
 

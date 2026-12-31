@@ -203,7 +203,11 @@ function autoAcceptDecision(task, rules, ctx = {}) {
   });
   if (legal) return no(`has the label ${legal}`);
   if (task.plan && ctx.openLegalPlans?.has(task.plan))
-    return no(`the plan entry ${task.plan} has open legal points`);
+    // Only plans.json shows the points, so the reason says where they are and how to close them.
+    return no(
+      `the plan entry ${task.plan} has open legal points (legal.points of the entry in plans.json; to close them, set each status to ` +
+        `resolved or not-relevant and save the whole field: ravenseat plan edit ${task.plan} --set '{"legal":{...}}')`,
+    );
   const prot = ownsProtected(task, ctx.protectedPaths ?? []);
   if (prot) return no(`owns the protected path ${prot}`);
   const owner = ownerOnly(task, ctx) ?? holdsOwnerOnly(task, ctx);

@@ -10,9 +10,8 @@
 // your test gate and CI run that code, often with their secrets. Narrow TEST_NAME (for example to your tests/ folder and
 // your test extensions) unless an agent's test file may run there unreviewed.
 //
-// IT ONLY WORKS WHERE YOU GRANTED THE POWER. `ravenseat hooks enable auto-approve-rules` wires it without one; add
-// "may": ["approve"] to its entry under hooks.before.merge in queue.config.json yourself, for example
-//   { "cmd": ["node", ".ravenseat/hooks/auto-approve-rules.mjs"], "required": false, "may": ["approve"] }
+// IT ONLY WORKS WHERE YOU GRANTED THE POWER. `ravenseat hooks enable auto-approve-rules` wires it without one. To
+// give it: ravenseat plugins enable auto-approve-rules --may approve
 // Without it the queue logs one "power-refused" row and nothing changes. Every approval is recorded as
 // hook:auto-approve-rules, never as you. It never blocks, pushes or changes a file, and on any doubt it does not approve.
 // Plain Node, no imports from Ravenseat: edit the rules below freely.

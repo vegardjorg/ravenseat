@@ -1,0 +1,1 @@
+Fixed: a saved task edit on the board no longer fails when only another task changed meanwhile, a review finding at the place of a closed "no test" finding is shown, `bundle-size` measures the built bundle when only empty files are committed, and `playwright-check` hides a password in every form an address or JSON writes it

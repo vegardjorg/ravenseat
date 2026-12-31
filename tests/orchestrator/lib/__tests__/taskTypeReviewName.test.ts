@@ -193,6 +193,12 @@ describe('the start of a named step', () => {
     expect(started.map((x) => path.basename(x.prompt_file))).toEqual(['reviewer-reviewer.md']);
   });
 
+  it("the task's own client_routes win over the client of a step, with a name or not", async () => {
+    expect((await start([{ role: 'reviewer', client: 'codex', model: 'm-1' }], { reviewer: 'claude' })).started).toEqual([]);
+    expect((await start(TWICE, { reviewer: 'claude' })).started).toEqual([]);
+    expect((await start([{ role: 'reviewer' }], { reviewer: { client: 'codex', model: 'm-2' } })).started).toMatchObject([{ client: 'codex', model: 'm-2' }]);
+  });
+
   it('when its client cannot run, the host starts the agent of its role with its binding', async () => {
     const { folder, started } = await start(TWICE);
     fs.writeFileSync(started[0].state_file, JSON.stringify({ run: started[0].run, outcome: 'not-signed-in' }));

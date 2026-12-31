@@ -82,7 +82,7 @@ export const LINES = {
   empty: () => 'discord: a direct message came without its text. If it had one, turn on Message Content Intent on the Bot page of your application.',
   noToken: () => `discord: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token. Set it, and ${RESTART}`,
   noUser: () => `discord: ${ENV_USER} is not set where the queue runs, or it is not a user ID (a long number). Set it, and ${RESTART}`,
-  noPower: () => 'discord: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
+  noPower: () => 'discord: it does not have the power owner-answer, so it can take no answer. Give it with: ravenseat plugins enable discord --may owner-answer',
   noBatch: () => 'discord: the input is not a batch of events or a queue.idle event.',
   state: () => 'discord: its state file could not be read or saved.',
 };

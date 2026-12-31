@@ -91,6 +91,9 @@ const MORE_TEST =
 // A test that was lost, or one that proves too little: another finding than a missing test.
 const LOST_TEST = /\b(?:remov(?:es|ed|al)|delet(?:es|ed|ion)|drop(?:s|ped)|skip\w*|disabl\w*|loosen\w*|relax\w*|weak\w*|lost|gone|restor\w*|no longer)\b/i;
 const WEAK_TEST = /\b(?:mislead\w*|mock\w*|stub\w*|fake\w*|prov(?:es?|ing)\s+(?:nothing|little)|would\s+(?:\w+\s+)?(?:fail|pass))\b/i;
+// Where a text goes on to something else. "that" after a verb such as "shows" only says what the test would show.
+const NEXT_CLAUSE =
+  /[.,;:!?](?=\s|$)|[()\u2013\u2014]|\s-+\s|\b(?:and|but|so|yet|while|although|though|whereas|because|since|as|which)\b|(?<!\b(?:shows?|proves?|checks?|asserts?|verif(?:y|ies)|says?)\s)\bthat\b/i;
 
 /** Does a LOW about the tests ask for less: a test to remove or join, and no lost one to restore? */
 const asksForLess = (x) =>
@@ -99,13 +102,24 @@ const asksForLess = (x) =>
 /**
  * Does a finding only ask for a test, as a LOW the reviewer says can wait? Such a one is closed when it is read
  * (mergeItems), never deferred or packed. In doubt it stays open: before-merge, another class than other or
- * test-weakening, or a text that names a lost or weak test or one to remove.
+ * test-weakening, a text that names a lost or weak test or one to remove, or one with a clause that asks for no test
+ * ("No test for the refresh, and the token is logged").
  */
 function onlyAsksForTest(x) {
   if (x?.severity !== 'L' || x.invalid || x.mark === 'before-merge' || !aboutTests(x)) return false;
   const text = String(x.text ?? '');
-  return ['other', 'test-weakening'].includes(x.class) && MORE_TEST.test(text) && ![LESS_TEST, LOST_TEST, WEAK_TEST].some((r) => r.test(text));
+  const clauses = text.split(NEXT_CLAUSE).filter((c) => c.trim());
+  return (
+    ['other', 'test-weakening'].includes(x.class) &&
+    clauses.length > 0 &&
+    clauses.every((c) => MORE_TEST.test(c)) &&
+    ![LESS_TEST, LOST_TEST, WEAK_TEST].some((r) => r.test(text))
+  );
 }
+
+const TEST_ONLY_NOTE = 'a LOW that only asks for a test closes without one';
+/** Was the item closed by that rule, so nobody has judged what is at its place? */
+const closedAsTest = (x) => x.status === 'closed' && x.by === 'ravenseat' && x.disposition?.note === TEST_ONLY_NOTE;
 
 /** The worst severity a report counts, or null. */
 function worstOf(counts) {
@@ -532,7 +546,8 @@ const runKey = (key, n) => (n < 2 ? key : key.replace(/^([^:]*:)/, `$1r${n}-`));
  * report's (its severity back); a closed one with a lower severity gets a new, open item beside it.
  * REOPEN-SAME-ROUND-1: an item found again in the review of a newer commit (foundAgain) takes that commit, and one closed
  * as fixed opens again: the round stays the same after a commit without a fix round, so the key alone hid that HIGH.
- * A new LOW that only asks for a test (onlyAsksForTest, and so does each finding that joined it) is added as closed.
+ * A new LOW that only asks for a test (onlyAsksForTest, and so does each finding that joined it) is added as closed. A later
+ * finding that asks for more never joins such an item: it would be closed unseen, so it is an open item of its own.
  * @returns {{ items: object[], added: object[] }}
  */
 function mergeItems(existing, incoming, { now } = {}) {
@@ -549,7 +564,9 @@ function mergeItems(existing, incoming, { now } = {}) {
     let known = null;
     for (let x; !known && (x = byKey.get(runKey(raw.key, n).toLowerCase())); ) {
       const judgedLower = x.stray && !raw.stray && x.status !== 'open' && severityRank(raw.severity) > severityRank(x.severity);
-      if (sameSpot(x, raw) && !(raw.invalid && unparsed.has(x)) && !judgedLower) known = x;
+      // The report was written again with another finding under the same code. The same text is the item itself.
+      const hidden = closedAsTest(x) && x.key === runKey(raw.key, n) && x.text !== raw.text && !onlyAsksForTest(raw);
+      if (sameSpot(x, raw) && !(raw.invalid && unparsed.has(x)) && !judgedLower && !hidden) known = x;
       if (known && raw.invalid) unparsed.add(x);
       if (!known) n += 1;
     }
@@ -575,12 +592,13 @@ function mergeItems(existing, incoming, { now } = {}) {
     // severity, and a joined H would count as closed in the merge gate unseen. A higher finding on it is its own open
     // item instead (AUD-B6-1 review, tests#1 L2); an equal or lower one still joins, but a lower one found at a newer
     // commit than a fixed item is its own too: it neither hides behind the fix nor opens a HIGH again.
-    const near = sameFinding(items, p, { otherReport: n > 1 });
+    const joinable = onlyAsksForTest(p) ? items : items.filter((x) => !closedAsTest(x));
+    const near = sameFinding(joinable, p, { otherReport: n > 1 });
     const rank = near ? severityRank(p.severity) - severityRank(near.severity) : 0;
     const again = near && foundAgain(near, p);
     const own = near && near.status !== 'open' && (rank > 0 || (rank < 0 && again && near.disposition?.kind === 'fixed'));
     const joined = own ? null : near;
-    const repeat = joined ? null : repeatedFinding(items, p);
+    const repeat = joined ? null : repeatedFinding(joinable, p);
     const same = joined ?? repeat;
     if (same) {
       if (!onlyAsksForTest(p)) asksMore.add(same);
@@ -602,7 +620,7 @@ function mergeItems(existing, incoming, { now } = {}) {
     if (x.status === 'open' && onlyAsksForTest(x) && !asksMore.has(x))
       Object.assign(x, {
         status: 'closed',
-        disposition: { kind: 'rejected', ref: 'wont-fix', note: 'a LOW that only asks for a test closes without one' },
+        disposition: { kind: 'rejected', ref: 'wont-fix', note: TEST_ONLY_NOTE },
         closed: now,
         by: 'ravenseat',
       });

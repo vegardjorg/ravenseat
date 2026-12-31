@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { planToTaskCall, planEditRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/planEdits.mjs';
+import { taskRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/tasks.mjs';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
@@ -230,6 +231,36 @@ describe('the server action without a plan (api/planEdits.mjs)', () => {
     expect(a.answer).toMatchObject({ ok: true, id: 'FIX-1', plan: null, status: 'waiting' });
     expect(a.answer.message).toBe('Added FIX-1; it waits in the queue.');
     expect((await planEditRoutes(ctx).planToTask({ plan: 'PL-GAP', form: FORM, dry: true })).status).toBe(403);
+  });
+});
+
+describe('saving the Edit form while the queue changes (api/tasks.mjs)', () => {
+  const task = (more: object = {}) => ({ id: 'A', title: 'Task A', domain: 'd', class: 'K', mission: 'm', status: 'waiting', owned_files: ['a.js'], depends_on: [], ...more });
+  const START = { title: 'Task A', owned_files: ['a.js'], depends_on: [] };
+  /** A save where the first `refused` calls find a newer queue; `after`: the task as it is then. */
+  async function save(refused: number, after: object, more: object = {}) {
+    const stamps: Any[] = [];
+    let reads = 0;
+    const queueNow = () => ({ changed: `2026-12-18T10:0${reads}:00.000Z`, projects: {}, tasks: [reads++ ? after : task()] });
+    const queueJson = async (args: string[]) => {
+      stamps.push(args[args.indexOf('--expect-changed') + 1]);
+      return stamps.length <= refused ? { ok: false, code: 6, out: '', data: { ok: false, outdated: true } } : { ok: true, code: 0, out: '', data: { ok: true, log: 7 } };
+    };
+    const body = { type: 'edit', id: 'A', form: { owned_files: 'a.js\nb.js' }, start: START, ...more };
+    const { status, answer } = await taskRoutes({ queueJson, clearQuick: () => {} } as Any).taskEdit(body, queueNow);
+    return { status, answer: answer as Any, stamps };
+  }
+  const [FIRST, SECOND] = ['2026-12-18T10:00:00.000Z', '2026-12-18T10:01:00.000Z'];
+
+  it('a write to another task does not refuse the save: it is sent once more, with the new stamp', async () => {
+    expect(await save(1, task())).toEqual({ status: 200, answer: { ok: true, log: 7 }, stamps: [FIRST, SECOND] });
+  });
+
+  it('it is not sent again when the task itself changed or started, twice in a row, or with a stamp of the caller', async () => {
+    expect(await save(1, task({ owned_files: ['a.js', 'c.js'] }))).toMatchObject({ status: 409, answer: { outdated: true, now: { owned_files: ['a.js', 'c.js'] } }, stamps: [FIRST] });
+    expect(await save(1, task({ status: 'running' }))).toMatchObject({ status: 400, stamps: [FIRST] });
+    expect(await save(2, task())).toMatchObject({ status: 409, answer: { outdated: true }, stamps: [FIRST, SECOND] });
+    expect(await save(1, task(), { expect: FIRST })).toMatchObject({ status: 409, answer: { outdated: true }, stamps: [FIRST] });
   });
 });
 
