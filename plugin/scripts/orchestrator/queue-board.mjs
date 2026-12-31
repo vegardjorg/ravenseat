@@ -153,7 +153,7 @@ import { taskRoutes } from './queue-board/api/tasks.mjs';
 import { focusRoutes } from './queue-board/api/focus.mjs';
 import { planRoutes, resetPlanCheck } from './queue-board/api/plans.mjs';
 import { planEditRoutes } from './queue-board/api/planEdits.mjs';
-import { actionRoutes } from './queue-board/api/actions.mjs';
+import { actionRoutes, inTurn } from './queue-board/api/actions.mjs';
 import { directionRoutes } from './queue-board/api/direction.mjs';
 import { settingRoutes } from './queue-board/api/settings.mjs';
 import { hookRoutes } from './queue-board/api/hooks.mjs';
@@ -1128,10 +1128,8 @@ const server = http.createServer(async (req, res) => {
     if (!b || typeof b !== 'object' || Array.isArray(b))
       return json(res, 400, { ok: false, message: 'invalid body' });
     // A fetch or a test of a plugin can take minutes, so /api/plugin takes the write chain itself, only for its quick parts.
-    // So can a backup: it starts in the chain, where demo mode is never half on, and is waited for outside it (it writes
-    // no queue file and has its own lock). The same for "Fetch now" on the Issues page, which waits for the source.
-    const long = filePath === '/api/action' && (String(b.type).startsWith('backup-') || b.type === 'issues-fetch');
-    const r = await (filePath === '/api/plugin' ? plugin(b, oneAtATime) : long ? (await oneAtATime(async () => ({ done: writeOrDemo(filePath, b) }))).done : oneAtATime(() => writeOrDemo(filePath, b)));
+    // Which other writes are waited for outside the chain: api/actions.mjs inTurn.
+    const r = await (filePath === '/api/plugin' ? plugin(b, oneAtATime) : inTurn(filePath, b, { oneAtATime, write: writeOrDemo }));
     return json(res, r.status, r.answer);
   } catch (e) {
     return json(res, 500, { ok: false, message: `internal error (${e?.message ?? e})` });

@@ -616,6 +616,14 @@ keys. Key files, private paths, links and other git repos in a folder never go i
 left out for that reason: a `build` or `vendor` folder there goes in. The count stops after 20,000 files in all, and a
 folder after that says "not counted"; it can be ticked all the same. A folder you untick stays in the older copies in the repo.
 
+**Share with the team** is a tick of its own on each folder in that list, once the project has joined a team with the plugin
+`team` (see [Shared folders](team.md#shared-folders)). The list is then there without a backup too. The tick runs
+`ravenseat team folders add` or `remove`, and a refusal is shown at its row. The form says who can read the files, and that
+they stay in the history of the team's repo after you untick. A shared row names who has the folder, the last exchange, files
+with two versions and what is not shared. Under the list are the folders colleagues offer that are not in it, with name and
+size, and a tick to receive them. The board asks for a joined team at most every 5 minutes, so the tick can take that long to
+come after you join; where the list is there already, **Show the folders** or **Look again** asks at once. Only you can tick: plugins, tasks and agents under other clients are refused.
+
 **Find a setting** searches every tab at once: the title, the key, the group, the explanation and the plain words a
 new user types for each row (`lib/settings/keywords.json`: "money" finds the daily quota, "timeout" the gate time
 limits, "database" the migration rows, "pull request" the draft PR row). A synonym table adds the words the settings
