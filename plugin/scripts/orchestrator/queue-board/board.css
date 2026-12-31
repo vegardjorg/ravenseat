@@ -5416,12 +5416,20 @@ body.with-option-line .board {
 
 /* A folder to tick, with its second tick and its notes under it. A path has no space to break at. */
 .backup-folder .backup-create + .backup-create,
-.backup-folder .setting-explanation {
+.backup-folder .setting-explanation,
+.backup-folder .setting-error {
   margin-left: var(--distance-lg);
 }
 
+/* With a team: the folder's name over its ticks. */
+.backup-folder .registry-title {
+  margin: var(--distance-md) 0 0;
+}
+
 .backup-folder label,
+.backup-folder .registry-title,
 .backup-folder .setting-explanation,
+.backup-folder .setting-error,
 .backup-never {
   min-width: 0;
   overflow-wrap: anywhere;

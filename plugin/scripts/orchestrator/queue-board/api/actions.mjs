@@ -14,6 +14,7 @@
 // Tested in: lib/__tests__/queueBoardServe.test.ts, __tests__/redteam/rt23-board-guard.test.ts, __tests__/approvalLive.test.ts and the other board tests that start the server.
 // =============================================================
 import { createRequire } from 'node:module';
+import { teamAnswer, teamIsOn } from '../data/backup.mjs';
 import { routingLooks } from '../data/routing.mjs';
 import { getIssues, issueAction } from './issues.mjs';
 import { idOrNull, pidOrNull, cleanText } from './writeTools.mjs';
@@ -122,10 +123,10 @@ const BACKUP_ASKS = /\s*Nothing was changed\. To (?:turn it on|make the private 
  * The backup from the board: backup-on { address, create, yes }, backup-hours { hours }, backup-now and backup-off, each the
  * terminal's own `ravenseat backup` command, which holds every rule and refusal. backup-on without `yes` changes nothing:
  * the command's explanation comes back as `explain`. Demo mode refuses them all (lib/demoMode.js). backup-folders { do: list,
- * add or remove, path, all }: the list comes back as `folders`.
+ * add or remove, path, all }: the list comes back as `folders`, with `team` as in teamFolders.
  */
-async function backupAction(type, b, { no, run }) {
-  if (type === 'backup-folders') return backupFolders(b, { no, run });
+async function backupAction(ctx, type, b, { no, run }) {
+  if (type === 'backup-folders') return backupFolders(ctx, b, { no, run });
   let args = ['backup', type === 'backup-now' ? 'now' : 'off'];
   if (type === 'backup-hours') {
     const hours = typeof b.hours === 'number' || typeof b.hours === 'string' ? String(b.hours).trim() : '';
@@ -149,23 +150,49 @@ async function backupAction(type, b, { no, run }) {
   return r;
 }
 
-/** The folders for the backup: counted by the command when the owner asks for them, never with the state. */
-async function backupFolders(b, { no, run }) {
+/** Is this body a tick on a folder: add or remove, with a path that no command reads as a flag? */
+const isTick = (b) => ['add', 'remove'].includes(b.do) && typeof b.path === 'string' && b.path.trim() !== '' && !b.path.startsWith('-') && b.path.length <= 1000;
+
+/** What is shared with the team and offered by it (data/backup.mjs teamAnswer), or null without a team. */
+async function teamNow(ctx, run) {
+  const on = ctx.teamOn ?? (() => teamIsOn(KK.config({ fresh: true }).hooks));
+  if (!on()) return null;
+  const r = await run(['team', 'folders', '--json'], 'team folders');
+  return teamAnswer({ ok: r.status === 200, text: String(r.answer.message) });
+}
+
+/**
+ * The tick Share with the team, team-folders { do: add or remove, path }: the terminal's own `ravenseat team folders`, which
+ * holds every rule and refusal. What is shared after it comes back as `team`, also with the fault of an exchange that did not
+ * go through: the command keeps the choice then and ends well.
+ */
+async function teamFolders(ctx, b, { no, run }) {
+  if (!isTick(b)) return no('This is not a folder to share.');
+  const r = await run(['team', 'folders', b.do, b.path], `team folders ${b.do}`);
+  if (r.status === 200) return { status: 200, answer: { ok: true, message: r.answer.message, team: await teamNow(ctx, run) } };
+  if (String(r.answer.message).startsWith('The board stopped waiting'))
+    r.answer.message = 'The exchange with the team took longer than the board waits, so it was stopped. Your choice may be saved: press Look again to see. The exchange is tried again by itself.';
+  return r;
+}
+
+/** The folders for the backup and the team: counted by the command when the owner asks for them, never with the state. */
+async function backupFolders(ctx, b, { no, run }) {
   const list = b.do === 'list';
-  const path = typeof b.path === 'string' ? b.path : '';
-  if (!list && (!['add', 'remove'].includes(b.do) || !path.trim() || path.startsWith('-') || path.length > 1000)) return no('This is not a folder to choose.');
-  const args = list ? ['--json'] : [b.do, path, ...(b.do === 'add' && b.all === true ? ['--all'] : [])];
+  if (!list && !isTick(b)) return no('This is not a folder to choose.');
+  const args = list ? ['--json'] : [b.do, b.path, ...(b.do === 'add' && b.all === true ? ['--all'] : [])];
   const r = await run(['backup', 'folders', ...args], 'backup folders');
   if (r.status !== 200) {
     if (String(r.answer.message).startsWith('The board stopped waiting')) r.answer.message = 'Reading the folders took longer than the board waits. Run ravenseat backup folders in a terminal.';
     return r;
   }
   if (!list) return r;
+  let folders;
   try {
-    return { status: 200, answer: { ok: true, folders: parseJson(r.answer.message).folders } };
+    ({ folders } = parseJson(r.answer.message));
   } catch {
     return no('The list of folders could not be read. Run ravenseat backup folders in a terminal to see why.');
   }
+  return { status: 200, answer: { ok: true, folders, team: await teamNow(ctx, run) } };
 }
 
 /** POST /api/action. */
@@ -294,7 +321,8 @@ function action(ctx, b, c) {
   if (type === 'merges-lift') return run(['pause', '--merges', '--off'], 'pause --merges --off');
   if (type === 'queue-resume') return run(['resume'], 'resume (drain lifted)');
   if (type === 'adv-review-now' || type === 'adv-review-agents') return advReviewAction(ctx, type, b, c);
-  if (['backup-on', 'backup-hours', 'backup-now', 'backup-off', 'backup-folders'].includes(type)) return backupAction(type, b, c);
+  if (['backup-on', 'backup-hours', 'backup-now', 'backup-off', 'backup-folders'].includes(type)) return backupAction(ctx, type, b, c);
+  if (type === 'team-folders') return teamFolders(ctx, b, c);
   // ROUTE-ADV-SAVE-1: the other starts of that review, { starts: [...] }, from the Routing tab. The row is a list, which
   // /api/setting refuses; the parser of `settings set` checks the names here, before the command runs.
   if (type === 'adv-review-starts') {

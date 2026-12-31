@@ -149,6 +149,10 @@ ravenseat team folders add notes     # share it, or receive it when a colleague 
 ravenseat team folders remove notes  # stop. Nothing on your computer is deleted
 ```
 
+Or on the board: Settings > Git & Push > Backup > **Show the folders**, and tick **Share with the team** on a folder, or **Receive it** on one a
+colleague offers. No such tick though you have joined? Then your copy of the plugin is from before shared folders, and
+`ravenseat team folders` says so.
+
 Each person chooses on their own computer, and nothing is written in a folder you have not added. After that the files go both ways about every
 5 minutes. `ravenseat backup folders` lists the folders you can share.
 
