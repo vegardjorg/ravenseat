@@ -265,13 +265,27 @@ describe('bootstrap-codegen (PLUG-SMALL-1)', () => {
     expect((await boot(cwd)).ran).toEqual([tool, script]);
   });
 
-  it('runs the scripts codegen and generate once each, and none that may write migration files', async () => {
+  it('runs the scripts codegen and generate once each', async () => {
     const run = async (scripts: object, more = {}) => (await boot(folder({ 'package.json': { scripts, ...more } }))).ran;
     expect(await run({ codegen: 'orval', generate: 'buf generate', 'generate:x': 'y' })).toEqual(['npm run codegen', 'npm run generate']);
-    expect(await run({ codegen: 'orval', generate: 'npm run codegen && buf generate' })).toEqual(['npm run generate']);
+    expect(await run({ codegen: 'orval --config ./orval.config.ts', generate: 'npm run codegen && buf generate' })).toEqual(['npm run generate']);
+    expect(await run({ codegen: 'orval', generate: 'npm run codegen && node gen.mjs' })).toEqual(['npm run codegen']);
     expect(await run({ generate: 'prisma generate --no-hints' }, PRISMA)).toEqual(['npm run generate']);
-    expect(await run({ generate: 'npm run db', db: 'drizzle-kit generate' })).toEqual([]);
-    expect(await run({ generate: 'buf generate', postgenerate: 'prisma migrate dev' })).toEqual([]);
+    expect(await run({ 'openapi:gen': 'openapi-typescript https://a.example/v1.yaml --output=src/api.d.ts', pregenerate: 'orval', generate: 'tsr generate' })).toEqual(['npm run openapi:gen', 'npm run generate']);
+  });
+
+  it.each(['openapi:gen', 'codegen', 'generate'])('the script %s is not run unless every command in it is a known generator', async (name) => {
+    const texts = [
+      './scripts/generate.sh', 'python gen.py', 'gulp codegen', 'wireit', 'turbo run codegen', 'node gen.mjs', 'npx orval', '',
+      'prisma db push', 'prisma generate && prisma db push', 'prisma migrate dev', 'drizzle-kit generate', 'npm run db', 'npm run missing', 'npm run toString', `npm run ${name}`,
+      'orval | sh', 'orval & x', 'orval; x', 'orval\nx', 'orval $(x)', 'orval > a', 'graphql-codegen --watch', 'prisma generate --schema=b.prisma',
+      'openapi-typescript a.yaml -o node_modules/a.d.ts', 'openapi-typescript a.yaml --output=../a.d.ts', 'openapi-typescript a.yaml -o /a.d.ts', 'openapi-typescript a.yaml -o C:/a.d.ts',
+    ];
+    for (const text of texts) {
+      const r = await boot(folder({ 'package.json': { scripts: { [name]: text, db: 'prisma db push' } } }));
+      expect(r, text).toEqual({ code: 0, ran: [], note: `bootstrap-codegen: not run: npm run ${name} (not only known generators: see GENERATORS in this hook's file)` });
+    }
+    for (const at of ['pre', 'post']) expect((await boot(folder({ 'package.json': { scripts: { [name]: 'orval', [`${at}${name}`]: 'prisma db push' } } }))).ran, at).toEqual([]);
   });
 
   it('a failed step has its last error line in the note', async () => {
@@ -283,10 +297,12 @@ describe('bootstrap-codegen (PLUG-SMALL-1)', () => {
   });
 
   it('a shared node_modules: Prisma is not run there, by itself or by a script, and the rest is', async () => {
-    const scripts = { 'openapi:gen': 'node gen.mjs', codegen: 'turbo run codegen', generate: 'npm run db:gen', 'db:gen': 'prisma generate' };
+    const scripts = { 'openapi:gen': 'orval', codegen: './scripts/generate.sh', generate: 'npm run openapi:gen && npm run db:gen', 'db:gen': 'prisma generate' };
     const r = await boot(linked({ 'package.json': { ...PRISMA, scripts }, 'prisma/schema.prisma': schema() }));
     expect(r).toMatchObject({ code: 0, ran: ['npm run openapi:gen'] });
-    expect(r.note).toMatch(/prisma generate skipped: its client would go in a node_modules that other worktrees use too.*codegen skipped: it may run Prisma.*generate skipped: it runs Prisma/);
+    expect(r.note).toMatch(/ran npm run openapi:gen; not run: prisma generate, npm run generate \(.*node_modules.*output folder\); not run: npm run codegen \(not only known generators/);
+    // What Ravenseat shows of a note (NOTE_MAX in lib/userHooks.js).
+    expect(r.note.length).toBeLessThanOrEqual(300);
   });
 
   it.each([

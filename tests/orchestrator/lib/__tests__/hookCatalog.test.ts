@@ -219,10 +219,11 @@ describe('enable and disable', () => {
     const { root, configFile } = project(JSON.stringify({ hooks: { 'before.merge': [own] } }, null, 2));
     const copy = path.join(root, '.ravenseat', 'hooks', 'diff-hygiene.mjs');
     fs.mkdirSync(path.dirname(copy), { recursive: true });
-    fs.writeFileSync(copy, '// my own version\n');
+    const mine = `// diff-hygiene ${HC.sampleFor('diff-hygiene').version}: my own version\n`;
+    fs.writeFileSync(copy, mine);
     const r = HC.enableSample('diff-hygiene', { root, configFile });
     expect(r.code).toBe(0);
-    expect(fs.readFileSync(copy, 'utf8')).toBe('// my own version\n');
+    expect(fs.readFileSync(copy, 'utf8')).toBe(mine);
     expect(r.lines.join('\n')).toMatch(/differs from the sample.*kept/);
     expect(readConfig(configFile).hooks['before.merge']).toEqual([own, { cmd: ['node', '.ravenseat/hooks/diff-hygiene.mjs'], required: false }]);
   });

@@ -2,12 +2,13 @@
 //
 // Runs in the new worktree (its working folder) and generates the code a fresh checkout lacks, but only for what the
 // project's package.json or lockfile shows: prisma generate, graphql-codegen, the first package.json script with "openapi" in
-// its name, and the scripts named codegen and generate. They run with the package manager the lockfile shows, and nothing is
-// downloaded. A script that names drizzle-kit or a migration is not run: it may write migration files.
+// its name, and the scripts named codegen and generate. They run with the package manager the lockfile shows, and no tool is
+// downloaded. A script runs only when every command in it is in GENERATORS below, or runs another script that is so. Any
+// other is named in the note and not run: it could write to a database, or to files that other worktrees use too.
 //
 // Prisma writes its client in node_modules unless the schema gives an output folder. Ravenseat links node_modules into each
-// worktree, so two tasks would overwrite each other's client: then prisma generate is skipped with a note, and so is a script
-// that starts it or whose commands cannot be read here (sharedClient, HIDES).
+// worktree, so two tasks would overwrite each other's client: then prisma generate is not run, by itself or by a script, and
+// the note says why (sharedClient).
 //
 // Without anything to run it exits 0 with one line. A tool that fails gives exit 1: with "required": false that is one
 // warning on the start line. Codegen can take a while: enable writes "timeoutSec": 300 in the hook entry.
@@ -31,10 +32,29 @@ const MANAGERS = [
   { name: 'npm', locks: ['package-lock.json', 'npm-shrinkwrap.json'], tool: ['npx', '--no'], script: ['npm', 'run'] },
 ];
 const NPM = MANAGERS[3];
-const WRITES_MIGRATIONS = /drizzle-kit|migrat/i;
-/** A command that starts something package.json does not show, so it cannot be told if prisma generate is in it. */
-const HIDES = /(^|[\s&|;("'/])(turbo|nx|lerna|moon|make|just|node|tsx|ts-node|bun|deno|bash|sh|cd)\s|\s(-r|-w|-C|--(recursive|filter|workspaces?|prefix|dir|cwd))\b|\bworkspaces?\s/;
-const SHARED = 'its client would go in a node_modules that other worktrees use too, so two tasks would overwrite each other. Give each generator in the Prisma schema an output folder in the project';
+/**
+ * The commands a script may hold, each with the options it may have. They write files in the project and end by themselves.
+ * Add one of your own only when it is safe to run in every new worktree. Left out: an option that watches, and --schema of
+ * prisma, since sharedClient reads the schema Prisma finds by itself.
+ */
+const GENERATORS = {
+  'prisma generate': ['--no-hints', '--no-engine'],
+  'graphql-codegen': ['--config', '-c'],
+  orval: ['--config', '-c', '--input', '-i', '--output', '-o'],
+  'openapi-typescript': ['--output', '-o'],
+  'openapi-ts': ['--input', '-i', '--output', '-o', '--file', '-f'],
+  'swagger-typescript-api generate': ['--path', '-p', '--output', '-o', '--name', '-n'],
+  'kubb generate': ['--config', '-c'],
+  'buf generate': ['--template'],
+  'panda codegen': [],
+  'tsr generate': [],
+};
+/** A word without anything the shell acts on. */
+const PLAIN = /^[\w@.:/=,+-]+$/;
+/** A path that leaves the project, or goes in the node_modules other worktrees use. */
+const OUTSIDE = /(^|[=/:])(\.\.|node_modules)(\/|$)|(^|=)(\/|\w:)/i;
+const UNKNOWN = "not only known generators: see GENERATORS in this hook's file";
+const SHARED = 'Prisma would write its client in the node_modules that worktrees share: give each schema generator an output folder';
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** True when the lockfile text names the package (npm: "node_modules/<pkg>"; pnpm, yarn, bun: <pkg>@). */
@@ -43,15 +63,38 @@ function lockShows(pkg, lockText) {
   return lockText.includes(`node_modules/${pkg}"`) || new RegExp(`(^|[\\s'"/])${escapeRe(pkg)}@`, 'm').test(lockText);
 }
 
-/** The scripts that `name` runs, itself first: those before and after it, and those its text names (also "gen:*"). */
-function reached(scripts, name, seen = new Set()) {
-  if (seen.has(name) || typeof scripts[name] !== 'string') return seen;
-  seen.add(name);
-  for (const word of [`pre${name}`, `post${name}`, ...scripts[name].split(/[\s&|;"'()]+/)]) {
-    const names = word.endsWith('*') ? Object.keys(scripts).filter((s) => s.startsWith(word.replace(/\*+$/, ''))) : [word];
-    for (const n of names) if (Object.hasOwn(scripts, n)) reached(scripts, n, seen);
+/** The name in GENERATORS of the command with these words, or undefined when it is none, or has an option or a path that is not allowed. */
+function generatorOf(words) {
+  return Object.keys(GENERATORS).find((name) => {
+    const start = name.split(' ');
+    const rest = words.slice(start.length);
+    return start.every((w, i) => words[i] === w) && rest.every((w) => PLAIN.test(w) && !OUTSIDE.test(w) && (!w.startsWith('-') || GENERATORS[name].includes(w.split('=')[0])));
+  });
+}
+
+/**
+ * What a script runs, with those npm runs before and after it: { scripts, tools }, names of both, or null when a command in
+ * it is not a known generator. above: the scripts that led here; one that runs itself never ends.
+ */
+function contentsOf(scripts, name, above = []) {
+  if (!Object.hasOwn(scripts, name) || above.includes(name)) return null;
+  const all = { scripts: [name], tools: [] };
+  for (const part of [`pre${name}`, name, `post${name}`].filter((n) => Object.hasOwn(scripts, n))) {
+    for (const command of String(scripts[part]).split('&&')) {
+      const words = command.trim().split(/ +/);
+      if (words.length === 3 && /^(npm|pnpm|yarn|bun)$/.test(words[0]) && words[1] === 'run') {
+        const inner = contentsOf(scripts, words[2], [...above, name]);
+        if (!inner) return null;
+        all.scripts.push(...inner.scripts);
+        all.tools.push(...inner.tools);
+      } else {
+        const tool = generatorOf(words);
+        if (!tool) return null;
+        all.tools.push(tool);
+      }
+    }
   }
-  return seen;
+  return all;
 }
 
 /**
@@ -62,25 +105,23 @@ export function planFor(pkg, lockText = '', { manager = NPM, shared = false } = 
   const deps = { ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) };
   const scripts = pkg?.scripts ?? {};
   const names = Object.keys(scripts);
-  const openapi = names.find((name) => /openapi/i.test(name) && /^[\w:.-]+$/.test(name));
+  const openapi = names.find((name) => /openapi/i.test(name) && /^\w[\w:.-]*$/.test(name));
   const chosen = [...new Set([openapi, ...['codegen', 'generate'].filter((n) => names.includes(n))])].filter(Boolean);
   const tools = TOOLS.filter((t) => t.pkg in deps || lockShows(t.pkg, lockText));
-  const hasPrisma = tools.some((t) => t.pkg === 'prisma');
-  const steps = chosen
-    // One that another of them runs is not run twice.
-    .filter((name) => !chosen.some((other) => other !== name && reached(scripts, other).has(name) && !reached(scripts, name).has(other)))
-    .map((name) => {
-      const text = [...reached(scripts, name)].map((n) => scripts[n]).join('\n');
-      const step = { label: `${manager.name} run ${name}`, cmd: [...manager.script, name], text };
-      if (WRITES_MIGRATIONS.test(text)) return { ...step, skip: 'it may write migration files' };
-      if (shared && /prisma/i.test(text)) return { ...step, skip: `it runs Prisma, and ${SHARED}` };
-      if (shared && hasPrisma && name !== openapi && HIDES.test(text)) return { ...step, skip: `it may run Prisma, and ${SHARED}` };
-      return step;
-    });
+  const found = chosen.map((name) => {
+    const holds = contentsOf(scripts, name);
+    const skip = !holds ? UNKNOWN : shared && holds.tools.includes('prisma generate') ? SHARED : null;
+    return { name, holds, skip };
+  });
+  const running = found.filter((s) => !s.skip);
   const own = tools
-    .filter((t) => !steps.some((s) => !s.skip && s.text.includes(t.label)))
+    .filter((t) => !running.some((s) => s.holds.tools.includes(t.label)))
     .map((t) => ({ label: t.label, cmd: [...manager.tool, ...t.args], ...(shared && t.pkg === 'prisma' ? { skip: SHARED } : {}) }));
-  return [...own, ...steps.map(({ text: _text, ...step }) => step)];
+  const steps = found
+    // One that another of them runs is not run twice.
+    .filter((s) => !running.some((other) => other !== s && other.holds.scripts.includes(s.name)))
+    .map((s) => ({ label: `${manager.name} run ${s.name}`, cmd: [...manager.script, s.name], ...(s.skip ? { skip: s.skip } : {}) }));
+  return [...own, ...steps];
 }
 
 const readText = (file) => {
@@ -210,12 +251,11 @@ export function main({ cwd = process.cwd(), run = runCommand, out = (l) => proce
     say('no known codegen tool in package.json or the lockfile; nothing run');
     return 0;
   }
-  const [ran, failed, skipped] = [[], [], []];
-  for (const step of plan) {
-    if (step.skip) {
-      skipped.push(`${step.label} skipped: ${step.skip}`);
-      continue;
-    }
+  const [ran, failed] = [[], []];
+  // Each reason once, with all it holds for: Ravenseat shows the first 300 characters of a note.
+  const reasons = [...new Set(plan.map((step) => step.skip).filter(Boolean))];
+  const skipped = reasons.map((why) => `not run: ${plan.filter((step) => step.skip === why).map((step) => step.label).join(', ')} (${why})`);
+  for (const step of plan.filter((s) => !s.skip)) {
     const r = run(step.cmd, cwd);
     const { code, error } = typeof r === 'number' ? { code: r } : r;
     if (code === 0) ran.push(step.label);
