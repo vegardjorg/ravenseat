@@ -155,7 +155,7 @@ tasks, in the same way, when the client that would take them has used 90 % of it
 asks first and then returns every row to its standard. The tab saves with `ravenseat route`, so the chat and the board
 always show the same.
 
-<p align="center"><img src="../../assets/screenshots/light-36-plugins.jpg" alt="The Plugins tab: the installed plugins, adding one from a link and creating your own" width="800"></p>
+<p align="center"><img src="../../assets/screenshots/light-36-plugins.jpg" alt="The Plugins tab: the catalog with a Turn on button per plugin, and the form for creating your own" width="800"></p>
 
 **Plugins.** The plugins this project has installed, a field for adding one from a link, and a way to create your own.
 What a plugin can do, and what it can reach: [Plugins](queue/plugins.md).
