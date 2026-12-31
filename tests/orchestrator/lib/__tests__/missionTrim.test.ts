@@ -65,6 +65,7 @@ describe('what a track reads before it starts', () => {
     expect(text.match(/\*\*A file you need but do not own\*\*, in this order: `ravenseat edit <id> --add-files <paths>`/g)).toHaveLength(1);
     expect(text).toMatch(/Do not touch anything other tasks in the queue own; if you need to, [^.]*"A file you need but do not own"/);
     expect(text).not.toMatch(/instead of editing it|deliver at once with status=PARTIAL/);
+    if (fix || client === 'claude') expect(text.match(/at most one slow command/gi)).toHaveLength(1);
   });
 });
 

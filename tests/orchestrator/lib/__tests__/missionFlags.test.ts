@@ -20,7 +20,7 @@ const MT = require('../../../../plugin/scripts/orchestrator/missionText.js') as 
   makeQueueCommon: (template: string, scratch: string, k?: object, addendum?: undefined, o?: { tools?: string }) => string;
   toolCatalog: (o: object) => string;
   filterClass: (text: string, cls: string | null, flags?: Flags | null) => string;
-  missionFlags: (o: { task?: object | null; body?: string; cls?: string | null; evidenceLabels?: string[] }) => Required<Flags>;
+  missionFlags: (o: { task?: object | null; body?: string; cls?: string | null; evidenceLabels?: string[]; migrations?: object }) => Required<Flags>;
   missionChecklist: (task: object | null, o?: object) => string;
   readFirstSizes: (block: string, linesOf: (f: string) => number | null, big?: number) => string;
   READ_FIRST_HEADING: string;
@@ -84,8 +84,10 @@ describe('missionFlags (TOKEN-15)', () => {
   it('the Database block goes with a migration; without one a plain D task gets the one-line access question', () => {
     const text = (task: object, cls = 'D') => MT.filterClass(COMMON, cls, MT.missionFlags({ task, cls }));
     const parts = (t: string) => ['**Database:**', '**Self-review (D and D+):**', 'Say in the report if access, personal data or a limit changes'].map((w) => t.includes(w));
-    for (const task of [{ migr_block: '0040-0049' }, { migr_tens: 1 }, { owned_files: ['db\\migrations\\1_a.js'] }, { owned_files: ['x.sql'] }])
+    for (const task of [{ migr_block: '0040-0049' }, { migr_tens: 1 }, ...['db\\migrations\\1_a.js', 'db/migrations', 'x.sql', 'db/migrate/1_a.rb', 'alembic/versions/a.py', 'drizzle/0001.ts', 'prisma/schema.prisma'].map((f) => ({ owned_files: [f] }))])
       expect(parts(text(task)), JSON.stringify(task)).toEqual([true, true, false]);
+    // The project's own folder (migrations.folder) counts too.
+    expect(MT.missionFlags({ task: { owned_files: ['db/changes/1.js'] }, cls: 'D', migrations: { folder: 'db/changes' } })).not.toHaveProperty('migration');
     expect(parts(text({ owned_files: ['src/a.js'] }))).toEqual([false, false, true]);
     expect(parts(text({}, 'D+'))).toEqual([false, true, false]);
     expect(parts(text({ labels: ['security'] }))).toEqual([false, true, false]);

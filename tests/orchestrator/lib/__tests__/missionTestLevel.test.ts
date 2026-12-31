@@ -91,6 +91,15 @@ describe('toolCatalog: the targeted test line asks the heavy guard (SETTINGS-STA
     expect(line({ pkg: { devDependencies: { vitest: '1' } }, heavy: true })).toBe(vitest);
   });
 
+  // PL-FINDING-280: a command that already takes a slot must not take two, and a split line must run in it as a whole.
+  it('a command that runs through heavy itself stays as it is; a line the shell would split goes in quotes', () => {
+    for (const own of ['ravenseat heavy -- npx vitest run', 'ravenseat heavy --now -- npx vitest run', 'node scripts/orchestrator/ravenseat.mjs heavy -- npx jest', 'cd app && ravenseat heavy -- npx jest'])
+      expect(line({ runFiles: `${own} {files}`, heavy: true })).toBe(`- targeted tests: \`${own} <files>\``);
+    for (const split of ['cd app && npx vitest run', 'cd app && npx jest', 'npx jest --ci | tee x; echo'])
+      expect(line({ runFiles: `${split} {files}`, heavy: true })).toBe(`- targeted tests: \`ravenseat heavy -- "${split} <files>"\``);
+    expect(line({ runFiles: 'cd "my app" && npx jest {files}', heavy: true })).toContain(`heavy -- 'cd "my app" && npx jest <files>'`);
+  });
+
   it('no tests.runFiles and no vitest: no test line', () => {
     expect(line({ pkg: {}, heavy: true })).toBeNull();
   });

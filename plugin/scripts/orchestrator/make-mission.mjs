@@ -359,7 +359,7 @@ for (let i = 0; i < parts.length; i += 2) {
   const task = queueTask(id);
   // HOTFIX-LEVEL-1: a `TEST-LEVEL: lint` header line (resume --test-level lint) swaps the test steps for the lint rules.
   const testLevel = O.testLevelOf(head0);
-  const flags = O.missionFlags({ task, body: raw, cls, evidenceLabels: evidenceLabels(), testLevel, gates: K.gates, protectedPaths: K.protectedPaths });
+  const flags = O.missionFlags({ task, body: raw, cls, evidenceLabels: evidenceLabels(), testLevel, gates: K.gates, protectedPaths: K.protectedPaths, migrations: K.migrations });
   // TOKEN-15B: the static protocol first, byte-identical for every track of the class (the prompt cache reuses it),
   // then everything that is this track's own: title, read-first list, migration block, the protocol's per-track
   // paragraphs (placeholders, fix-round and other flag sections), the track block and the checklist.
@@ -376,8 +376,7 @@ for (let i = 0; i < parts.length; i += 2) {
   const readBlock = [readFirst, privateText].filter(Boolean).join('\n');
   const readLine = readBlock ? `${readBlock}\n\n` : '';
   // U5: the checklist last (recency), from the queue task when there is one (missionText.js missionChecklist).
-  // tests.runFiles null = no runner named (V3, P1-11); class U gets no test clause.
-  const checklist = O.missionChecklist(task, { cli: require('./lib/projectRoot.js').cliCommand(), tests: K.tests?.runFiles ?? null, cls, testLevel, held: O.heldFiles(task, queueTasks) });
+  const checklist = O.missionChecklist(task, { cli: require('./lib/projectRoot.js').cliCommand(), cls, testLevel, held: O.heldFiles(task, queueTasks) });
   // The lint rules at the end of the per-track part (after the protocol they override), from code, so a project's own
   // template without the `tests` sections gets them too. The lint commands are the quick gate's lint steps.
   const lintRules =

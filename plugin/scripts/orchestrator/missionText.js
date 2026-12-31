@@ -273,14 +273,17 @@ function guardFileHit(task, { gates = null, protectedPaths } = {}) {
   return require('./lib/gateClass.js').protectedHit(owned, raise)?.path ?? null;
 }
 
-// A file that is a migration by its path: a migrations folder, or SQL. A task that owns one has a migration even when
-// nobody set its block, so the Database rules are never missing where they matter.
-const MIGRATION_FILE = /(?:^|\/)migrations?(?:\/|$)|\.sql$/i;
-
-/** Does the task have a migration: a block, a number of tens, or an owned migration file? Pure. */
-function hasMigration(task) {
-  const owned = Array.isArray(task?.owned_files) ? task.owned_files : [];
-  return Boolean(task?.migr_block) || Number(task?.migr_tens) > 0 || owned.some((f) => typeof f === 'string' && MIGRATION_FILE.test(f.replace(/\\/g, '/')));
+/**
+ * Does the task have a migration: a block, a number of tens, or an owned migration file, folder or SQL file (the merge
+ * guard's own path rule, so the two never disagree)? A task that owns one has a migration even when nobody set its
+ * block, so the Database rules are never missing where they matter. Pure.
+ */
+function hasMigration(task, migrations = null) {
+  const { isMigrationPath } = require('./lib/mergeGuard.js');
+  const owned = Array.isArray(task?.owned_files) ? task.owned_files.filter((f) => typeof f === 'string') : [];
+  // A folder can be owned without its last slash, which the path rule needs.
+  const hit = (f) => /\.sql$/i.test(f) || isMigrationPath(f, migrations) || isMigrationPath(`${f}/`, migrations);
+  return Boolean(task?.migr_block) || Number(task?.migr_tens) > 0 || owned.some((f) => hit(f.trim()));
 }
 
 /**
@@ -290,16 +293,16 @@ function hasMigration(task) {
  * PROC-GUARD-1: security is also on when an owned file is on a raise path (guardFileHit with `gates` and
  * `protectedPaths` from the config).
  * @param {{ task?: object|null, body?: string, cls?: string|null, evidenceLabels?: string[], testLevel?: string,
- *   gates?: object|null, protectedPaths?: string[] }} o
+ *   gates?: object|null, protectedPaths?: string[], migrations?: { folder?: string }|null }} o
  */
-function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['visual'], testLevel = 'default', gates = null, protectedPaths } = {}) {
+function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['visual'], testLevel = 'default', gates = null, protectedPaths, migrations = null } = {}) {
   const fix = FIX_ROUND_HEADING.test(String(body ?? ''));
   const level = testLevel === 'lint' ? { tests: false } : {};
   if (!task || typeof task !== 'object') return { ...DEFAULT_FLAGS, fix, ...level };
   const labels = Array.isArray(task.labels) ? task.labels.filter((x) => typeof x === 'string') : [];
   const wanted = Array.isArray(evidenceLabels) ? evidenceLabels : ['visual'];
   const security = cls === 'D+' || !CLASSES.includes(cls) || labels.includes('security') || guardFileHit(task, { gates, protectedPaths }) !== null;
-  const plain = (cls === 'D' || cls === 'D+') && !hasMigration(task);
+  const plain = (cls === 'D' || cls === 'D+') && !hasMigration(task, migrations);
   return {
     fix,
     gate: labels.includes('gate') || /^\s*Gate:/i.test(String(task.title ?? '')),
@@ -1141,8 +1144,13 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, r
   // TARGETED_MAX files (TSP-4, a vitest run): `heavy --now` (short output, no slot), and `heavy --` for more files.
   const isHeavy = (n) => heavy && plain && HC.heavyMatch(plain.replaceAll('<files>', Array(n).fill('a.test.ts').join(' '))) !== null;
   const always = isHeavy(1);
-  const wrap = !always && isHeavy(HC.TARGETED_MAX + 1);
-  const shown = always ? `${cli} heavy -- ${plain}` : wrap ? `${cli} heavy --now -- ${plain}` : plain;
+  // A line the shell would split (&&, |, ;) goes in quotes, or only its first part runs in the slot. `--now` refuses
+  // such a line, so it takes a slot. A line that calls heavy itself is not heavy to the guard, so it stays as it is.
+  const split = /[&|;<>]/.test((plain ?? '').replaceAll('<files>', ''));
+  const quote = plain?.includes('"') ? "'" : '"';
+  const wrap = !always && !split && isHeavy(HC.TARGETED_MAX + 1);
+  const slot = always || (split && isHeavy(HC.TARGETED_MAX + 1));
+  const shown = slot ? `${cli} heavy -- ${split ? quote + plain + quote : plain}` : wrap ? `${cli} heavy --now -- ${plain}` : plain;
   // .bin holds a shim per platform (x, x.cmd, x.ps1): one name each, and none that devDependencies already names.
   const bins = [...new Set((Array.isArray(bin) ? bin : []).map((n) => String(n).replace(/\.(cmd|ps1|exe)$/i, '')))]
     .filter((n) => TOOL_NAME.test(n) && !dev.includes(n))

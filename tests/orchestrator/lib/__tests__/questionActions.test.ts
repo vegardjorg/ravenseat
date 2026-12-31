@@ -37,7 +37,8 @@ const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.
 // GRANT-AUTO-3: a pure file question in another category went to the owner as a product or architecture choice.
 it('the mission tells a track to ask for refused files in the category technical, with an action', () => {
   const text = readFileSync(join(__dirname, '../../../../plugin/docs/mission-template.md'), 'utf8').replace(/\s+/g, ' ');
-  expect(text).toMatch(/--add-files <paths>`\. Refused, .* an owner question that names the file \(`--category technical --action`\)/);
+  expect(text).toMatch(/--add-files <paths>`\. Refused because another task or a hotspot has it: one `WIRE /);
+  expect(text).toMatch(/Refused with `For the owner` [^:]*: never a `WIRE` line, but an owner question that names the file \(`--category technical --action`\)/);
 });
 
 // KS-S61 (review of RESOLVE-GRANT-APPLY-1, reviewer-tests L2): the FILE GRANT text and choice patterns (GRANT_TEXT,
