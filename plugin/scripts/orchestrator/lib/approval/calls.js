@@ -307,7 +307,7 @@ function pluginPowerOf(words, { line = '', held = () => [] } = {}) {
   let unread = given.some(built) || ([name, sub, target].some(built) && /push-(?:override|force)|owner-answer|\bpair\b|--may\b[^;&|\n]{0,200}\ball\b/i.test(line));
   // Its help pairs nobody (cli/hooks.mjs parseHooksArgs reads the same two words first).
   if (may(sub, ['pair']) && !built(sub) && ![target, ...rest].some((w) => w === '--help' || w === '-h')) powers.add('owner-answer');
-  if (may(sub, ['add', 'update'])) {
+  if (may(sub, ['add', 'update', 'enable'])) {
     unread ||= rest.some(built);
     if (may(sub, ['update']) && (rest.includes('--yes') || [sub, target, ...rest].some(built))) {
       try {

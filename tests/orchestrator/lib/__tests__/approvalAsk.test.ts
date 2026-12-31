@@ -3464,6 +3464,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `P=all; ${R} plugins add ${LINK} --yes --may $P`,
     `X="slack --may push-force"; ${R} plugins add $X --yes`,
     `F="--may all"; ${R} plugins add ${LINK} --yes $F`,
+    `${R} plugins enable telegram $(cat may.txt)`,
     `N=slack; ${R} plugins update $N --yes`,
     `C=plugins; ${R} $C add ${LINK} --yes --may all`,
     `X="add ${LINK} --yes --may all"; ${R} plugins $X`,
