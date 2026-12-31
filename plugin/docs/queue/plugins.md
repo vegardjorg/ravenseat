@@ -161,10 +161,11 @@ choice is the checkbox "Stop the step instead of only a note", before you turn t
 `ravenseat plugins enable linear` reads your Linear issues with the label `ravenseat-import` every 5 minutes. Each one becomes a
 proposed task, such as `LIN-ENG-12`. Set `LINEAR_API_KEY` (a personal API key) where the queue runs. `LINEAR_LABEL` sets another
 label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same Linear need a label each, or both import the issue.
+Run `ravenseat linear check` to see whose key it is, which teams it reads and how many open issues have the label, or what is wrong and what to do.
 
 - **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say, also
   when it is packed or folded into another task. This holds for what any plugin adds.
-- The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. The description is
+- The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. It also gets the issue's address on linear.app, which is a link on its card. The description is
   not copied. Comments are never read, so a comment never answers a question to you.
 - The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. When the
   task is packed into a batch or folded into another task, the issue follows that one. A team without such a state gives one
@@ -202,7 +203,7 @@ cancelled or marked as a duplicate. They are fetched once a day until you choose
   `ravenseat issues poll --source linear` says why.
 - **With many issues**, the page takes the first 200 that Linear gives and counts the rest. About 1 MB of descriptions is read: an issue
   after that is listed without its text. A check then says that it read only the first part, and with the security check off no task is made from it.
-- **You have 1.0.0 on already?** Your copy is kept, and is no source of issues. Move `.ravenseat/hooks/linear/` out of
+- **You have an older version on already?** Your copy is kept: 1.0.0 is no source of issues, and the address in the task and `ravenseat linear check` came in 1.2.0. Move `.ravenseat/hooks/linear/` out of
   `.ravenseat/hooks/`, then run `ravenseat plugins enable linear`. What is imported is kept, as it is in another folder.
 
 ### Jira issues as proposals
@@ -222,7 +223,7 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
    `JIRA_PROJECT` to the project key, such as `ENG`. Then open a new terminal: one that was open does not see them. The background
    process that runs the plugins keeps the variables it was started with, so one that already runs does not see them either.
    For a token without scopes, `JIRA_BASE_URL` is `https://<site>.atlassian.net` instead. Such a token can do all that you can do.
-4. Run `ravenseat plugins enable jira` in the new terminal. The first look comes within seconds, and it is the test of your setup.
+4. Run `ravenseat plugins enable jira` in the new terminal. Then run `ravenseat jira check`: it says which account and project are used, what the account may do and how many open issues have the label, or what is wrong and what to do.
    `ravenseat plugins test jira` only finds a setting that is missing or badly written: it asks Jira nothing, so it also passes with
    a wrong token.
 5. Put the label `ravenseat-import` on an issue. Within 5 minutes it is a proposal on the board. A look that works writes nothing
@@ -232,7 +233,7 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
 `JIRA_LABEL` sets another label. Two queues that read the same Jira project need a label each, or both import the issue.
 
 - **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say.
-- The task gets the issue's title, marked as reporter text: anyone who can write in the project can write it. The description is
+- The task gets the issue's title, marked as reporter text: anyone who can write in the project can write it. It also gets the issue's address on your Jira site, which is a link on its card. The description is
   not copied. Comments are never read, so a comment never answers a question to you.
 - **The issue moves to in progress and to done with the task.** The plugin reads which steps your workflow has open for the issue, and
   takes the first one that leads to a status of the right category. It never looks at names. So if several statuses count as
@@ -264,6 +265,7 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
   `jira-sync` makes no issue for an imported task.
 - Not yet tried against the real Jira. If your first look fails, `hooks.log` says why.
 - What is imported is in `.ravenseat/jira/jira.json`, which git ignores. It is kept when you turn the plugin off.
+- **Your open issues on the Issues page.** From version 1.1.0 the plugin is also [a source of issues](#a-source-of-issues): **Plans > Issues** on the board lists every open issue of the project, with no label, once a day until you choose another interval (`ravenseat issues every jira 3h`). It only reads. One issue gives one task: one you made into a task or a plan on the page gives no second task by its label. When a fetch fails, the list stays as it was, and `ravenseat issues poll --source jira` says why. The page takes the 200 newest and counts the rest. If you have 1.0.0 on already, move `.ravenseat/hooks/jira/` out of `.ravenseat/hooks/`, then run `ravenseat plugins enable jira`.
 
 ### Before and after pictures
 
