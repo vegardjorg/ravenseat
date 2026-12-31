@@ -457,8 +457,8 @@ export function scanPathLists(text, file, readModule = () => '') {
 // ---------- registers with no import edge (INSP-66, INSP-68; PRECHECK-REGISTERS-1) ----------
 // settingsRegistry.test.ts (a registry key with no configuration.md row) and sinkRegister.test.ts (a module that writes
 // files and reads agent text with no lib/sinkRegister.js row) read a doc table or the whole tree, so no import edge
-// brings them into a track's targeted run. These are the scans pinned in tests/guards/insp-66.test.mjs and
-// insp-68.test.mjs, pure over text and the registers' own data (no second list); the precheck runs them on changed files.
+// brings them into a track's targeted run. These scans are pure over text and the registers'
+// own data (no second list); the precheck runs them on changed files (tested in scripts/__tests__/precheckRegisters.test.mjs).
 
 /** The settings doc whose tables must name every registry key. */
 export const SETTINGS_DOC = 'plugin/docs/queue/configuration.md';

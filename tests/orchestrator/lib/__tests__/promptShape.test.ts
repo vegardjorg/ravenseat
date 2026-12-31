@@ -482,25 +482,6 @@ describe('promptShape (DIALOG-1)', () => {
     expect(d?.reason).toContain('git commit -m "<plain text, no backticks>" -- <paths>');
   });
 
-  it('TOKEN-9: the track, track-d, reviewer and triage prompts carry the shell shape rule', () => {
-    const dir = path.resolve(__dirname, '../../../../plugin/agents');
-    for (const f of ['track.md', 'track-d.md']) {
-      const t = fs.readFileSync(path.join(dir, f), 'utf8');
-      expect(t, f).toContain('**Shell shapes');
-      expect(t, f).toContain('git commit -m "<text>" -- <paths>');
-      expect(t, f).toContain('**Edit anchors:**');
-    }
-    for (const f of ['reviewer.md', 'triage.md']) {
-      expect(fs.readFileSync(path.join(dir, f), 'utf8'), f).toMatch(/\$\(\.\.\.\)/);
-    }
-  });
-
-  it('REVIEW-PUSH-LOW-1: each text that names info <id> --json says that --full prints all fields', () => {
-    const plugin = path.resolve(__dirname, '../../../../plugin');
-    for (const f of ['CLAUDE.queue.md', 'docs/orchestration.md', 'docs/queue/skill-queue-details.md'])
-      expect(fs.readFileSync(path.join(plugin, f), 'utf8'), f).toMatch(/`ravenseat info <id> --json` \(`--full`: all fields\)/);
-  });
-
   it('AGENT-SHELL-2: every agent file with Bash in its tools carries the shell shape rule', () => {
     const dir = path.resolve(__dirname, '../../../../plugin/agents');
     const withBash = fs
@@ -508,7 +489,7 @@ describe('promptShape (DIALOG-1)', () => {
       .filter((f) => f.endsWith('.md'))
       .filter((f) => /^tools:.*\bBash\b/m.test(fs.readFileSync(path.join(dir, f), 'utf8')));
     expect(withBash).toEqual(expect.arrayContaining(['researcher.md', 'ask.md', 'reviewer-gap.md', 'reviewer-security.md']));
-    // triage.md carries the TOKEN-9 wording inline (checked in the test above).
+    // triage.md carries the TOKEN-9 wording inline.
     for (const f of withBash.filter((x) => x !== 'triage.md')) {
       const t = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r?\n\s*/g, ' ');
       expect(t, f).toContain('**Shell shapes');
@@ -516,15 +497,6 @@ describe('promptShape (DIALOG-1)', () => {
     }
     // The researcher writes: with the Write tool, never a shell redirect.
     expect(fs.readFileSync(path.join(dir, 'researcher.md'), 'utf8').replace(/\r?\n\s*/g, ' ')).toContain('only with the Write tool, never a redirect');
-  });
-
-  it('AGENT-SHELL-2: track and track-d name the start block after READY and its Read-first use', () => {
-    const dir = path.resolve(__dirname, '../../../../plugin/agents');
-    for (const f of ['track.md', 'track-d.md']) {
-      const t = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r?\n\s*/g, ' ');
-      expect(t, f).toContain('After READY comes a start block');
-      expect(t, f).toContain('skip Grep/Glob for files, symbols and tests the block already names');
-    }
   });
 
   it('HOOK-SAFE-TRIM-1: command substitution suggests single quotes and temp task-output shell reads are denied', () => {

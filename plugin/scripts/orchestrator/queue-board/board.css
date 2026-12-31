@@ -3871,7 +3871,7 @@ body:has(.top-row2[hidden]) .top.figure-mascot .mascot {
 /* The top on a phone (below 720 px): the logo stays 32 × 40 and the mascot becomes 28 × 56, both at the top; the rows
    wrap, the tabs get
    their own row that scrolls sideways (overflow-x on the row, never on the page), and the bubble becomes a toast below the top.
-   No part of the top is wider than the viewport at 375 px (checked in lib/__tests__/queueBoardTop.test.ts). */
+   No part of the top is wider than the viewport at 375 px. */
 @media (max-width: 720px) {
   /* The only place where the rows of the top may grow and wrap (the fixed rows are for 721 px and up). */
   .top {

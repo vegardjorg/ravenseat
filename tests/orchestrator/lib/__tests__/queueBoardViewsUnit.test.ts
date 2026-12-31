@@ -40,7 +40,7 @@
 //   3. G-3, G-4, G-6: a review card gets Put on hold / Take off hold, a held or blocked card shows its reason with
 //      Unhold or Clear block, merge_waiting_on joins Waiting on, the Review header shows the review count only with
 //      maxReview set and the merge hold with Lift, and closing the panel clears the chain dimming.
-// Data checks run the server function; the client checks read the board scripts as text (as queueBoardTop.test.ts).
+// Data checks run the server function; the client checks read the board scripts as text.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';

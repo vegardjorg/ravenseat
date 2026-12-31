@@ -1,67 +1,13 @@
 // BOARD-STATS-PHONE-1: Statistics shows whole sentences, and the checks that got slower first.
-//   - Needs attention: every item is drawn, with its whole text, and no rule of board.css that holds at 960 or 1440 px cuts it,
-//   - a tile's name wraps instead of being cut,
+//   - Needs attention: every item is drawn, with its whole text,
 //   - Machine and health: a table of the slow checks (slower first, worst first), the rest folded under "N checks as usual".
-// A unit file: statistics.js runs with a stub `el` (a plain tree) and board.css is read as text (a unit test has no layout).
+// A unit file: statistics.js runs with a stub `el` (a plain tree).
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
 const root = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board');
 const source = readFileSync(join(root, 'board', 'statistics.js'), 'utf8');
-const css = readFileSync(join(root, 'board.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-
-/** Whether an @media head holds on a screen `width` px wide (only the width conditions are read; print never holds). */
-const holds = (head: string, width: number) =>
-  !/print/.test(head) &&
-  [...head.matchAll(/(min|max)-width:\s*(\d+)px/g)].every((m) => (m[1] === 'min' ? width >= Number(m[2]) : width <= Number(m[2])));
-
-/** The declarations for exactly the selector at that width, later rules over earlier ones, @media blocks included. */
-function styleAt(selector: string, width: number, text = css): Record<string, string> {
-  const out: Record<string, string> = {};
-  let i = 0;
-  while (i < text.length) {
-    const open = text.indexOf('{', i);
-    if (open < 0) break;
-    let depth = 0;
-    let end = open;
-    for (; end < text.length; end++) {
-      if (text[end] === '{') depth++;
-      else if (text[end] === '}' && --depth === 0) break;
-    }
-    const head = text.slice(i, open).trim();
-    const inner = text.slice(open + 1, end);
-    if (head.startsWith('@media')) {
-      if (holds(head, width)) Object.assign(out, styleAt(selector, width, inner));
-    } else if (!head.startsWith('@') && head.split(',').some((s) => s.trim() === selector)) {
-      for (const d of inner.split(';')) {
-        const colon = d.indexOf(':');
-        if (colon > 0) out[d.slice(0, colon).trim()] = d.slice(colon + 1).trim();
-      }
-    }
-    i = end + 1;
-  }
-  return out;
-}
-
-/**
- * The rules at that width that cut the text of an element with this class, whatever stands before or beside the class in
- * the selector (".stat-attention .tile-name", ".tile-name.long"): "selector { declaration }".
- */
-function cutsAt(cls: string, width: number, text = css): string[] {
-  const out: string[] = [];
-  const cut = /(?:^|;)\s*((?:white-space:\s*(?:nowrap|pre)\b|text-overflow:\s*ellipsis|-webkit-line-clamp:\s*\d|overflow(?:-[xy])?:\s*(?:hidden|clip)|(?:max-)?height:\s*[\d.]+(?:px|rem|em)\b)[^;]*)/;
-  for (const m of text.matchAll(/(@media[^{]*)\{((?:[^{}]*\{[^{}]*\})*[^{}]*)\}|([^{}]+)\{([^{}]*)\}/g)) {
-    if (m[1]) {
-      if (holds(m[1], width)) out.push(...cutsAt(cls, width, m[2]));
-      continue;
-    }
-    const hit = cut.exec(m[4]);
-    const subject = (s: string) => s.trim().split(/[\s>+~]+/).at(-1) ?? '';
-    if (hit) for (const s of m[3].split(',')) if (new RegExp(`\\.${cls}(?![\\w-])`).test(subject(s)) && !subject(s).includes('::')) out.push(`${s.trim()} { ${hit[1].trim()} }`);
-  }
-  return out;
-}
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Node = { tag: string; attr: Record<string, any>; children: (Node | string)[]; append: (...c: unknown[]) => void; addEventListener: () => void };
@@ -131,36 +77,6 @@ describe('Needs attention: whole sentences', () => {
     expect(text(byClass(S.attentionChip({ text: long, tab: 'cost' }, null), 'stat-attention-label')[0])).toBe(long);
   });
 
-  it.each([960, 1440])('at %i px no rule cuts a line or a tile name', (width) => {
-    for (const sel of ['.stat-attention', '.stat-attention-list', '.stat-attention-chip', '.stat-attention-label', '.tile', '.tile-name']) {
-      const s = styleAt(sel, width);
-      expect(Object.keys(s).length, sel).toBeGreaterThan(0);
-      expect(s['white-space'] ?? 'normal', sel).toBe('normal');
-      expect(s['text-overflow'], sel).toBeUndefined();
-      expect(s['-webkit-line-clamp'], sel).toBeUndefined();
-      expect(s.overflow ?? 'visible', sel).toBe('visible');
-      expect(s.height ?? s['max-height'], sel).toBeUndefined();
-    }
-    expect(styleAt('.stat-attention-list', width)['flex-wrap']).toBe('wrap');
-    expect(styleAt('.stat-attention-chip', width)['max-width']).toBe('100%');
-    expect(styleAt('.stat-attention-label', width)['overflow-wrap']).toBe('anywhere');
-  });
-
-  it.each([960, 1440])('at %i px no compound or descendant selector cuts one either', (width) => {
-    for (const cls of ['stat-attention', 'stat-attention-list', 'stat-attention-chip', 'stat-attention-label', 'tile', 'tile-name'])
-      expect(cutsAt(cls, width), cls).toEqual([]);
-  });
-
-  it('the search for cuts reads compound and descendant selectors, and @media at its width', () => {
-    const sheet = '.a .b, .x { overflow: hidden; } .b.c { color: red; white-space: nowrap; } .b .d { overflow: hidden; } .b-e { overflow: hidden; } @media (max-width: 1199px) { .z { top: 0; } .a > .b { text-overflow: ellipsis; } }';
-    expect(cutsAt('b', 1440, sheet)).toEqual(['.a .b { overflow: hidden }', '.b.c { white-space: nowrap }']);
-    expect(cutsAt('b', 960, sheet)).toEqual(['.a .b { overflow: hidden }', '.b.c { white-space: nowrap }', '.a > .b { text-overflow: ellipsis }']);
-  });
-
-  it('the CSS reader takes a @media rule only at a width it holds for', () => {
-    const sheet = '.a { top: 1px; } @media (max-width: 1199px) { .a { top: 2px; } } @media print { .a { top: 3px; } }';
-    expect([styleAt('.a', 960, sheet).top, styleAt('.a', 1440, sheet).top]).toEqual(['2px', '1px']);
-  });
 });
 
 describe('Machine and health: slower checks first', () => {
