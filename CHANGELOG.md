@@ -61,6 +61,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Your own task types can be made, copied, changed, turned off and deleted in Settings on the board, with who builds, who reviews and which checks run, a new reviewer can be made there from a text, and the type can be chosen, seen and filtered on tasks.
 - A task type of your own can make a task by itself after a merge or on a schedule, as a proposal unless you let it start on the board, with one open task for each trigger and at most 3 a day.
 - Choose which folders git leaves out, such as your notes, also go in the private queue backup, on the board or with `ravenseat backup folders`.
+- A task made from a Jira or Linear label has the issue's address, as a link on its card; the plugin `jira` lists your project's open issues on the Issues page; and `ravenseat jira check` and `ravenseat linear check` say if your setup works
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
