@@ -92,7 +92,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line | none | yes |
 | `migration-safety` | `before.merge` | names added lines that destroy data in SQL, Knex, Rails, Alembic and Django migrations, see [below](#what-the-local-checks-read) | none | yes |
 | `commitlint` | `before.merge` | names commit subjects on the branch that do not follow Conventional Commits | none | yes |
-| `bundle-size` | `before.merge` | says when the bundle built in the task's worktree is over its size limit or has grown too much, see [below](#what-the-local-checks-read) | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
+| `bundle-size` | `before.merge` | says when the bundle, a file, a folder or a pattern, is over its size limit or has grown too much, see [below](#what-the-local-checks-read) | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT`, `BUNDLE_BUILD` (all optional) | yes |
 | `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC`, `PLAYWRIGHT_CHECK_ENV` (both optional) | yes |
 | `page-shots` | `before.merge` | takes pictures of the pages you name before and after a task that changed UI files, see [below](#before-and-after-pictures) | `PAGE_SHOTS_PAGES`, `PAGE_SHOTS_START`, `PAGE_SHOTS_WIDTHS` (optional), `PAGE_SHOTS_FILES` (optional), `PAGE_SHOTS_SEC` (optional), `PAGE_SHOTS_ENV` (optional) | no |
 | `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs the power `approve`, which you give when you turn it on | none | no |
@@ -129,8 +129,9 @@ choice is the checkbox "Stop the step instead of only a note", before you turn t
   `RemoveField` (Django). `DROP CONSTRAINT` deletes no data and gives no alarm. The rollback part of a code migration (`down`,
   `downgrade`) is not read. A file git shows no text for is named as not checked, and that alone never stops a merge. It looks for
   words, so "nothing found" is no promise.
-- `bundle-size` measures the committed bundle, or else the one built in the task's worktree. It builds nothing. With no built file
+- `bundle-size` measures the committed bundle, or else the one built in the task's worktree. It builds nothing unless you set `BUNDLE_BUILD`. With no built file
   there the note says "not built" and gives no size. The build in your main folder is never used.
+  `BUNDLE_PATH` can be a folder (`dist`) or a pattern (`dist/**/*.js`): the sizes are added up, and the note names the files that grew most. With `BUNDLE_BUILD=npm run build` the task's last commit and the commit it started from are both built, each in a temporary worktree, also when files of the bundle are committed. Files an earlier build left are not counted, and your folders stay as they are. The builds get the same cleaned environment, linked folders and copied files as `page-shots`, and 5 minutes at most for both. The merge waits for them. A build that fails or takes too long never stops a merge. An entry you had before needs `"timeoutSec": 600`.
 
 ### Playwright tests before the merge
 
@@ -139,7 +140,7 @@ choice is the checkbox "Stop the step instead of only a note", before you turn t
 - It needs Playwright in the project (`npm install -D @playwright/test`), a `playwright.config` file at the top of the project
   and Playwright's browsers (`npx playwright install`). It installs nothing. When one is missing, the note says which, and the
   merge goes on.
-- A failed run is a note with the names of the failed tests. With `--block` it stops the merge. This also counts for a run that
+- A failed run is a note that names up to five failed tests with the first line of each error. The whole report is saved as `playwright-report.json` in the task's report folder. The values of the variables in `PLAYWRIGHT_CHECK_ENV` show as `***` in both. With `--block` it stops the merge. This also counts for a run that
   breaks before a test, such as a dev server that does not start. What was not tested, because something is missing or the time
   ran out, never stops it. When the report also has another error, the run counts as failed. A flaky test, which failed and
   then passed on a retry, counts as passed.
@@ -279,7 +280,7 @@ PAGE_SHOTS_WIDTHS=1440,390
 ```
 
 - The pictures are in the task's report folder, under `page-shots/`: `cart-1440-before.png` and `cart-1440-after.png`. The note in
-  `hooks.log` says where. The pictures of an earlier run of the same task are replaced. The board does not show them yet.
+  `hooks.log` says where. Open `index.html` there: before and after side by side for each page and width, also without a network. The pictures of an earlier run of the same task are replaced. The board does not show them yet.
 - The names and the note use only the path of an address. What comes after `?` or `#` is left out, since it can hold a token. Two
   addresses with the same path get a number, in the order you wrote them: `cart-1440-after.png` and `cart-2-1440-after.png`.
 - Before is the commit the task started from, after is the last commit of its branch. Each runs in a git worktree of its own in
@@ -506,7 +507,7 @@ moved or approved is not taken back. For one that uses a token, also revoke the 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
 | `diff-hygiene`, `migration-safety`, `commitlint` | git | reads the task's branch. Changes and sends nothing | local | `ravenseat plugins test <name> --task <id>` with a task that has a branch. Without `--task` the made-up branch is not found, and the note says that it could not be read |
-| `bundle-size` | a built or committed bundle | reads the bundle's size. Changes and sends nothing | local | the same |
+| `bundle-size` | a built or committed bundle | reads the bundle's size. With `BUNDLE_BUILD` it also runs your build, which can do and send what your build does | local | the same |
 | `playwright-check` | Playwright, its config and browsers in the project | runs your tests in the task's worktree. They can do and send what your tests do | local | the same, with a task that still has its worktree. It is a full test run |
 | `page-shots` | Playwright and its browsers, the pages and your start command | starts your app twice and saves pictures in the task's report folder | local | the same, with a task that changed UI files |
 | `auto-approve-rules` | the power `approve`, which `enable` asks about | **approves** a task: passes its review hold and open merge holds | local | the same. The note says if it would approve; a test uses no power |

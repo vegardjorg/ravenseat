@@ -129,7 +129,7 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'notify-sound',
-      title: 'Sound when you are needed',
+      version: '1.1.0', title: 'Sound when you are needed',
       category: 'notify',
       event: 'owner.needed',
       events: ['owner.needed', 'queue.idle'],
@@ -180,16 +180,17 @@ const SAMPLES = Object.freeze(
     {
       name: 'bundle-size',
       version: '1.1.0',
-      title: 'Bundle size limit',
+      title: 'Bundle size limit', ...{ version: '1.2.0', timeoutSec: 600 },
       category: 'checks',
       event: 'before.merge',
       file: 'bundle-size.mjs',
-      purpose: "notes when the bundle built in the task's worktree, or committed, is over its size limit (BUNDLE_PATH, BUNDLE_MAX_KB) or grew past BUNDLE_MAX_GROWTH_PCT",
+      purpose: "notes when the bundle built in the task's worktree, or committed, is over its size limit (BUNDLE_PATH, BUNDLE_MAX_KB) or grew past BUNDLE_MAX_GROWTH_PCT; builds it only when BUNDLE_BUILD is set",
       blockable: true,
       env: [
-        maybe('BUNDLE_PATH', 'the bundle file (default dist/index.js)'),
+        maybe('BUNDLE_PATH', 'the bundle: a file, a folder or a pattern such as dist/**/*.js (default dist/index.js)'),
         maybe('BUNDLE_MAX_KB', 'the size limit in KB (default 250)'),
         maybe('BUNDLE_MAX_GROWTH_PCT', 'the growth limit in percent (default 10)'),
+        maybe('BUNDLE_BUILD', 'the command that builds the bundle, such as npm run build (not set: nothing is built)'),
       ],
     },
     {
@@ -224,11 +225,11 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'playwright-check',
-      title: 'Playwright tests before the merge',
+      version: '1.1.0', title: 'Playwright tests before the merge',
       category: 'checks',
       event: 'before.merge',
       file: 'playwright-check.mjs',
-      purpose: "runs the project's own Playwright tests in the task's worktree and notes the failed ones; the merge waits for the run",
+      purpose: "runs the project's own Playwright tests in the task's worktree and notes the failed ones with the first line of each error; the merge waits for the run",
       blockable: true,
       timeoutSec: 600,
       env: [
@@ -238,11 +239,11 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'page-shots',
-      title: 'Before and after pictures of your pages',
+      version: '1.1.0', title: 'Before and after pictures of your pages',
       category: 'checks',
       event: 'before.merge',
       file: 'page-shots.mjs',
-      purpose: "takes a picture of the pages you name before and after a task that changed UI files, and puts them in the task's report folder; the merge waits for the run",
+      purpose: "takes a picture of the pages you name before and after a task that changed UI files, and puts them side by side on one page in the task's report folder; the merge waits for the run",
       blockable: false,
       timeoutSec: 600,
       env: [

@@ -169,7 +169,7 @@ describe('wave 2 enable and disable', () => {
       const rel = `.ravenseat/hooks/${name}.mjs`;
       const hooks = readConfig(configFile).hooks;
       expect(Object.keys(hooks)).toEqual(evs);
-      for (const ev of evs) expect(hooks[ev]).toEqual([{ cmd: ['node', rel], required: false }]);
+      for (const ev of evs) expect(hooks[ev]).toEqual([{ cmd: ['node', rel], ...(name === 'bundle-size' ? { timeoutSec: 600 } : {}), required: false }]);
       const textBefore = fs.readFileSync(configFile, 'utf8');
       expect(HC.enableSample(name, { root, configFile }).lines.join('\n')).toMatch(/already/);
       expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
@@ -247,7 +247,7 @@ describe('enable and disable', () => {
     expect(notices()).toEqual([]);
     const old = '// bundle-size: a sample user hook for before.merge\n// mine\n';
     fs.writeFileSync(copy, old);
-    const line = 'Your copy .ravenseat/hooks/bundle-size.mjs is older than the sample (1.0.0, now 1.1.0) and is kept. To update: rename it, then run ravenseat plugins enable bundle-size --block';
+    const line = 'Your copy .ravenseat/hooks/bundle-size.mjs is older than the sample (1.0.0, now 1.2.0) and is kept. To update: rename it, then run ravenseat plugins enable bundle-size --block';
     expect(notices()).toEqual([line]);
     const lines: string[] = HC.enableSample('bundle-size', { root, configFile, block: true }).lines;
     expect(lines.filter((l) => /is older than|differs/.test(l))).toEqual([line]);
@@ -976,20 +976,20 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     expect(BS.answerFor(s, { before: null, after: null }, { block: true })).toEqual({ note: expect.stringMatching(/nothing checked/) });
   });
 
-  it('bundle-size run: committed sizes from git cat-file on branch and base, "-" refs refused', async () => {
+  it('bundle-size run: committed sizes from git ls-tree on branch and base, "-" refs refused', async () => {
     const BS = await import(`${EX}/bundle-size.mjs`);
     const { root } = project();
     const env = { BUNDLE_PATH: 'dist/app.js', BUNDLE_MAX_KB: '100', BUNDLE_MAX_GROWTH_PCT: '10' };
     const calls: string[][] = [];
-    const sizes: Record<string, string> = { 'queue/A-1:dist/app.js': '61440\n', 'main:dist/app.js': '51200\n' };
+    const sizes: Record<string, string> = { 'queue/A-1': '61440', main: '51200' };
     const git = (args: string[]) => {
       calls.push(args);
-      if (!(args[2] in sizes)) throw new Error('missing');
-      return sizes[args[2]];
+      if (!(args[5] in sizes)) throw new Error('missing');
+      return `100644 blob abc ${sizes[args[5]]}\t${args[7]}\0`;
     };
     const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: root, baseBranch: base, task: { branch } });
     expect(BS.run({ input: payload('queue/A-1'), block: true, env, git }).block).toMatch(/grew 20.0%/);
-    expect(calls).toEqual([['cat-file', '-s', 'queue/A-1:dist/app.js'], ['cat-file', '-s', 'main:dist/app.js']]);
+    expect(calls).toEqual(['queue/A-1', 'main'].map((rev) => ['ls-tree', '-r', '-l', '-z', '--full-tree', rev, '--', 'dist/app.js']));
     calls.length = 0; // a bundle that is not committed: localSamples.test.ts
     expect(BS.run({ input: payload('-b'), block: true, env, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
     expect(calls).toEqual([]);
