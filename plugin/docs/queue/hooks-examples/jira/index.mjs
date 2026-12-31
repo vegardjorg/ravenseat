@@ -1,5 +1,7 @@
-// jira 1.0.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Jira Cloud issue with a chosen label becomes a proposed
-// task, and the issue then follows the task: in progress, done. Built like the plugin linear.
+// jira 1.1.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Jira Cloud issue with a chosen label becomes a proposed
+// task, and the issue then follows the task: in progress, done. Built like the plugin linear. issues.mjs gives the Issues page
+// the open issues, and shares the calls and the link files here. An issue made into a task or a plan on that page gives no
+// proposal here. `ravenseat jira check` is check() at the end: it only reads, in Jira and nowhere else.
 //
 // A LOOK (every 5 minutes) asks Jira for the issues in the project with the label that changed since the last look. Once an
 // hour it asks for all of them, and first if the account may see the project and move its issues: Jira answers a missing
@@ -14,7 +16,7 @@
 // file there for changes while tasks run. Its folder ignores itself in git.
 //
 // WHAT AN ISSUE SAYS IS NOT YOUR WORD. Anyone who can write in the project can write it. The task gets the title only, marked
-// as reporter text. Comments are never read: with your own token they carry your name, so they could not be told from yours.
+// as reporter text, and the issue's address, built from its key. Comments are never read: with your own token they carry your name, so they could not be told from yours.
 //
 // The token is only sent in the Authorization header, only to the two addresses of Jira Cloud (baseUrl), and never printed or
 // written to a file. No redirect is followed. An issue made or linked by the sample jira-sync is left to that one. Plain
@@ -23,16 +25,16 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
-const NAME = 'jira';
+export const NAME = 'jira';
 const ENV_URL = 'JIRA_BASE_URL';
 const ENV_EMAIL = 'JIRA_EMAIL';
 const ENV_TOKEN = 'JIRA_API_TOKEN';
 const ENV_PROJECT = 'JIRA_PROJECT';
 const ENV_LABEL = 'JIRA_LABEL';
 const LABEL = 'ravenseat-import';
-const REQUEST_MS = 10_000;
+export const REQUEST_MS = 10_000;
 const COMMAND_MS = 30_000;
 const BUDGET_MS = 80_000; // nothing new is started after this; the run is stopped at 120 s (timeoutSec)
 const ALL_MS = 55 * 60_000; // all labelled issues once an hour, with a look every 5 minutes
@@ -54,15 +56,15 @@ const ENDED = ['done', 'cancelled'];
  * issue may still work; wait: no failure, only the limit of this run; status: the HTTP answer that a caller may act on;
  * fields: the keys of the fields Jira names in a refused change.
  */
-class Quiet extends Error {
+export class Quiet extends Error {
   constructor(message, { stop = false, one = false, wait = false, status = null, fields = [] } = {}) {
     super(message);
     Object.assign(this, { stop, one, wait, status, fields });
   }
 }
-const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
+export const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
 
-const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+export const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** One line of text without control, format or invisible characters. */
 export function clean(v, max = 200) {
@@ -111,8 +113,11 @@ export function configFrom(env = process.env) {
   if (!/^[\p{L}\p{N}_.:/-]{1,100}$/u.test(label)) return { skip: `${ENV_LABEL} may only have letters, digits and _ . : / -, so nothing was read or sent` };
   const auth = `Basic ${Buffer.from(`${get(ENV_EMAIL)}:${get(ENV_TOKEN)}`, 'utf8').toString('base64')}`;
   const login = createHash('sha256').update(`${base} ${auth}`).digest('hex').slice(0, 12); // to know another login, never the token
-  return { base, site: base.slice('https://'.length), auth, secret: get(ENV_TOKEN), login, project, label };
+  return { base, site: base.slice('https://'.length), auth, email: get(ENV_EMAIL), secret: get(ENV_TOKEN), login, project, label };
 }
+
+/** Is this the address people open Jira at? The other form is for programs only. base: of baseUrl. */
+const isSite = (base) => base.endsWith('.atlassian.net');
 
 // ---- the files ----
 
@@ -159,8 +164,25 @@ async function writeJson(file, o) {
   }
 }
 
+/** The link file of the plugin. dir: .ravenseat/hooks. */
+const linkFile = (dir) => path.join(path.dirname(dir), NAME, `${NAME}.json`);
+
+/** The link file's object: with no links when it is not there, null when it is damaged. */
+export const readLinks = (dir) => readJson(linkFile(dir), { links: {} }, (o) => isMap(o.links) && Object.values(o.links).every(isMap) && (o.page === undefined || isMap(o.page)));
+
+/** What to do when the links are those of another address, or null: the numbers Jira gives its issues are its own per site. */
+export function otherSite(data, cfg) {
+  if (!Object.keys(data.links).length || data.site === cfg.site) return null;
+  const known = clean(data.site, 90);
+  // hooks.log keeps 300 characters, so what to do comes first and each address once.
+  return (
+    `${ENV_URL} has changed, so nothing is imported or moved. For another Jira site, move .ravenseat/${NAME}/${NAME}.json away. ` +
+    `For the same one, set "site" in it to ${cfg.site} (now ${/^[\w./-]+$/.test(known) ? known : 'unknown'})`
+  );
+}
+
 /** The keys of the issues the sample jira-sync holds. */
-function syncedIssues(dir) {
+export function syncedIssues(dir) {
   const o = readJson(path.join(dir, 'jira-sync.json'), { tasks: {} }, (x) => isMap(x.tasks) && (x.waiting === undefined || isMap(x.waiting)));
   if (!o) throw new Quiet('jira-sync.json is damaged, so it is not known which issues are its own: nothing is imported or moved', { stop: true });
   const named = Object.values(o.waiting ?? {}).map((w) => /\[([A-Z][A-Z0-9_]{0,9}-\d{1,9})\]/.exec(String(w?.title ?? ''))?.[1]);
@@ -168,7 +190,7 @@ function syncedIssues(dir) {
 }
 
 /** The labels jira-sync gives an issue it makes: how such an issue is known when its key is in no file. */
-const madeBySync = (issue) => {
+export const madeBySync = (issue) => {
   const labels = Array.isArray(issue.fields?.labels) ? issue.fields.labels : [];
   return labels.includes('ravenseat') && labels.some((l) => /^class-/.test(l));
 };
@@ -198,11 +220,13 @@ async function fieldsOf(res) {
 /**
  * One REST call: the JSON answer, or null for one without content. Not tried again here: the next look does that. After a
  * refused login nobody is asked for an hour, unless the login is another one: Jira can lock an account that keeps failing.
- * A 401 on a change is not that: Jira answers so too when the token lacks a scope, and reading still works. Never gives the
- * token or the answer's text in an error. Before a rate limit ends nothing is sent either.
+ * A 401 on a change, or on one of EXTRA with a scoped token, is not that: Jira answers so too when the token lacks a scope, and
+ * the rest still works. Never gives the token or the answer's text in an error. Before a rate limit ends nothing is sent either.
+ * ctx: { cfg, data, send, now, requestMs? }, requestMs(): the milliseconds this call may take.
  */
 async function call(ctx, method, apiPath, body) {
   const { base, auth, login } = ctx.cfg;
+  const lacksScope = method !== 'GET' || (EXTRA.includes(apiPath) && !isSite(base));
   const CAPTCHA_LINE = 'Jira asks for a CAPTCHA after failed logins: log in to Jira once in your browser. It is tried again within the hour';
   const loginLine =
     `Jira refused the login (HTTP 401): the token may have ended (it lasts at most a year), or ${ENV_EMAIL}, ${ENV_TOKEN}, its scopes or the ` +
@@ -220,7 +244,7 @@ async function call(ctx, method, apiPath, body) {
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: auth },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       redirect: 'error',
-      signal: AbortSignal.timeout(REQUEST_MS),
+      signal: AbortSignal.timeout(ctx.requestMs?.() ?? REQUEST_MS),
     });
     if (res.ok && res.status !== 204)
       data = await res.json().catch((e) => {
@@ -238,10 +262,10 @@ async function call(ctx, method, apiPath, body) {
     ctx.data.refused = { at: ctx.now(), login, captcha: true };
     throw new Quiet(CAPTCHA_LINE, { stop: true, status });
   }
-  if (status === 401 && method !== 'GET') throw new Quiet('Jira refused the change (HTTP 401)', { status });
+  if (status === 401 && lacksScope) throw new Quiet(`Jira refused ${method === 'GET' ? 'this' : 'the change'} (HTTP 401)`, { status });
   if (status === 401) {
     ctx.data.refused = { at: ctx.now(), login };
-    throw new Quiet(loginLine, { stop: true });
+    throw new Quiet(loginLine, { stop: true, status });
   }
   if (status === 403) throw new Quiet('Jira refused this (HTTP 403): the account or the token may not do it', { stop: true, one: true, status });
   if (status === 429) {
@@ -266,8 +290,36 @@ async function callOr(ctx, lines, ...args) {
   }
 }
 
-/** Says what the account may not do. Without this an empty list of issues or steps would be read as nothing to do. */
-async function checkAccess(ctx) {
+/** Calls that a token with the scopes of the setup steps may lack the scope for. What they give is only nice to have. */
+const EXTRA = ['serverInfo', 'myself'];
+
+/** The answer to one of EXTRA, or null when Jira does not give it to this token. */
+async function extra(ctx, apiPath) {
+  try {
+    return await call(ctx, 'GET', apiPath);
+  } catch (e) {
+    if (!isSite(ctx.cfg.base) && [401, 403, 404].includes(e?.status)) return null;
+    throw e;
+  }
+}
+
+/**
+ * The address people open this Jira at, https://<site>.atlassian.net, or null when it is not known. With the address for
+ * programs only Jira can say it, and any other host than that is not taken.
+ */
+export async function webAddress(ctx) {
+  if (isSite(ctx.cfg.base)) return ctx.cfg.base;
+  const web = baseUrl((await extra(ctx, 'serverInfo'))?.baseUrl);
+  return web && isSite(web) ? web : null;
+}
+
+const KEY = /^[A-Z][A-Z0-9_]{1,9}-\d{1,9}$/;
+
+/** The address of an issue, or null. web: webAddress. */
+export const addressOf = (key, web) => (web && KEY.test(key) ? `${web}/browse/${key}` : null);
+
+/** May the account move issues? Throws when it may not even see them: Jira then gives an empty list, as if there were none. */
+export async function mayMove(ctx) {
   const { project } = ctx.cfg;
   const d = await callOr(
     ctx,
@@ -276,36 +328,50 @@ async function checkAccess(ctx) {
     `mypermissions?projectKey=${project}&permissions=BROWSE_PROJECTS,TRANSITION_ISSUES`,
   );
   const may = (p) => d.permissions?.[p]?.havePermission === true;
-  if (!may('BROWSE_PROJECTS')) throw new Quiet(`the account may not see the project ${project} (the permission Browse projects), so nothing is imported or moved`, { stop: true });
-  if (may('TRANSITION_ISSUES')) delete ctx.data.noMoves;
+  if (!may('BROWSE_PROJECTS')) throw new Quiet(`the account may not see the project ${project} (the permission Browse projects), so nothing is imported or moved`, { stop: true, status: 403 });
+  return may('TRANSITION_ISSUES');
+}
+
+/** Says what the account may not do. Without this an empty list of issues or steps would be read as nothing to do. */
+async function checkAccess(ctx) {
+  if (await mayMove(ctx)) delete ctx.data.noMoves;
   else if (!ctx.data.noMoves) {
     ctx.data.noMoves = true;
-    ctx.tell(`the account may not move issues in ${project} (the permission Transition issues): issues are imported, but do not follow their tasks until it may`);
+    ctx.tell(`the account may not move issues in ${ctx.cfg.project} (the permission Transition issues): issues are imported, but do not follow their tasks until it may`);
   }
 }
 
-/** The labelled issues, every page, each one once; since: only those changed from then on. */
-async function readIssues(ctx, since) {
-  const { project, label } = ctx.cfg;
-  // Relative, so neither a time zone nor this computer's clock matters.
-  const changed = since === null ? '' : ` AND updated >= "-${Math.ceil((ctx.now() - since) / 60_000) + OVERLAP_MIN}m"`;
-  const q = new URLSearchParams({ jql: `project = "${project}" AND labels = "${label}"${changed} ORDER BY updated ASC`, fields: 'summary,status,labels', maxResults: String(PAGE) });
-  const all = new Map();
+/**
+ * The issues of every page, as Jira gave them: one that changes while the pages are read can be on two of them. Never a short
+ * list: a page without a list, or one that is not the last and does not say where the next starts, is a failure.
+ */
+export async function readPages(ctx, jql, fields) {
+  const q = new URLSearchParams({ jql, fields, maxResults: String(PAGE) });
+  const all = [];
   for (let after = null; ; ) {
     if (ctx.left() <= 0) throw new Quiet('Jira was too slow: the time for this look is used up', { stop: true });
     if (after) q.set('nextPageToken', after);
     const page = await callOr(ctx, { 400: `it did not take the search, so check ${ENV_PROJECT} and ${ENV_LABEL}` }, 'GET', `search/jql?${q}`);
     if (!Array.isArray(page.issues)) throw new Quiet('Jira answered without a list of issues', { stop: true });
-    // One that changes while the pages are read can be on two of them.
-    for (const n of page.issues) if (/^\d{1,19}$/.test(n?.id ?? '') && /^[A-Z][A-Z0-9_]{1,9}-\d{1,9}$/.test(n.key ?? '')) all.set(n.id, n);
+    all.push(...page.issues);
     const next = page.isLast === true ? null : page.nextPageToken;
-    if (!next) return [...all.values()];
+    if (!next && page.isLast === false) throw new Quiet('Jira did not say where the next page of issues is', { stop: true });
+    if (!next) return all;
     if (next === after) throw new Quiet('Jira gave the same page twice', { stop: true });
     after = next;
   }
 }
 
-const categoryOf = (status) => status?.statusCategory?.key;
+/** The labelled issues, each one once; since: only those changed from then on. */
+async function readIssues(ctx, since) {
+  const { project, label } = ctx.cfg;
+  // Relative, so neither a time zone nor this computer's clock matters.
+  const changed = since === null ? '' : ` AND updated >= "-${Math.ceil((ctx.now() - since) / 60_000) + OVERLAP_MIN}m"`;
+  const nodes = await readPages(ctx, `project = "${project}" AND labels = "${label}"${changed} ORDER BY updated ASC`, 'summary,status,labels');
+  return [...new Map(nodes.filter((n) => /^\d{1,19}$/.test(n?.id ?? '') && KEY.test(n.key ?? '')).map((n) => [n.id, n])).values()];
+}
+
+export const categoryOf = (status) => status?.statusCategory?.key;
 const needsField = (step) => Object.values(step.fields ?? {}).some((f) => f?.required === true && f.hasDefaultValue !== true);
 
 /**
@@ -385,7 +451,7 @@ function askCli(env) {
   };
 }
 
-/** The task as `info --json` gives it, or null when the queue has none with this id. */
+/** The task, or the issue of the Issues page (jira:ENG-12), as `info --json` gives it. Null when there is none with this id. */
 async function taskOf(id, ctx) {
   const r = await ctx.ask(['info', id, '--json']);
   if (r.code !== 0) {
@@ -504,9 +570,10 @@ async function follow(ctx, place) {
 
 // ---- the import ----
 
-/** The proposal for an issue. No size: an issue does not say one, so the owner sets it. */
-export function taskFor(issue, id, site) {
+/** The proposal for an issue. No size: an issue does not say one, so the owner sets it. web: webAddress. */
+export function taskFor(issue, id, site, web) {
   const title = clean(issue.fields?.summary, TITLE_MAX) || `Jira issue ${issue.key}`;
+  const address = addressOf(issue.key, web);
   return {
     id,
     title,
@@ -514,6 +581,9 @@ export function taskFor(issue, id, site) {
     class: 'K',
     mission: [
       `Work on Jira issue ${issue.key}.`,
+      '',
+      ...(address ? [`Address: ${address}`] : []),
+      `The issue's description is not copied into this task. The issue is on the board's Issues page, and its text is ${address ? 'at the address' : 'in Jira'}.`,
       '',
       `The issue's title, as the reporter wrote it: "${title}".`,
       '',
@@ -525,7 +595,7 @@ export function taskFor(issue, id, site) {
     value: 5,
     content_min: null,
     feature: 'Jira issues',
-    source: `Jira issue ${issue.key} ${markOf(issue.id, site)}`,
+    source: `Jira issue ${issue.key}${address ? `, ${address}` : ''} ${markOf(issue.id, site)}`, // lib/issueSources.js labelSourceLine reads this form
   };
 }
 
@@ -534,7 +604,16 @@ async function importOne(issue, ctx) {
   const { links } = ctx.data;
   const link = (links[issue.id] ??= { issue: issue.key, task: `JIRA-${issue.key}`, pending: true });
   await ctx.save();
-  const task = taskFor(issue, link.task, ctx.cfg.site);
+  // The task or plan it was made into on the Issues page. That also finds the task of an import that was cut off here: ours.
+  const made = (await taskOf(`${NAME}:${issue.key}`, ctx))?.importedAs;
+  if (made && made !== link.task) {
+    delete links[issue.id];
+    (ctx.data.page ??= {})[issue.id] = made;
+    ctx.tell(`${issue.key} was made into ${made} on the Issues page, so its label gives no second task`);
+    await ctx.save();
+    return;
+  }
+  const task = taskFor(issue, link.task, ctx.cfg.site, ctx.web);
   const r = await ctx.ask(['add', '--json', JSON.stringify(task), '--proposed']);
   if (r.code !== 0) {
     const there = await taskOf(link.task, ctx);
@@ -554,14 +633,16 @@ async function importNew(ctx, place) {
   if (place.all) await checkAccess(ctx);
   const issues = await readIssues(ctx, place.all ? null : place.since);
   const { links } = ctx.data;
-  const isNew = (n) => (!links[n.id] || links[n.id].pending) && categoryOf(n.fields?.status) !== 'done' && !ctx.synced.has(n.key) && !madeBySync(n);
+  const isNew = (n) => (!links[n.id] || links[n.id].pending) && !ctx.data.page?.[n.id] && categoryOf(n.fields?.status) !== 'done' && !ctx.synced.has(n.key) && !madeBySync(n);
   const open = issues.filter(isNew); // the one that waited longest first
   const gaveUp = (n) => links[n.id]?.gaveUp;
   const fresh = open.filter((n) => !gaveUp(n));
   // The cause can be gone, so the hourly look tries those that were given up again: in the room that is left, in turn.
   const again = place.all ? open.filter(gaveUp).sort((a, b) => gaveUp(a) - gaveUp(b)) : [];
   let left = fresh.length > IMPORT_MAX;
-  for (const n of [...fresh, ...again].slice(0, IMPORT_MAX)) {
+  const turn = [...fresh, ...again].slice(0, IMPORT_MAX);
+  if (turn.length) ctx.web = await webAddress(ctx); // not kept: a site can get another name
+  for (const n of turn) {
     try {
       await importOne(n, ctx);
     } catch (e) {
@@ -634,7 +715,7 @@ export async function main({
     return isLook ? 1 : 0;
   }
 
-  const file = path.join(path.dirname(dir), NAME, `${NAME}.json`);
+  const file = linkFile(dir);
   const end = now() + BUDGET_MS;
   const problems = [];
   const ctx = {
@@ -663,7 +744,7 @@ export async function main({
   let cursor = null;
   let kept = false; // is what the event says in the link file
   try {
-    ctx.data = readJson(file, { links: {} }, (o) => isMap(o.links) && Object.values(o.links).every(isMap));
+    ctx.data = readLinks(dir);
     if (!ctx.data) {
       say(`${NAME}.json is damaged, so nothing is imported or moved. Repair it or delete it: a task that is already in the queue is found again by its id`);
       return isLook ? 1 : 0;
@@ -679,18 +760,16 @@ export async function main({
       if (!mine.length) return 0;
       for (const l of mine) l.check = true;
     }
-    if (!links.length) ctx.data.site = cfg.site;
+    if (!links.length && ctx.data.site !== cfg.site) {
+      ctx.data.site = cfg.site;
+      delete ctx.data.page; // its numbers are the other site's; the page is asked again
+    }
     await ctx.save();
     kept = true;
-    const known = clean(ctx.data.site, 90);
-    if (ctx.data.site !== cfg.site)
-      throw new Quiet(
-        // hooks.log keeps 300 characters, so what to do comes first and each address once.
-        `${ENV_URL} has changed, so nothing is imported or moved. For another Jira site, move .ravenseat/${NAME}/${NAME}.json away. ` +
-          `For the same one, set "site" in it to ${cfg.site} (now ${/^[\w./-]+$/.test(known) ? known : 'unknown'})`,
-      );
+    const other = otherSite(ctx.data, cfg);
+    if (other) throw new Quiet(other);
     ctx.synced = syncedIssues(dir);
-    // The import first: it takes at most 20 of the commands, and many open tasks to look up could take them all.
+    // The import first: it takes at most 30 of the commands, and many open tasks to look up could take them all.
     let works = true;
     if (isLook)
       try {
@@ -730,6 +809,53 @@ export async function main({
   return 0;
 }
 
+// ---- ravenseat jira check ----
+
+/** What to do about a failure of a check, by its HTTP status. */
+const TODO = {
+  400: 'Correct it, open a new terminal and run it again',
+  401: `Make a new token at https://id.atlassian.com/manage-profile/security/api-tokens, set ${ENV_TOKEN} to it and open a new terminal`,
+  403: 'Ask an administrator of the Jira project for it',
+  404: 'Open the project in your browser to see its key, and if you may see it',
+  429: 'Run it again later',
+};
+
+/**
+ * Says which account and project are used, what the account may do, and how many open issues have the label. Returns 0, or 1
+ * after one line on err that says what is wrong and what to do. It writes no file, and no line ever has the token.
+ * @param {{ env?: object, send?: typeof fetch, now?: () => number, out?: (line: string) => void, err?: (line: string) => void }} [o]
+ */
+export async function check({ env = process.env, send = fetch, now = Date.now, out = (l) => process.stdout.write(`${l}\n`), err = (l) => process.stderr.write(`${l}\n`) } = {}) {
+  const cfg = configFrom(env);
+  const hide = (line) => line.replaceAll(cfg.secret ?? '\0', '…');
+  const fail = (line, todo) => {
+    err(hide(`${NAME}: ${line}. ${todo}.`));
+    return 1;
+  };
+  if ('skip' in cfg) return fail(cfg.skip, 'Set it as an environment variable for your user, open a new terminal and run it again');
+  const end = now() + BUDGET_MS;
+  const ctx = { cfg, send, now, data: {}, left: () => end - now() };
+  const { project, label, site } = cfg;
+  try {
+    const moves = await mayMove(ctx);
+    // After that: a wrong token is then sent once, and Jira locks an account that keeps failing.
+    const name = clean((await extra(ctx, 'myself'))?.displayName, 80);
+    const nodes = await readPages(ctx, `project = "${project}" AND labels = "${label}" AND statusCategory != Done ORDER BY created DESC`, 'status');
+    const lines = [
+      `Account: ${name ? `${name} (${clean(cfg.email, 120)})` : `${clean(cfg.email, 120)} (Jira gives its name only to a token with the scope read:jira-user, which is not needed)`}`,
+      `Project: ${project} at ${site}`,
+      `The account may see the project${moves ? ' and move its issues' : ', but not move its issues (the permission Transition issues): they are imported, but do not follow their tasks'}`,
+      ...(moves && !isSite(cfg.base) ? ['Jira does not say if the token has the scope write:jira-work: without it issues are imported, but do not follow their tasks'] : []),
+      `Open issues with the label "${label}": ${new Set(nodes.map((n) => n?.id)).size}`,
+    ];
+    for (const line of lines) out(hide(line));
+    return 0;
+  } catch (e) {
+    const todo = ctx.data.refused?.captcha ? 'Then run it again' : TODO[e?.status];
+    return fail(reason(e), todo ?? 'Check your network and that Jira works in your browser, then run it again');
+  }
+}
+
 /** stdin as text. */
 async function readInput(stream = process.stdin) {
   let input = '';
@@ -737,4 +863,6 @@ async function readInput(stream = process.stdin) {
   return input;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = await main({ input: await readInput() });
+// The real path: import.meta.url has it, and argv does not when the project is behind a link.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+  process.exitCode = process.argv[2] === 'check' ? await check() : await main({ input: await readInput() });

@@ -1,15 +1,16 @@
 {
   "format": 1,
   "name": "linear",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "title": "Linear issues",
   "description": "turns a Linear issue with a label into a proposed task, moves the issue with the task, and lists your open issues on the Issues page (key from LINEAR_API_KEY); not tried live yet",
   "category": "issues",
   "run": ["node", "index.mjs"],
   "events": ["task.status-changed"],
-  "needs": ["events.all", "poll", "issues"],
+  "needs": ["events.all", "poll", "issues", "commands"],
   "poll": 300,
   "issues": { "run": ["node", "issues.mjs"] },
+  "commands": [{ "name": "check", "run": ["node", "index.mjs", "check"], "help": "Says whose key it is, which teams it reads and how many open issues have the label" }],
   "timeoutSec": 120,
   "env": [
     { "name": "LINEAR_API_KEY", "required": true, "help": "a personal Linear API key" },

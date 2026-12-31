@@ -1,0 +1,1 @@
+Added: a task made from a Jira or Linear label has the issue's address, as a link on its card; the plugin `jira` lists your project's open issues on the Issues page; and `ravenseat jira check` and `ravenseat linear check` say if your setup works
