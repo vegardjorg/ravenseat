@@ -12,8 +12,8 @@
 // they are. The folders in `sharedLinks` (node_modules) are linked there and the files in `worktree.copyFiles` (.env.local) are
 // copied; another file git ignores is not there. Committed files in the bundle's path are counted with what is built.
 // Without BUNDLE_BUILD a bundle that is committed on the task's branch is measured from the commit. Any other, also one with
-// only empty files committed (dist/.gitkeep), is read from the task's worktree, as it was last built. When the base branch has no committed bundle, only the limit is checked. The build in
-// the main project folder is never used.
+// only empty files and dotfiles committed (dist/.gitkeep, dist/.gitignore), is read from the task's worktree, as it was last
+// built. When the base branch has no committed bundle, only the limit is checked. The build in the main project folder is never used.
 // By default it answers { "note": ... }: the merge goes on, and the note is shown in the merge output and in hooks.log.
 // With the argument --block (ravenseat hooks enable bundle-size --block) it answers { "block": ... } for a bundle over a
 // limit, which stops the merge. A build that fails or takes too long is a note. It never approves or pushes.
@@ -219,8 +219,14 @@ export function filesIn(folder, spec) {
   return found;
 }
 
-/** The bytes of the files, null for none: empty files alone, such as dist/.gitkeep, are no bundle. */
-const total = (files) => [...files.values()].reduce((a, b) => a + b, 0) || null;
+/**
+ * The bytes of the files, null for no bundle: only empty files and dotfiles, such as dist/.gitkeep and dist/.gitignore. A dotfile
+ * that is itself the path (spec) is the bundle.
+ */
+const total = (files, spec) => {
+  const real = [...files].some(([name, bytes]) => bytes > 0 && (name === spec || !path.posix.basename(name).startsWith('.')));
+  return real ? [...files.values()].reduce((a, b) => a + b, 0) : null;
+};
 
 /**
  * The files that grew most: [{ name, bytes }], the largest first. A name on one side only is compared without the hash a bundler
@@ -562,7 +568,7 @@ async function builtAnswer(s, { folder, base, branch, root, env, git, exec, limi
     if (!r.after?.files) return say({ note: `bundle-size: not built, so nothing checked: BUNDLE_BUILD ${why(r.after)}` });
     const [now, then] = [r.after.files, r.before?.files ?? []].map((files) => new Map(files));
     const none = r.before?.files ? 'the build of the base commit gave no such bundle' : `the build of the base commit ${why(r.before)}`;
-    return say(answerFor(s, { before: total(then), after: total(now), grown: grownFiles(then, now), why: none }, { block }));
+    return say(answerFor(s, { before: total(then, s.path), after: total(now, s.path), grown: grownFiles(then, now), why: none }, { block }));
   } catch (err) {
     return { note: `bundle-size: not built, so nothing checked: ${line(err?.message ?? err, 160)}` };
   } finally {
@@ -600,9 +606,9 @@ export function run({ input, block = false, env = process.env, git = gitText, ex
   } catch {
     return nothing('git could not read the files of the branches');
   }
-  const answer = (why) => answerFor(s, { before: total(before), after: total(after), grown: grownFiles(before, after), why }, { block });
+  const answer = (why) => answerFor(s, { before: total(before, s.path), after: total(after, s.path), grown: grownFiles(before, after), why }, { block });
   // With BUNDLE_BUILD a committed file is no sign that the whole bundle is committed: dist/.gitkeep is one too.
-  if (total(after) !== null && !s.build) return answer(`${line(base, 40)} has no such bundle`);
+  if (total(after, s.path) !== null && !s.build) return answer(`${line(base, 40)} has no such bundle`);
   let folder;
   try {
     folder = worktreeOf(git(['worktree', 'list', '--porcelain'], root), branch);

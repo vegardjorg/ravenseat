@@ -314,6 +314,15 @@ describe('the result of a run', () => {
   });
 
   it.each([['URLSearchParams', new URLSearchParams({ p: 'fake-a!"b' }).toString()], ['JSON', JSON.stringify({ p: 'fake-a!"b' })]])('the value of a variable it let through is hidden as %s writes it', async (_name, tail) => { const env = { PLAYWRIGHT_CHECK_ENV: 'db_password', DB_PASSWORD: 'fake-a!"b' }; expect((await hook(installed(), { env, result: { code: 1, tail } })).answer.note).toMatch(/\*\*\*/); });
+  it('the value of a variable it let through is hidden as the URL class writes a password, and with small hex letters', async () => {
+    const value = 'fake-Pa$s/1 \u00e6';
+    const url = new URL('http://me@localhost/');
+    url.password = value;
+    const small = encodeURIComponent(value).replace(/%../g, (x) => x.toLowerCase());
+    const env = { PLAYWRIGHT_CHECK_ENV: 'db_password', DB_PASSWORD: value };
+    const tail = `${url.password} ${small} ${value}`;
+    expect((await hook(installed(), { env, result: { code: 1, tail } })).answer.note).toBe('playwright-check: the run failed (exit 1): *** *** ***');
+  });
   it('a run that breaks before a test never reads as passed', async () => {
     const error = reportOf([], { errors: [{ message: 'Error: http://localhost:3000 is already used' }] });
     expect((await hook(installed(), { report: error, result: { code: 1 } })).answer.note).toMatch(/the run failed \(exit 1\): .*already used/);

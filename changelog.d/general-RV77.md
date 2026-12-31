@@ -1,0 +1,1 @@
+Fixed: `proposals` says why each proposal waits for you while auto-accept is on, a low finding closes by itself only when its whole text asks for a test, `bundle-size` measures the built bundle when only dotfiles are committed, and `playwright-check` also hides a password as the URL class writes it.

@@ -238,6 +238,13 @@ describe('bundle-size', () => {
   });
 
   it('a committed dist/.gitkeep alone is no bundle: the one built in the worktree is measured', async () => { const s = setup({ committed: { 'queue/A-1:dist/.gitkeep': 0 } }); expect((await s.run({ BUNDLE_PATH: 'dist' })).note).toMatch(/not built/); s.build(900 * 1024); expect((await s.run({ BUNDLE_PATH: 'dist' })).block).toMatch(/900\.0 KB is over the limit/); });
+  it('a committed dist/.gitignore alone is no bundle either, on the branch or on the base; a dotfile BUNDLE_PATH names is one', async () => {
+    const s = setup({ committed: { 'queue/A-1:dist/.gitignore': 15, 'main:dist/.gitignore': 15 } });
+    s.build(900 * 1024);
+    expect((await s.run({ BUNDLE_PATH: 'dist' })).block).toBe('bundle-size: dist: 900.0 KB is over the limit of 250 KB. Only the limit was checked: the bundle is not committed, and BUNDLE_BUILD is not set');
+    const named = setup({ committed: { 'queue/A-1:.bundle.js': 300 * 1024 } });
+    expect((await named.run({ BUNDLE_PATH: '.bundle.js' })).block).toMatch(/300\.0 KB is over the limit/);
+  });
   it('nothing is built without BUNDLE_BUILD', async () => {
     const s = setup();
     s.build(2048);
