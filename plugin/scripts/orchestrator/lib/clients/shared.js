@@ -94,7 +94,6 @@ function missionAddendum({ scripts, saver }) {
         '  here): use "Tools here" or name it in the report.',
         `- The queue commands you may run: \`${commands}\`.`,
         '  Never `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`.',
-        '  Need a file: `--add-files` first, ask only for the refused (`--category technical --action`).',
         '- Never write `queue.json`, `gate-evidence.json` or another file of the queue, and never read a private path.',
         '- A `ravenseat` call stands alone with literal arguments: no `$VAR`, `cd`, `#`, `&&` or `>`.',
       ].join('\n'),
@@ -105,7 +104,8 @@ function missionAddendum({ scripts, saver }) {
     },
     readExcerpts: '',
     newWorkWrite: '',
-    reportOutside: 'if you need to, say it in the report instead of editing it.',
+    // Not the words of the Claude addendum: hostDispatch.test.ts tells the clients apart by this line.
+    reportOutside: 'if you need to, take the steps in "A file you need but do not own" in the protocol.',
     // The other lines of the end checklist (missionText.js missionChecklist) are the ones every track gets.
     checklist: {
       result:

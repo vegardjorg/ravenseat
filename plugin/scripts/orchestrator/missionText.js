@@ -27,8 +27,8 @@
 //   readFirstPaths(text, exists)  the existing repo paths a mission names, for the block at its top (readFirstBlock)
 //   readFirstList(text, exists, o)  the same list with the task's links first, placed paths and private lines
 //                                (roadmap 0p2 B3), under the one cap; privateBlock(list) writes the private lines
-//   missionChecklist(task, o)    the 8-line checklist at the very end of every mission (U5): owned files, do-not list,
-//                                acceptance and the verify command; the task's client can replace lines (CX-SEC-1);
+//   missionChecklist(task, o)    the short checklist at the very end of every mission (U5): owned and held files,
+//                                acceptance and the verify step; the task's client can replace lines (CX-SEC-1);
 //                                K, D and D+ also get the recurring failure-path checklist (TASKQ-MISSION-1)
 // No I/O here (the read and exists functions and the config are injected; repoFileExists and repoFileRoot make the
 // real ones); tests: __tests__/missionReadFirst.test.ts and
@@ -237,6 +237,8 @@ const DEFAULT_FLAGS = Object.freeze({ fix: false, gate: true, evidence: true, se
 // HOTFIX-LEVEL-1: one more flag, `tests`, is on unless the mission's test level is lint. It is never in DEFAULT_FLAGS
 // and missionFlags only sets it (false) at test level lint, so every default mission keeps its flags and its text: an
 // absent name counts as on in whenHolds, so `<!-- when: tests -->` holds and `<!-- when: !tests -->` drops.
+// `migration` (the Database block) and `selfReview` (the seven questions) work the same way: missionFlags only sets
+// them, to false, for a D or D+ task without a migration, so every other mission keeps the whole text.
 
 /** The test levels a mission can have: `default` (the gates and targeted tests) and `lint` (the hotfix rules). */
 const TEST_LEVELS = Object.freeze(['default', 'lint']);
@@ -272,6 +274,16 @@ function guardFileHit(task, { gates = null, protectedPaths } = {}) {
   return require('./lib/gateClass.js').protectedHit(owned, raise)?.path ?? null;
 }
 
+// A file that is a migration by its path: a migrations folder, or SQL. A task that owns one has a migration even when
+// nobody set its block, so the Database rules are never missing where they matter.
+const MIGRATION_FILE = /(?:^|\/)migrations?(?:\/|$)|\.sql$/i;
+
+/** Does the task have a migration: a block, a number of tens, or an owned migration file? Pure. */
+function hasMigration(task) {
+  const owned = Array.isArray(task?.owned_files) ? task.owned_files : [];
+  return Boolean(task?.migr_block) || Number(task?.migr_tens) > 0 || owned.some((f) => typeof f === 'string' && MIGRATION_FILE.test(f.replace(/\\/g, '/')));
+}
+
 /**
  * The flags for one mission from its task and track block. Pure. With no task the metadata is unknown, so gate,
  * evidence and security stay on (the whole text); fix follows the block alone (resume.js writes the heading).
@@ -287,11 +299,15 @@ function missionFlags({ task = null, body = '', cls = null, evidenceLabels = ['v
   if (!task || typeof task !== 'object') return { ...DEFAULT_FLAGS, fix, ...level };
   const labels = Array.isArray(task.labels) ? task.labels.filter((x) => typeof x === 'string') : [];
   const wanted = Array.isArray(evidenceLabels) ? evidenceLabels : ['visual'];
+  const security = cls === 'D+' || !CLASSES.includes(cls) || labels.includes('security') || guardFileHit(task, { gates, protectedPaths }) !== null;
+  const plain = (cls === 'D' || cls === 'D+') && !hasMigration(task);
   return {
     fix,
     gate: labels.includes('gate') || /^\s*Gate:/i.test(String(task.title ?? '')),
     evidence: wanted.some((l) => labels.includes(l)),
-    security: cls === 'D+' || !CLASSES.includes(cls) || labels.includes('security') || guardFileHit(task, { gates, protectedPaths }) !== null,
+    security,
+    ...(plain ? { migration: false } : {}),
+    ...(plain && !security ? { selfReview: false } : {}),
     ...level,
   };
 }
@@ -1123,11 +1139,11 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, r
   const plain = line || (deps.has('vitest') ? 'npx vitest run <files>' : null);
   // SETTINGS-STATS-WAIT-1: the heavy guard itself says what is heavy (lib/heavyCommand.js), asked with real file names in
   // the line. Heavy with one file (npm test, jest): the line is the wrapped command. Heavy only with more than
-  // TARGETED_MAX files (TSP-4, a vitest run): the plain line, and the two wrapped forms beside it.
+  // TARGETED_MAX files (TSP-4, a vitest run): `heavy --now` (short output, no slot), and `heavy --` for more files.
   const isHeavy = (n) => heavy && plain && HC.heavyMatch(plain.replaceAll('<files>', Array(n).fill('a.test.ts').join(' '))) !== null;
   const always = isHeavy(1);
   const wrap = !always && isHeavy(HC.TARGETED_MAX + 1);
-  const shown = always ? `${cli} heavy -- ${plain}` : plain;
+  const shown = always ? `${cli} heavy -- ${plain}` : wrap ? `${cli} heavy --now -- ${plain}` : plain;
   // .bin holds a shim per platform (x, x.cmd, x.ps1): one name each, and none that devDependencies already names.
   const bins = [...new Set((Array.isArray(bin) ? bin : []).map((n) => String(n).replace(/\.(cmd|ps1|exe)$/i, '')))]
     .filter((n) => TOOL_NAME.test(n) && !dev.includes(n))
@@ -1139,7 +1155,7 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, r
     ...(dev.length ? [`- devDependencies: ${capped(dev)}`] : []),
     ...(bins.length ? [`- node_modules/.bin: ${capped(bins)}`] : []),
     `- gates: ${code(`${cli} gates --precheck`)} (every class; receive runs the quick gate, its commands in the line above)`,
-    ...(shown ? [`- targeted tests: ${code(shown)}${wrap ?` (short output, no slot: ${code(`${cli} heavy --now -- ${plain}`)}; at most 10 files; more: ${code(`${cli} heavy -- ${plain}`)})` : ''}`] : []),
+    ...(shown ? [`- targeted tests: ${code(shown)}${wrap ? ` (at most ${HC.TARGETED_MAX} files per call; more: the same with ${code('heavy --')})` : ''}`] : []),
     `- always: ${code('node --check <file>')}, read-only git (${code('status')}, ${code('diff')}, ${code('log')}, ${code('show')}, ${code('grep')}, ${code('blame')})`,
     '- a tool that is missing: name it in the report; the owner can install it or add it to `guards.agentPackages`.',
     '',
@@ -1147,25 +1163,9 @@ function toolCatalog({ pkg = null, bin = [], cli = 'ravenseat', heavy = false, r
 }
 
 // ---- U5: the checklist at the very end of every mission (recency) ----
-// Friction: none; 8-10 short lines (about 150 tokens) in each prompt. The rules they repeat are already in the mission;
-// the end of a long prompt is what a model weighs most, so the binding parts are said once more there.
+// Only what is specific to the task or often forgotten: the end of a long prompt is what a model weighs most. A rule the
+// mission already states (never push, the test command, the RESULT line) is not said again here.
 const CHECKLIST_HEADING = '## Before you deliver (checklist)';
-
-/**
- * PL-FINDING-280: the project's test command run through `<cli> heavy`, so a track's tests take a shared slot. A command
- * that calls heavy itself stays as it is. A line the shell would split (&&, |, ;) goes in quotes, whole. Pure.
- */
-function inHeavySlot(command, cli) {
-  const SC = require('./lib/shellCommands.js');
-  const own = SC.segments(command).some((seg) => {
-    const t = SC.stripRedirects(SC.tokens(seg.text));
-    const i0 = SC.firstWordIndex(t);
-    return i0 < t.length && SC.queueCall(t, i0)?.name === 'heavy';
-  });
-  if (own) return command;
-  const q = command.includes('"') ? "'" : '"';
-  return `${cli} heavy -- ${/[&|;<>]/.test(command) ? q + command + q : command}`;
-}
 
 /** At most this many held files by name in the mission; the rest is a count. */
 const HELD_MAX = 10;
@@ -1201,55 +1201,46 @@ function heldFiles(task, tasks) {
 }
 
 /**
- * The closing checklist: owned files, the do-not list, the acceptance criteria and the verify command. 8 to 10 lines.
+ * The closing checklist: owned files, files other tasks hold, the acceptance criteria and the verify step.
  * Pure. `task` may be null (a wave mission without a queue task): the lines then point to the mission.
- * @param {{ owned_files?: string[], reads?: string[], acceptance?: string[], done_when?: string }|null} task
- * @param {{ cli?: string, tests?: string|null, cls?: string|null, lines?: Record<string, string|null>|null }} [o] `tests` = the targeted test command
- *   (tests.runFiles), {files} allowed; null = not set, so no runner is named (never a guessed one: a project that is not
- *   Node has no vitest). `cls` = the track's class; U (investigation, no production code) gets no test clause (V3, P1-11).
+ * @param {{ owned_files?: string[], acceptance?: string[], done_when?: string }|null} task
+ * @param {{ cli?: string, cls?: string|null, lines?: Record<string, string|null>|null }} [o] `cls` = the track's class.
+ *   The test command stands in "Tools here" alone, so this names no runner.
  *   `lines` = the client's own lines (owned, verify, commit, result; null drops the line), by default the `checklist` of
  *   the task's client addendum (CX-SEC-1: a read-only Codex track is not told to commit or run the gates).
  *   `held` = heldFiles' result: one more line with at most HELD_MAX names; none when it is empty.
  * @returns {string}
  */
-function missionChecklist(task, { cli = 'ravenseat', tests = null, cls = null, lines = clientChecklist(task), testLevel = 'default', held = [] } = {}) {
+function missionChecklist(task, { cli = 'ravenseat', cls = null, lines = clientChecklist(task), testLevel = 'default', held = [] } = {}) {
   const list = (x, n) => {
     const l = Array.isArray(x) ? x.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : [];
     if (!l.length) return null;
     return l.length > n ? `${l.slice(0, n).join(', ')} +${l.length - n} more` : l.join(', ');
   };
   const cutTo = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+  // The names stay here: a fix round's track block has no ownership line, so this is its only list.
   const owned = list(task?.owned_files, 8);
-  const reads = list(task?.reads, 5);
   const accept = (Array.isArray(task?.acceptance) ? task.acceptance : []).filter((c) => typeof c === 'string' && c.trim());
   const done = typeof task?.done_when === 'string' && task.done_when.trim() ? task.done_when.trim() : null;
-  const testCmd = typeof tests === 'string' && tests.trim() ? inHeavySlot(tests.trim(), cli).split('{files}').join('<files>') : null;
   // DELIVERY-KIND-1: a task with a delivery field says what to hand in; a report-only one gets no commit and test lines.
   const handIn = require('./lib/logic/missionDescriptor.js').handInLine(task);
   const reportOnly = require('./lib/taskFields.js').deliveryOf({ class: cls, delivery: task?.delivery }) === 'report';
-  const testPart =
-    reportOnly
-      ? ''
-      : testCmd
-        ? `, and targeted tests (${CODE}${testCmd}${CODE}) green`
-        : ', and the targeted tests for what you changed green (the project\'s own test runner)';
+  const testPart = reportOnly ? '' : ', and the targeted tests for what you changed green (Gates says how)';
   const acceptLine = accept.length
-    ? `- [ ] Acceptance met, each with file:line or test in track-result.md: ${accept.slice(0, 3).map((c, i) => `${i + 1}. ${cutTo(c.trim().replace(/\s+/g, ' '), 90)}`).join(' ')}${accept.length > 3 ? ` (+${accept.length - 3} more above)` : ''}`
+    ? `- [ ] Acceptance met, each with file:line or test: ${accept.slice(0, 3).map((c, i) => `${i + 1}. ${cutTo(c.trim().replace(/\s+/g, ' '), 90)}`).join(' ')}${accept.length > 3 ? ` (+${accept.length - 3} more above)` : ''}`
     : '- [ ] The mission\'s goal is met, and track-result.md says how (file:line or test).';
   const own = (key, fallback) => (lines && Object.hasOwn(lines, key) ? lines[key] : fallback);
   return [
     CHECKLIST_HEADING,
     own('owned', `- [ ] Changed only your owned files: ${owned ?? 'what the mission names (list them in the report)'}.`),
-    `- [ ] Do not change${reads ? ` the reads (${reads}),` : ''} files other tasks own, hooks, settings, CLAUDE*.md, queue.json or gate evidence.`,
     held.length ? `- [ ] Other tasks hold these now, so go straight to a WIRE line: ${list(held, HELD_MAX)}.` : null,
-    '- [ ] Do not push, merge, force anything or run the whole suite (`--quick`/`--full`): receive and merge do that.',
     acceptLine,
     testLevel === 'lint'
       ? '- [ ] Verify (test level lint): lint green and only the test files you added or changed green, run once at the end; no gates, no other tests.'
       : own('verify', `- [ ] Verify: ${CODE}${cli} gates --precheck${CODE} green${done ? `, the done command ${CODE}${cutTo(done, 120)}${CODE} exits 0` : ''}${testPart}.`),
     handIn && `- [ ] ${handIn}`,
     handIn && reportOnly ? null : own('commit', '- [ ] Committed with a pathspec (`git commit -m "..." -- <paths>`), nothing left uncommitted.'),
-    own('result', '- [ ] The RESULT line first in the answer and in track-result.md; owner questions registered with `ravenseat question`.'),
+    own('result', null),
     ...(FAILURE_PATHS_CLASSES.includes(cls) && testLevel !== 'lint' ? ['', FAILURE_CHECK_HEADING, ...FAILURE_CHECK] : []),
   ]
     .filter((line) => typeof line === 'string')

@@ -51,7 +51,7 @@ Only on the owner's word, never to hold tasks back on your own judgment.
    is active.
    - **Orchestrator active:** it receives, reviews and merges.
    - **No orchestrator:** do its steps for this one task from the main tree on the base branch:
-     `ravenseat receive <id>` (start the reviewers it prints: K/U none, D one, D+ two), then `ravenseat merge <id>` in
+     `ravenseat receive <id>` (start the reviewers it prints), then `ravenseat merge <id>` in
      the foreground. Never a hand `merge-track` or `git merge`, and never `set <id> done` by hand.
 7. **Never `git push`** unless the owner says "push"; then `ravenseat push-check` first (push mode `threshold` is for the
    orchestrator's batches, not for a picked task).

@@ -205,7 +205,7 @@ function gateLine(run) {
 
 /** One bonus line of the task in the report: its number in the track block and the start of its text. */
 const bonusLine = (b) => `${b.n}. ${defuse(b.text).replace(/\s+/g, ' ').slice(0, 200)}`;
-const ANSWER_FORM = 'MET|PARTIAL|MISSING, and how or why (file:line or test)';
+const ANSWER_FORM = 'MET|NOT MET|UNCLEAR, and how or why (file:line or test)';
 
 /**
  * The track-result.md skeleton. The first line is the RESULT line with status=TODO; the facts follow, and every part
