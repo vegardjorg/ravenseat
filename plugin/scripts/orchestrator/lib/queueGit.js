@@ -31,8 +31,6 @@ const branchPrefix = () => config().branchPrefix || 'queue/';
  * baseBranch). From the config (`excludeBranches`), default main and master.
  */
 const excludedBranches = () => config().excludeBranches ?? ['main', 'master'];
-/** The remote reference to baseBranch, e.g. origin/main. */
-const removeBase = ({ base = baseBranch(), remote = remoteName() } = {}) => `${remote}/${base}`;
 
 // Field and record separators in `git log --format` (%x1f and %x1e). Made with fromCharCode, not as escapes in the source.
 const US = String.fromCharCode(0x1f);
@@ -349,7 +347,6 @@ module.exports = {
   remoteName,
   branchPrefix,
   excludedBranches,
-  removeBase,
   makeGit,
   parseLog,
   readFirstParents,

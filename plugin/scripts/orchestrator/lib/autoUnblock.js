@@ -6,7 +6,7 @@
 // the task's claim, so overlapping tracks waited all night. Invariant: no owner question, merge stop or partial delivery
 // may stop other independent tracks.
 //
-// THE PARK (parkPlan, applyPark): a task in review with no live agent (conflicts.js idleReview: no running attempt
+// THE PARK (planParks, applyPark): a task in review with no live agent (conflicts.js idleReview: no running attempt
 // unless stale, no live reservation), not parked, not held, not busy in a receive or merge run, that waits on the owner
 // (ownerWaitOf: an open owner or track question block, an unresolved waiting_on or merge_waiting_on question such as a
 // merge hold, or an open away stop `stop-<id>-<kind>`), and whose current claim (conflicts.js conflictPart, which reads
@@ -557,16 +557,6 @@ function capacityParks(queue, { tasks, free, planned, opts, parts, diff, now, sk
   return out;
 }
 
-/**
- * The tasks to park now: [{ id, why, ids, blocked, files, reason }], in queue order (planParks without the held list).
- * @param {object} queue
- * @param {{ now?: number, heldIds?: Iterable<string>, busy?: Iterable<string>,
- *   unmerged?: ((o: object) => string[]|null)|null }} [facts] `unmerged` missing: nothing is parked (fail closed)
- */
-function parkPlan(queue, facts = {}) {
-  return planParks(queue, facts).park;
-}
-
 /** AUTO-UNBLOCK-2: the pulse line for a park the guard stopped (display). */
 function heldLine(h) {
   return `AUTO-PARK HELD ${h.id}: not parked: ${h.reason}.`;
@@ -576,7 +566,7 @@ function heldLine(h) {
  * Parks the planned tasks (mutates the queue): `parked: { by: 'auto-unblock', at, reason, wait_on }`. A task that
  * changed under the lock (parked meanwhile, gone, not review) is skipped. Returns the plan entries applied.
  * @param {object} queue
- * @param {ReturnType<typeof parkPlan>} plan
+ * @param {ReturnType<typeof planParks>['park']} plan
  * @param {{ now?: string }} [opts]
  */
 function applyPark(queue, plan, { now = new Date().toISOString() } = {}) {
@@ -1120,7 +1110,7 @@ module.exports = {
   ownerWaitOf,
   waitKindOf,
   parkGuard,
-  parkPlan,
+  planParks,
   heldLine,
   applyPark,
   continuePlan,

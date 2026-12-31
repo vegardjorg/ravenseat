@@ -33,21 +33,6 @@ const { execFileSync } = require('node:child_process');
 const R = require('./settingsRegistry.js');
 const SV = require('./settingsView.js');
 
-/** The rows with advise() (mission ST-1 item 4). The test checks each has it. */
-const ADVISED_KEYS = Object.freeze([
-  'limits.maxConcurrent',
-  'loadGuard.minFreeMemoryPct',
-  'gates.timeoutSec',
-  'gateQueue.enabled',
-  'migrations.folder',
-  'limits.maxDb',
-  'productionBranch',
-  'review.packs',
-  'push.controlsWarning',
-  'limits.dailyBudget',
-  'gateQueue.slots',
-]);
-
 // ---- Why a basic or weakening row has no advice ----------------------------------------------------
 
 const GUARD =
@@ -457,7 +442,6 @@ function doctorRow(diffs, { cli = 'ravenseat' } = {}) {
 
 module.exports = {
   doctorRow,
-  ADVISED_KEYS,
   NO_ADVICE,
   MIGRATION_DIRS,
   coverageGaps,

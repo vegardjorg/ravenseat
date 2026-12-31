@@ -1,7 +1,7 @@
 // =============================================================
 // cli/merge/lock.mjs: the merge lock, the in-progress refusal and the resume helpers (lib/mergeLock.js): one
 // ravenseat merge at a time per data folder, released however the process ends, the git markers of an unfinished merge,
-// rebase, cherry-pick or revert, and the merge commit that brought a tip into the base.
+// rebase, cherry-pick or revert.
 //
 // Why a module: the merge flow in steps (SPLIT-1, see cli/merge.mjs); the checks, the steps and the after-merge part all
 // read these. Moved as it was: same output, exit codes and files.
@@ -37,15 +37,6 @@ const gitPaths = (names) => {
 const MARKERS = ML.IN_PROGRESS.map((x) => x.marker);
 /** The absolute path of a file in the main checkout's git directory (MERGE_HEAD, rebase-merge, ...). */
 export const gitPathOf = (name) => gitPaths(MARKERS.includes(name) ? MARKERS : [name]).get(name) ?? null;
-
-/**
- * The merge commit that brought `tip` into `base`: the first commit on base's first-parent line that descends from
- * the tip (a merge done by ravenseat merge, by hand or a fast-forward), or the squash commit that holds it (H5, review
- * 18.12: lib/batchMerge.js mergeCommitOf). null when the tip is not in base.
- */
-export function mergeCommitFor(tip, base) {
-  return require('./lib/batchMerge.js').mergeCommitOf(git, tip, base);
-}
 
 /**
  * BATCH-RECHECK-1: how long a green batch waits for the merge lock. A holder that leaves the base alone (a merge that is

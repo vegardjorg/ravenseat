@@ -1422,9 +1422,6 @@ function modulePlan(queue, { link = false, list = modules(), proposed = projectM
 
 // ---- The project phase ----------------------------------------------------------------------------------------
 
-/** Valid values for the project's `phase`. `plan`: the project exists in the plan work, but has no queue tasks yet. */
-const PROJECT_PHASES = ['plan'];
-
 /**
  * Projects with `phase: plan` that get queue tasks now (add), so the phase is removed in the same write. The phase
  * only means "no queue tasks yet".
@@ -1572,33 +1569,19 @@ function headingMatches(line, anchor) {
 }
 
 /**
- * The lines that belong to the anchor: the section under a heading with the anchor (with its subsections), otherwise
- * the lines that mention it. Also used by the view; the status deviation uses `anchorSection` (only the section's own text).
- */
-function anchorText(text, anchor) {
-  const s = anchorSection(text, anchor, { subsections: true });
-  return s ? s.text : null;
-}
-
-/**
  * The section the anchor points to: `{ text, heading }`, where `heading` is true when the anchor hit a heading.
- * Without `subsections` the text stops at the first heading (also a deeper one), so status words in subsections about
+ * The text stops at the first heading (also a deeper one), so status words in subsections about
  * other things are not read as the entry's status. If no heading matches, it is the rows that mention the anchor.
  */
-function anchorSection(text, anchor, { subsections = false } = {}) {
+function anchorSection(text, anchor) {
   const lines = String(text ?? '').split(/\r?\n/);
   const a = text && anchor ? String(anchor).trim() : '';
   if (!a) return null;
   const isHeading = (l) => /^#{1,6}\s/.test(l);
   const i = lines.findIndex((l) => isHeading(l) && headingMatches(l, a));
   if (i >= 0) {
-    const level = /^(#+)/.exec(lines[i])[1].length;
     const out = [];
-    for (let j = i + 1; j < lines.length; j += 1) {
-      const m = /^(#{1,6})\s/.exec(lines[j]);
-      if (m && (m[1].length <= level || !subsections)) break;
-      out.push(lines[j]);
-    }
+    for (let j = i + 1; j < lines.length && !isHeading(lines[j]); j += 1) out.push(lines[j]);
     return { text: out.join('\n'), heading: true };
   }
   const rows = lines.filter((l) => l.includes(a));
@@ -2734,24 +2717,6 @@ function sectionInText(t, heading) {
   return lines.slice(start + 1, end).join('\n');
 }
 
-/**
- * The vendors (ids) mentioned in the text. With `onlyTable` only the first cell in table rows counts.
- * @param {string} t
- * @param {{ onlyTable?: boolean, vendors?: object[] }} [o] vendors: the raw list (default: the configuration)
- */
-function vendorsInText(t, { onlyTable = false, vendors } = {}) {
-  if (typeof t !== 'string') return [];
-  const source = onlyTable
-    ? t
-        .split('\n')
-        .filter((l) => /^\s*\|/.test(l) && !/^\s*\|\s*-/.test(l))
-        .map((l) => l.split('|')[1] ?? '')
-        .join('\n')
-    : t;
-  const vendorList = parseVendors(vendors ?? docSettings().vendors);
-  return vendorList.filter((l) => l.pattern.test(source)).map((l) => l.id);
-}
-
 /** Is the document live (does it have text that must be correct)? */
 const docDeliver = (d) =>
   d && !['missing', 'outdated'].includes(d.status) && d.priority !== 'drop' && d.source;
@@ -3534,17 +3499,10 @@ module.exports = {
   get MODULES() {
     return modules();
   },
-  get PROJECT_MODULE_SUGGESTION() {
-    return projectModuleSuggestion();
-  },
   modules,
   projectModuleSuggestion,
-  PROJECT_PHASES,
   SIZE_TRACK,
   CAPACITY_WINDOW_DAYS,
-  get UNREGISTERED_EXCEPTION() {
-    return unregisteredException();
-  },
   get DOCUMENT_FOLDERS() {
     return documentFolders();
   },
@@ -3554,7 +3512,6 @@ module.exports = {
   phasePlanEnds,
   planLinkError,
   linkPlan,
-  anchorText,
   anchorSection,
   docStatus,
   SOURCE_ROLES_WITHOUT_STATUS,
@@ -3592,7 +3549,6 @@ module.exports = {
   docSettings,
   parseVendors,
   sectionInText,
-  vendorsInText,
   checkVendors,
   checkRevisions,
   assessWebAnswer,

@@ -25,7 +25,7 @@
 //
 //   OPT_IN                 the checks, in the order setup and doctor name them
 //   isOn(config, key, facts)   is the setting true (or the entry's own isOn)?
-//   byKey(key), bySuggestion(key)
+//   byKey(key)
 //   backupFacts(folder)    { backup: on|off|unknown, dismissed: [cards set aside] } from the data folder
 //   backupLine({ folder, tasks, plans })   show's one line while the backup is off, at most once in 30 days; it notes the time
 //   tipsToGive(config, asked, facts)   the checks setup still has to tip about
@@ -141,7 +141,6 @@ function valueAt(config, key) {
 }
 
 const byKey = (key) => OPT_IN.find((c) => c.key === key) ?? null;
-const bySuggestion = (key) => OPT_IN.find((c) => c.suggestion === key) ?? null;
 const isOn = (config, key, facts) => {
   const own = byKey(key)?.isOn;
   return own ? own(facts) : valueAt(config ?? {}, key) === true;
@@ -246,4 +245,4 @@ function offLine(c, { cli = 'ravenseat', gap = false } = {}) {
   );
 }
 
-module.exports = { OPT_IN, TIPS_FILE, isOn, byKey, bySuggestion, backupFacts, backupLine, readTips, writeTips, tipsToGive, tipLine, tipLines, offShown, offLine, onCommand, valueAt };
+module.exports = { OPT_IN, TIPS_FILE, isOn, byKey,backupFacts, backupLine, readTips, writeTips, tipsToGive, tipLine, tipLines, offShown, offLine, onCommand, valueAt };

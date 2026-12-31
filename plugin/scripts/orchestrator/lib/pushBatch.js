@@ -668,18 +668,6 @@ function ageText(at, now = Date.now()) {
   return `${Math.round(min / 1440)} d`;
 }
 
-/** The short form for the board's status line: { verdict, text } or null without a batch. */
-function boardBatch({ batch, setup, health = 'unknown', fullGate = 'off', blocked = [], now = Date.now(), deltaBase = null }) {
-  if (!batch) return null;
-  const v = batchVerdict({ batch, setup, health, fullGate, blocked, now, deltaBase });
-  const counts = setup.minTasks > 0 && setup.mode !== 'per-merge' ? `${batch.taskCount} of ${setup.minTasks}` : `${batch.taskCount}`;
-  const text =
-    v.verdict === 'NOTHING'
-      ? 'nothing to push'
-      : `${counts} tasks, ${verdictWord(v.verdict)}${v.verdict === 'BLOCKED' ? ` (${v.reason})` : ''}`;
-  return { verdict: v.verdict, tasks: batch.taskCount, minTasks: setup.minTasks, text };
-}
-
 // ---- CI cost of the project's workflows (for `ravenseat doctor`) ------------------------------------------------------------
 //
 // A plain text scan of a GitHub Actions workflow, no YAML parser (the plugin has no dependencies). Limits, on purpose:
@@ -2783,7 +2771,6 @@ module.exports = {
   ownerQuestion,
   fullGateText,
   ageText,
-  boardBatch,
   triggerBlock,
   workflowCost,
   CHAT_WORD_FILE,

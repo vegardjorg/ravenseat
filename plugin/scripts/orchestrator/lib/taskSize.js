@@ -29,8 +29,6 @@ const LINES_PER_MIN = 10;
 const SPLIT_AT = 7;
 /** content_min when the task has none (as queueLogic.estimate and lib/costEstimate.js). */
 const DEFAULT_CONTENT_MIN = 30;
-/** Actual lines per content minute at or above this went to a fix round in 58% of tasks (fix-round review 10.12). */
-const ROUND_RISK_RATE = 10;
 
 const { CLASS_MAX } = require('./logic/batch.js');
 
@@ -157,7 +155,6 @@ module.exports = {
   LINES_PER_MIN,
   SPLIT_AT,
   DEFAULT_CONTENT_MIN,
-  ROUND_RISK_RATE,
   ownedCount,
   plannedLines,
   contentFloor,

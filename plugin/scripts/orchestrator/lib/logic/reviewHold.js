@@ -8,7 +8,7 @@
 // branch, worktree, evidence and review items are untouched.
 //
 // What a hold does (and only this; it never weakens a guard, it only delays):
-//   - it does not count against the review WIP limit maxReview (countsAgainstReview; guards.js spaceUse);
+//   - it does not count against the review WIP limit maxReview (guards.js spaceUse);
 //   - merge --batch (plan and run), auto-merge, auto-batch and the suggested merge order skip it, with one line naming
 //     the hold (heldLines, skipLine, splitHeld, withHeldOrder);
 //   - a direct `ravenseat merge <id>` refuses with the reason until the task is continued (mergeRefusal).
@@ -46,14 +46,6 @@ function mergeHeld(o, now = Date.now()) {
   return heldInReview(o, now) && !require('./conflicts.js').isAutoPark(o);
 }
 
-/**
- * Does the task count against maxReview? As before (projects.js reviewHolder: in review or delivered, not picked),
- * except a task held in review.
- */
-function countsAgainstReview(o, now = Date.now()) {
-  return reviewHolder(o) && !heldInReview(o, now);
-}
-
 /** The hold's facts for show, state and the board: { id, by, at, reason, to }. */
 function holdFacts(o) {
   const p = o?.parked ?? {};
@@ -63,18 +55,6 @@ function holdFacts(o) {
 /** The tasks held in review now, in queue order, as holdFacts. */
 function reviewHeldList(tasks, now = Date.now()) {
   return (tasks ?? []).filter((o) => heldInReview(o, now)).map(holdFacts);
-}
-
-/**
- * The review WIP count with holds (what guards.js spaceUse uses): `counted` = the ids that count against maxReview,
- * `held` = the held ones (holdFacts), `full` = counted reached maxReview (null = no limit).
- * @returns {{ counted: string[], held: object[], full: boolean }}
- */
-function reviewWip(tasks, maxReview = null, now = Date.now()) {
-  const list = tasks ?? [];
-  const counted = list.filter((o) => countsAgainstReview(o, now)).map((o) => o.id);
-  const held = reviewHeldList(list, now);
-  return { counted, held, full: maxReview != null && counted.length >= maxReview };
 }
 
 /** "held in review by owner since 2026-12-11 07:20 UTC until 2026-12-20 00:00 UTC: low value" (the parked wording). */
@@ -175,13 +155,6 @@ function mergeLaneOrder(ids, tasks, now = Date.now()) {
 function heldOrderLines(r) {
   if (!r?.heldOrder?.length) return [];
   return r.pairs?.length || r.baseConflicts?.length ? r.heldOrder : [];
-}
-
-/** The one line for show and state: how many are held in review, and why. Null when none. */
-function reviewHeldLine(held, { cli = 'ravenseat' } = {}) {
-  if (!held?.length) return null;
-  const each = held.map((h) => `${h.id}${h.reason ? ` (${h.reason})` : ''}`).join(', ');
-  return `${held.length} held in review, not counted against maxReview: ${each} (${cli} continue <id>)`;
 }
 
 /**
@@ -439,10 +412,8 @@ module.exports = {
   heldInReview,
   mergeHeld,
   mergeLaneOrder,
-  countsAgainstReview,
   holdFacts,
   reviewHeldList,
-  reviewWip,
   holdText,
   skipLine,
   heldLines,
@@ -450,6 +421,5 @@ module.exports = {
   mergeRefusal,
   withHeldOrder,
   heldOrderLines,
-  reviewHeldLine,
   holdActorError,
 };

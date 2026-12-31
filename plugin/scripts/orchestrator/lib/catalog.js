@@ -137,7 +137,7 @@ const LEDGER_FILE = 'catalog-accepted.json';
  * The defaults for config().catalog (lib/queueConfig.js STANDARD.catalog holds the settings among them; the keys in
  * FIXED below are no settings since SETTINGS-CUT-B2 and always read as these values). missionExcerpt and
  * reviewExcerpt: the excerpt in the mission and in the review package (lib/catalogExcerpt.js, bolk B4); excerptTokens:
- * its cap, a whole number from EXCERPT_TOKENS.min to EXCERPT_TOKENS.max. index: the generated index of the code's
+ * its cap in tokens. index: the generated index of the code's
  * exports and @shared blocks (lib/catalogIndex.js, bolk B5) is built at receive and when a mission is made, and the
  * excerpt gets the tagged blocks and, for the reviewer, the near names. Off by default (the plan's opt-in list: it
  * builds and stores a file, and its worth depends on the project's size); `catalog find` works either way.
@@ -174,8 +174,6 @@ const DEFAULTS = Object.freeze({
  * (looksLasting). Never an accept: only the owner accepts. Default explicit: asking costs nothing, the hint can be noise.
  */
 const CHOICES = Object.freeze({ captureAnswers: Object.freeze(['off', 'explicit', 'suggest']) });
-/** The range the excerpt cap was checked against while catalog.excerptTokens was a setting (fixed at 1500 now). */
-const EXCERPT_TOKENS = Object.freeze({ min: 200, max: 6000 });
 /**
  * The parts that are no settings since SETTINGS-CUT-B2 (catalog.<key> in lib/queueConfig.js RETIRED_SETTINGS): always
  * the default. A leftover value is no shape error here; doctor names it in one INFO line.
@@ -1498,7 +1496,6 @@ module.exports = {
   LEDGER_FILE,
   DEFAULTS,
   CHOICES,
-  EXCERPT_TOKENS,
   OWNER_BY,
   REUSE_TEMPLATE,
   DECISIONS_README,

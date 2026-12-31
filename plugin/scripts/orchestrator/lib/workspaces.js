@@ -18,7 +18,7 @@
 //   A pattern with ! removes folders; node_modules and dot folders are never entered. Without `list` only patterns with
 //   no wildcard are found. A broken file gives less, never an error.
 //
-// Used by: lib/kickstart.js (detectChecks), lib/checksScan.js (scan), lib/lockfiles.js (workspaceRoot names the files).
+// Used by: lib/kickstart.js (detectChecks), lib/checksScan.js (scan).
 // Tested in: lib/__tests__/workspaces.test.ts.
 // =============================================================
 'use strict';
@@ -27,9 +27,6 @@ const MAX_PACKAGES = 200;
 /** How deep a ** pattern goes, and how many folder listings one read may make, so a huge tree cannot stall it. */
 const MAX_DEPTH = 6;
 const MAX_LISTINGS = 5000;
-
-/** The files that mark a workspace root (lib/lockfiles.js workspaceRoot reads the same list). */
-const LAYOUT_FILES = Object.freeze(['pnpm-workspace.yaml', 'nx.json', 'turbo.json', 'lerna.json']);
 
 function parseJson(text) {
   try {
@@ -170,4 +167,4 @@ function readWorkspaces({ exists, read, list, max = MAX_PACKAGES }) {
   return { tools, patterns, packages, total: matched.length, more: matched.length - packages.length };
 }
 
-module.exports = { MAX_PACKAGES, LAYOUT_FILES, readWorkspaces, pnpmPatterns, packageJsonPatterns, managerOf };
+module.exports = { MAX_PACKAGES,readWorkspaces, pnpmPatterns, packageJsonPatterns, managerOf };

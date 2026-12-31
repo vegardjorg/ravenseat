@@ -18,8 +18,7 @@
 // Every adapter exports the contract in lib/clients/index.js; lib/__tests__/clientContract.test.ts checks this one too.
 // Tested in lib/__tests__/clientCodex.test.ts.
 //
-// CX-INT-1 added (the registry and the flow above are unchanged): createConnection, an overlay that names the host, the
-// worker and the source client of old data over the registry (build plan B1), and readiness, what is still unverified.
+// CX-INT-1 added (the registry and the flow above are unchanged): readiness, what is still unverified.
 // The hook codec (./hooks.js, ./policy.js, ./policyCodex.js, ./patchPaths.js, ./bridge.cjs, ./setupPlan.js) and the exec
 // event reader (./events.js) sit next to this file, not in its exports, so capabilities.hooks stays false and the registry
 // never loads them. The hooks run in a Codex session once the owner has run `ravenseat setup --client codex --apply`
@@ -584,31 +583,6 @@ const readiness = Object.freeze({
 });
 
 /**
- * A connection overlay over the existing registry (from the prototype's index.js, read line by line). It never changes
- * the registry: it only says which client hosts the run, which one a task runs on, and which one wrote old data.
- *   host()          the host client (default: this adapter's id)
- *   worker(id)      the client a task runs on; a task without a client runs on the host
- *   source(id)      the client a log row or task came from; data without a client is the registry's default client,
- *                   whatever the host is, so old data keeps its meaning
- *   dispatch(d)     the worker's dispatch for a descriptor
- *   handleHook(raw, options)  ./hooks.js evaluate; loaded on first use
- * An unknown client id throws (registry.clientFor).
- * @param {{ registry: { clientFor: Function }, host?: string }} opts
- */
-function createConnection({ registry, host = 'codex' } = {}) {
-  if (typeof registry?.clientFor !== 'function') throw new Error('The existing client registry is required');
-  const hostId = registry.clientFor(host).id;
-  const worker = (id) => registry.clientFor(id == null || id === '' ? hostId : id);
-  return Object.freeze({
-    host: () => registry.clientFor(hostId),
-    worker,
-    source: (id) => registry.clientFor(id),
-    dispatch: (descriptor) => worker(descriptor?.client).dispatch(descriptor),
-    handleHook: (raw, options) => require('./hooks.js').evaluate(raw, options),
-  });
-}
-
-/**
  * CLIENT-EVENTS-1: what a launched run's output file (the `codex exec --json` stream, lib/clientLaunch.js
  * withOutputFile) says, through ./events.js. Codex has no soft-deny event: a `turn.failed`, or an `error`
  * with no `turn.completed` after it, is the run's own word that it failed, also when the process exits 0: the `failure`. So is a
@@ -686,7 +660,6 @@ module.exports = {
   missionPrompt: M.missionPrompt,
   quoteArg,
   readiness,
-  createConnection,
   readOutput,
   quota: (o) => require('./quota.js').read(o),
   reviewReady,

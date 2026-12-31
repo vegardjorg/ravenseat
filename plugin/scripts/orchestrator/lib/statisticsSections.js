@@ -335,21 +335,10 @@ function costSection({ queue, rows, events, days, cap, tz, now }) {
   };
 }
 
-/** How many tasks were running (started, not yet delivered or done) at `t`. */
-function runningAt(tasks, t, now) {
-  let n = 0;
-  for (const o of tasks) {
-    const a = Date.parse(o.started ?? '');
-    if (!Number.isFinite(a) || a > t) continue;
-    const end = Date.parse(o.delivered ?? '') || Date.parse(o.done ?? '') || (L.ACTIVE?.has?.(o.status) ? now : NaN);
-    if (Number.isFinite(end) && end > t) n += 1;
-  }
-  return n;
-}
-
 /**
- * runningAt for many points in time over the same tasks (STATS-28D-SPEED-1): each task's start and end parsed once,
- * not once per gate row (seconds for a 28-day window on a long queue). `count(t)` gives what runningAt(tasks, t, now) gives.
+ * How many tasks were running (started, not yet delivered or done) at a point in time, for many points over the same
+ * tasks (STATS-28D-SPEED-1): each task's start and end parsed once, not once per gate row (seconds for a 28-day window
+ * on a long queue).
  */
 function runningCounter(tasks, now) {
   const spans = [];
@@ -1204,7 +1193,6 @@ module.exports = {
   guardRules,
   effortByClass,
   thinkingCost,
-  runningAt,
   runningCounter,
   slimGateRow,
   sections,

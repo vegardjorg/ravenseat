@@ -44,7 +44,7 @@
 //   * Auto batch (AUTO-BATCH, owner 10.12): merge.autoBatch N (0 = off, the default until RV-BM1/RV-BM2 land; the owner then sets 3). When more than N tasks are ready to
 //     merge (mergeReady: received, a green gate on the tip, no open block), the pulse starts one run (autoBatchDecision,
 //     once per set of tasks on one base head, under the lock file autoLock*) that plans, merges the BATCH verdict as one
-//     batch and then the cost-SOLO tasks one by one in delivery order (parsePlan, autoSteps; cli/pulseCheck.mjs runs it).
+//     batch and then the cost-SOLO tasks one by one in delivery order (planFromJson, autoSteps; cli/pulseCheck.mjs runs it).
 //     A PARTIAL delivery that a later round has replaced names "receive it first" (partialReason), not PARTIAL.
 //   * No clog (BATCH-CLOG-1, owner 22.12: five tasks hit the time limit and were started again at once): every batch run
 //     and its end is kept in the auto batch's memory (batchRunTracker). A batch that did not land is not started again on
@@ -127,8 +127,6 @@ function messageFor(c, { into = 'main', originRepo = null, config = {} } = {}) {
 /** The trailer that names the track tip a squash commit holds (the squash counterpart of the second parent). */
 const TIP_TRAILER_KEY = 'Queue-Tip';
 const SHA = /^[0-9a-f]{40,64}$/;
-/** The conventional types this writes (commitlint's config-conventional type-enum holds all three). */
-const CONVENTIONAL_TYPES = Object.freeze(['feat', 'fix', 'chore']);
 /** The longest subject this writes (commitlint's default header-max-length is 100; 72 fits git's one-line views). */
 const SUBJECT_MAX = 72;
 
@@ -279,7 +277,7 @@ function containsVia(read, ancestor, ref, cfg) {
 }
 
 /**
- * The commit that brought `tip` into the branch `base` (cli/merge/lock.mjs mergeCommitFor): the first commit on base's
+ * The commit that brought `tip` into the branch `base`: the first commit on base's
  * first-parent line that descends from the tip (a merge, by hand or a fast-forward: then base IS the tip), or, when git's
  * ancestry says no, the squash commit that holds the tip (H5, review 18.12: the raw tip was returned for a squash, so a
  * resumed squash merge recorded the unmerged tip as its merge commit). null when the tip is not in base.
@@ -2678,7 +2676,7 @@ function noteStopped(folder, live, now) {
 /**
  * cicd-RV9 (DELIVERY-STATE-1 review): the plan's line for a task that merges solo. The `(<cli> merge <id>)` hint only
  * when the reason names no step to take first: after "(ravenseat receive A first)" a merge hint contradicts it, and the
- * merge would refuse anyway. parsePlan reads both forms. Pure.
+ * merge would refuse anyway. Pure.
  */
 function soloLine({ id, reason }, cli = 'ravenseat') {
   const text = String(reason ?? '');
@@ -2686,32 +2684,8 @@ function soloLine({ id, reason }, cli = 'ravenseat') {
 }
 
 /**
- * The lines of `merge --batch --plan` the run acts on: the VERDICT (BATCH or SOLO with the chain's ids), the SOLO
- * <id>: <reason> lines and the NEXT BATCH <id>: <reason> lines. Pure.
- * @returns {{ verdict: 'BATCH'|'SOLO'|null, chain: string[], solo: { id: string, reason: string }[], next: { id: string, reason: string }[] }}
- */
-function parsePlan(text) {
-  const out = { verdict: null, chain: [], solo: [], next: [] };
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    const v = /^VERDICT: (BATCH|SOLO) (.*?) \(/.exec(line);
-    if (v) {
-      out.verdict = v[1];
-      out.chain = v[2] === '(none)' ? [] : v[2].split(' ').filter(Boolean);
-      continue;
-    }
-    const s = /^SOLO ([^\s:]+): (.*?)(?: \([^()]* merge \S+\))?$/.exec(line);
-    if (s) {
-      out.solo.push({ id: s[1], reason: s[2] });
-      continue;
-    }
-    const n = /^NEXT BATCH ([^\s:]+): (.*)$/.exec(line);
-    if (n) out.next.push({ id: n[1], reason: n[2] });
-  }
-  return out;
-}
-
-/**
- * BM-AUDIT-2 (P1-4.2): the plan of `merge --batch --plan --json` (cli/merge.mjs cmdMergeBatch), in parsePlan's shape. The
+ * BM-AUDIT-2 (P1-4.2): the plan of `merge --batch --plan --json` (cli/merge.mjs cmdMergeBatch): the verdict with the
+ * chain's ids, the solo tasks and the next batch, each with its reason. The
  * JSON object is the last line of stdout that parses to an object with a verdict and a chain; anything printed before
  * it (a warning, a note) is never read as a task id. null when there is no such line. Pure.
  * @returns {{ verdict: 'BATCH'|'SOLO'|null, chain: string[], solo: { id: string, reason: string }[], next: { id: string, reason: string }[], lines: string[] }|null}
@@ -2938,7 +2912,6 @@ module.exports = {
   subjectFor,
   messageFor,
   TIP_TRAILER_KEY,
-  CONVENTIONAL_TYPES,
   SUBJECT_MAX,
   mergeStrategyOf,
   commitStyleOf,
@@ -3035,7 +3008,6 @@ module.exports = {
   batchRunTracker,
   batchProgress,
   stopBatch,
-  parsePlan,
   soloLine,
   awaitingReceiveReason,
   BATCH_RUN_LOCK,

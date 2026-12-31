@@ -13,7 +13,6 @@
 //   fromTrack({ report, reply })    each line from the report, else from the reply
 //   record(values, { at })          what receive stores on the task (merge_danger)
 //   reviewerCalls([{ type, text }]) -> [{ type, door, blast }], only the reviewers that state a call
-//   disagreements(record)           -> [{ type, field, track, reviewer }] where a reviewer's call differs
 //   packageSection(values)          the section in 00-package.md
 //   receiveLine(id, values)         the one DOOR line receive prints
 //   prFields(task)                  { door, blast, reviewerDoor } for the PR body (lib/ghOutbound.js prBody)
@@ -82,18 +81,6 @@ function reviewerCalls(reports) {
   return out;
 }
 
-function disagreements(rec) {
-  if (!rec) return [];
-  const out = [];
-  for (const r of rec.reviewers ?? []) {
-    for (const field of ['door', 'blast']) {
-      const said = r?.[field] ?? null;
-      if (said && said !== (rec[field] ?? null)) out.push({ type: r.type, field, track: rec[field] ?? null, reviewer: said });
-    }
-  }
-  return out;
-}
-
 const shown = (v) => v ?? NOT_STATED;
 
 function packageSection(values) {
@@ -125,4 +112,4 @@ function prFields(task) {
   return { door, blast: md?.blast ?? null, reviewerDoor: other?.door ?? null };
 }
 
-module.exports = { NOT_STATED, parse, fromTrack, record, reviewerCalls, disagreements, packageSection, receiveLine, prFields };
+module.exports = { NOT_STATED, parse, fromTrack, record, reviewerCalls,packageSection, receiveLine, prFields };

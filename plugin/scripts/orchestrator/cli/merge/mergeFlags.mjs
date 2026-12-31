@@ -27,12 +27,6 @@ export const MERGE_SWITCHES = Object.freeze([
   '--dry',
 ]);
 
-/**
- * The flags of the batch merge only (merge.mjs cmdMergeBatch, cmdAutoBatchRun, cmdBatchStop). A solo merge refuses them: cli/merge.mjs
- * passes `merge T --plan` past the merge hold (--plan only reads in a batch), so a solo merge must never accept it.
- */
-export const BATCH_ONLY_FLAGS = Object.freeze(['--batch', '--plan', '--json', '--auto-batch-run', '--batch-stop', '--skip', '--max']);
-
 /** The merge flags that take a value, as the next argument (the code reads `--flag value` only). */
 export const MERGE_VALUE_FLAGS = Object.freeze(['--scratchpad', '--done-cwd', '--by', '--session']);
 
@@ -85,7 +79,8 @@ export function parseMergeArgs(args, { solo = false } = {}) {
 
 /**
  * The flags in `args` (the arguments after `merge`) a solo merge does not take, in order, each once: an unknown flag, a
- * batch-only flag (BATCH_ONLY_FLAGS), any `--flag=value` form (the code reads `a.includes('--dry')` and `--flag value`
+ * batch-only flag (cli/merge.mjs passes `merge T --plan` past the merge hold, since --plan only reads in a batch, so a
+ * solo merge must never accept it), any `--flag=value` form (the code reads `a.includes('--dry')` and `--flag value`
  * only, so `--dry=1` would be ignored and merge for real) and a flag value that is missing or starts with '-'
  * (parseMergeArgs). A flag value (the argument after a value flag) is never read as a flag.
  * @param {string[]} args

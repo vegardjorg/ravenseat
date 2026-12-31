@@ -14,7 +14,7 @@
 //     tree), at most 1 MB;
 //   - its contents are never read into a message: the lines name the path and the reason only;
 //   - an existing file in the worktree is kept (never overwritten);
-//   - the merge guard refuses a branch that changes a listed path (copiedFileViolations), so a file an ignore-rule
+//   - the merge guard refuses a branch that changes a listed path (isCopiedFile), so a file an ignore-rule
 //     change made trackable cannot reach the base branch, the review package or a report built from the diff.
 // Friction: none unless the owner lists files (the default is an empty list); a refused entry is one WARNING line and the
 // track still starts.
@@ -212,23 +212,6 @@ function isCopiedFile(p, list = configuredList()) {
   return Boolean(n.rel) && list.some((x) => same(x, n.rel));
 }
 
-/**
- * The merge guard's check: a change to a copied file is a violation (a local secret must never reach the base branch).
- * @param {{ status?: string, paths: string[] }[]} changes  readDiff entries (mergeGuard.js)
- * @param {string[]} [list]
- */
-function copiedFileViolations(changes, list = configuredList()) {
-  if (!list.length) return [];
-  const out = [];
-  for (const e of changes || []) {
-    for (const p of e?.paths || []) {
-      if (isCopiedFile(p, list) && !out.some((v) => v.path === p))
-        out.push({ path: p, reason: 'a worktree.copyFiles file (a local secret copy); it is never committed' });
-    }
-  }
-  return out;
-}
-
 /** The paths minus the copied files: for anything that lists or packs a branch's files (review package, reports). */
 function withoutCopiedFiles(paths, list = configuredList()) {
   return (paths || []).filter((p) => !isCopiedFile(p, list));
@@ -293,6 +276,5 @@ module.exports = {
   copyLines,
   configuredList,
   isCopiedFile,
-  copiedFileViolations,
   withoutCopiedFiles,
 };

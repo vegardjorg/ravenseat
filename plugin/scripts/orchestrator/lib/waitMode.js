@@ -412,9 +412,6 @@ const files = (folder, id) => ({
   wait: path.join(folder, `${id}.wait`),
 });
 
-/** MERGE-REUSE-1: the file a run's gate-queue waits are credited to (lib/gateQueue.js creditWait, WAIT_CREDIT_ENV). */
-const creditFileOf = (folder, id) => files(folder, id).wait;
-
 /**
  * MERGE-REUSE-1 (owner 13.12): a run's hard cap in seconds: hardSec plus the time it waited in the gate queue
  * (creditSec), so the cap counts gate time, not time queued for the slot (BATCH-S19's merge was ended at 6300 s after
@@ -1215,7 +1212,6 @@ module.exports = {
   cacheTtlFrom,
   backgroundPays,
   stalledLine,
-  creditFileOf,
   capSec,
   capLeftMs,
   sleptMs,

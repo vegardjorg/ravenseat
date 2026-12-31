@@ -66,14 +66,6 @@ function settingForScript(script, setting) {
   return FAIL_CLOSED.includes(script) ? 'block' : setting === 'allow' ? 'allow' : DEFAULT;
 }
 
-/**
- * guards.onHookFailure for one guard script, from a config object (SEC-EASE-3A): the read guard always reads "block",
- * the push and write guards read the setting (settingOf). A guard's own internal-error and timer paths use this.
- */
-function settingFor(script, cfg) {
-  return settingForScript(script, settingOf(cfg));
-}
-
 /** Each guard hook in a hooks object ({ Event: [{ hooks: [...] }] }), with its script. */
 function* guardHooks(hooks) {
   for (const groups of Object.values(hooks ?? {}))
@@ -175,7 +167,6 @@ module.exports = {
   DEFAULT,
   scriptOf,
   settingOf,
-  settingFor,
   onFailureFor,
   wantFor,
   applyOnFailure,

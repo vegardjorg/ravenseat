@@ -3,7 +3,7 @@
 // the transcript format, the transcript paths, the hook events and their payload fields, the status line payload,
 // the cache lifetimes, the model ids, the environment variables, the CLI flags and the settings paths.
 //
-// FACTS (frozen list), SOURCES, factsByArea and factById.
+// FACTS (frozen list) and SOURCES.
 //
 // Why: Claude Code can rename a field or move a file in any release. Each fact says what the queue reads, when it was
 // last confirmed and where (public docs by URL, or observed in local transcripts, field names only), which files read
@@ -98,7 +98,7 @@ const FACTS = Object.freeze(
       source: 'observed',
       // W2b1 (2026-11-17, F1): entry().apiError reads both forms (form 'entry' and 'system'); what the new row's error
       // holds is not confirmed (only field names were seen), so a code, a status and a nested type are all read, and
-      // W3 must confirm it with a fixture. timeCost.apiErrorKind and usageLimit ask the adapter; before W2b1 the new
+      // W3 must confirm it with a fixture. timeCost and usageLimit ask the adapter; before W2b1 the new
       // form was not counted (timeCost) and was skipped when deciding a limit (usageLimit).
       readers: ['lib/clients/claude/entries.js'],
     },
@@ -286,14 +286,4 @@ const FACTS = Object.freeze(
   ].map((f) => Object.freeze({ confirmed: W1, ...f, readers: Object.freeze([...f.readers]) })),
 );
 
-/** The facts of one area, in list order. */
-function factsByArea(area) {
-  return FACTS.filter((f) => f.area === area);
-}
-
-/** One fact by id, or null. */
-function factById(id) {
-  return FACTS.find((f) => f.id === id) ?? null;
-}
-
-module.exports = { FACTS, SOURCES, factsByArea, factById };
+module.exports = { FACTS, SOURCES };

@@ -19,7 +19,7 @@
 // The memory <dataFolder>/rescue-pulse.json: { loop: { on_at, until, every_min, off_at? } | null }. The keys `stall`
 // and `offered` of the old offer are dropped on the next write.
 //
-// Used by: cli/rescuePulse.mjs, hook-after-compact.mjs (afterCompactOffer, now always null), hook-context.mjs (wiring).
+// Used by: cli/rescuePulse.mjs, hook-context.mjs (wiring).
 // Tested in: lib/__tests__/rescuePulse.test.ts.
 // =============================================================
 'use strict';
@@ -63,14 +63,6 @@ function writeMemory(folder, memory) {
   } catch {
     return false;
   }
-}
-
-/**
- * The after-compact text's stall offer, folded into the stuck sweep (GUARD-FOLD-B2): always null. Kept only so
- * hook-after-compact.mjs keeps working until its WIRE line removes the call.
- */
-function afterCompactOffer() {
-  return null;
 }
 
 // ---- The loop (rescue on|off|status) ---------------------------------------------------------------------------
@@ -150,7 +142,6 @@ module.exports = {
   setupFrom,
   readMemory,
   writeMemory,
-  afterCompactOffer,
   parseEvery,
   loopLines,
   markOn,

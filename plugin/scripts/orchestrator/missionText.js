@@ -24,7 +24,7 @@
 //                                (warn, or errors in refuse mode; TASKQ-MISSION-1); failurePaths(text) reads it
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
 //   sectionPointers(text, read)   appends "(line A–B)" after "file.md § N" and "file.md#heading"
-//   readFirstPaths(text, exists)  the existing repo paths a mission names, for the block at its top (readFirstBlock)
+//   readFirstItems(text, exists) the existing repo paths a mission names, for the block at its top (readFirstBlock)
 //   readFirstList(text, exists, o)  the same list with the task's links first, placed paths and private lines
 //                                (roadmap 0p2 B3), under the one cap; privateBlock(list) writes the private lines
 //   missionChecklist(task, o)    the 8-line checklist at the very end of every mission (U5): owned files, do-not list,
@@ -790,20 +790,6 @@ function splitQueueLines(text) {
   return { own: own.join('\n'), queue: queue.join('\n') };
 }
 
-/**
- * The paths named in a mission, for the read-first list: a "Read also" section first, then the rest of the mission
- * text in order, then (only if there is room) the queue's own lines (ownership, reads, done command, heading).
- * Deduplicated on the whole entry (path and suffix), capped at max, and only paths for which exists(path) is
- * true. The briefs and the catalog excerpt name no files to read (withoutGeneralText). Never throws for odd input.
- * @param {string} text the mission (the track block)
- * @param {(relPath: string) => boolean} exists is this repo-relative path an existing file in the repo
- * @param {number} [max]
- * @returns {string[]}
- */
-function readFirstPaths(text, exists, max = READ_FIRST_MAX) {
-  return readFirstItems(text, exists, max).map((x) => x.entry);
-}
-
 // A fix round's text (lib/logic/resume.js resumeBlock heading). Only a fix round gets the gate noise removed below.
 const FIX_ROUND_HEADING = /^## Fix round \d+ for /m;
 // The lines of a fix round that name the gate commands to rerun (lib/fixRound.js gateLines, resume.js fixWorkLines).
@@ -865,7 +851,16 @@ function findingFiles(findings, candidates = []) {
   return out;
 }
 
-/** readFirstPaths with the file of each entry kept ({ file, entry }), for readFirstList's placing. */
+/**
+ * The paths named in a mission, for the read-first list: a "Read also" section first, then the rest of the mission
+ * text in order, then (only if there is room) the queue's own lines (ownership, reads, done command, heading).
+ * Deduplicated on the whole entry (path and suffix), capped at max, and only paths for which exists(path) is
+ * true. The briefs and the catalog excerpt name no files to read (withoutGeneralText). Never throws for odd input.
+ * @param {string} text the mission (the track block)
+ * @param {(relPath: string) => boolean} exists is this repo-relative path an existing file in the repo
+ * @param {number} [max]
+ * @returns {{ file: string, entry: string }[]} the file of each entry is for readFirstList's placing
+ */
 function readFirstItems(text, exists, max = READ_FIRST_MAX) {
   const seen = new Set();
   const known = new Map();
@@ -901,13 +896,13 @@ const LINE_RANGE_END = /:\d+(?:-\d+)?$/;
  *
  * Order, under ONE cap (max, READ_FIRST_MAX): first the task's links (`links`, already in read-first form, made by
  * the orchestrator from the plan entry and the task's `sources`: lib/taskLinks.js missionLines), then the private
- * links (`privateLinks`, one label each, never a path to open), then the mission's own paths in readFirstPaths order.
+ * links (`privateLinks`, one label each, never a path to open), then the mission's own paths in readFirstItems order.
  *
  * Each mission path is placed with `place(file)`: it returns the path to write (the same repo-relative path, or the
  * absolute path when the agent's worktree will not have the file), or null for a private file, which then becomes a
  * private line instead. A mission path already read whole by a link is left out, as is an exact duplicate.
  *
- * With no links and the default placing this is exactly readFirstPaths (a task without links keeps its mission
+ * With no links and the default placing this is exactly readFirstItems (a task without links keeps its mission
  * byte for byte). Pure: the caller does the I/O (exists, place). Never throws for odd input; a place that throws
  * keeps the path as it is.
  * @param {string} text the mission (the track block)
@@ -1055,7 +1050,7 @@ function privateBlock(list) {
 }
 
 /**
- * An exists function for readFirstPaths: true only for a file that, after resolving symlinks, lies inside one of the
+ * An exists function for readFirstItems: true only for a file that, after resolving symlinks, lies inside one of the
  * roots (this tree first, then the main tree). An absolute path or a ".." escape is false. The only I/O in this file,
  * and only when the caller uses it (fs can be replaced in tests).
  * @param {string[]} roots
@@ -1309,7 +1304,7 @@ module.exports = {
   toolCatalog,
   READ_FIRST_MAX,
   READ_FIRST_HEADING,
-  readFirstPaths,
+  readFirstItems,
   findingFiles,
   withoutGateNoise,
   readFirstList,

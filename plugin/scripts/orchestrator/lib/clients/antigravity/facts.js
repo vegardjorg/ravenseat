@@ -4,11 +4,9 @@
 //
 // Checked: CLI_FLAGS against `agy --help` of agy 1.6.1 on 2026-12-19 (AGW-2, AGW-3); every flag there is in the help.
 // TOOLS against the tools agy 1.6.1 declares (AGW-3 hand run, 2026-12-19) and the ones a run of 1.6.4 named (2026-12-27).
-// WAKE.finishedCommand: seen in runs of 1.6.4 (SELF-AGY-1, 2026-12-27).
 // TO BE CHECKED: HOOK_EVENTS, MODELS, WORKSPACE_MODES and PLUGIN_LAYOUT. `agy --help` does not list them, so
 // they still come from the docs only; check them against a running Antigravity (AGW-3, open questions A1-A5 in
 // plans/antigravity-orchestrator-build-plan-2026-12-07.md) before anything is registered or installed.
-// The web docs were read again on 2026-12-24 (they describe CLI 1.6.3) for HOOK_RULES and WAKE.
 //
 // Source: plans/orchestrator-hosts-docs-2026-12-24.md, plans/antigravity-orchestrator-research-2026-12-07.md and the prototype in plans/antigravity-adapter-prototype/
 // (facts.js, 2026-12-07), which read Antigravity's built-in docs and the web docs listed in SOURCE. The URLs are
@@ -44,19 +42,6 @@ const SOURCE = Object.freeze({
 
 /** The hook events Antigravity documents (no PreCompact, no SubagentStart: see the build plan, B3). */
 const HOOK_EVENTS = Object.freeze(['SessionStart', 'PreToolUse', 'PostToolUse', 'PreInvocation', 'PostInvocation', 'Stop']);
-
-/**
- * What the hooks doc says about a hook (web docs, 2026-12-24; the doc agy 1.6.2 ships does not name rootConversationId).
- * Hooks fail open: a crash, another exit code or a time-out lets the tool run, so ./bridge.cjs answers every error with a
- * deny and exit 0. In a subagent, rootConversationId is the ID of the top-level conversation it belongs to.
- */
-const HOOK_RULES = Object.freeze({ failOpen: true, defaultTimeoutSec: 30, subagentField: 'rootConversationId', compactionEvent: null });
-
-/**
- * What wakes an idle conversation: a timer from the schedule tool and a message (a subagent that finishes), both from the web
- * docs (2026-12-24, not tried in a run), and a finished background command (seen 1 to 3 seconds after it ended, 2026-12-27).
- */
-const WAKE = Object.freeze({ timer: true, message: true, finishedCommand: true });
 
 /**
  * A command's end is the end of everything it started, a detached process too: run_command ends the whole process group
@@ -123,12 +108,6 @@ const CLI_FLAGS = Object.freeze({
 });
 
 /**
- * Flags `agy --help` also lists (AGW-2, 2026-12-19) that the queue never passes: the print timeout, and the terminal
- * restrictions, which a builder does not have. Facts only, kept out of CLI_FLAGS so no dispatch can pick one up.
- */
-const CLI_FLAGS_NOT_USED = Object.freeze(['--print-timeout', '--sandbox']);
-
-/**
  * What a failed run's own words say, in the order they are tried: the reason, and the texts that mean it. Not seen in a
  * run: no agy that was signed out or had no quota left is recorded, so these are the words Google's services use for it.
  */
@@ -148,4 +127,4 @@ const PLUGIN_LAYOUT = Object.freeze({
   maxRuleBytes: 24000,
 });
 
-module.exports = { SOURCE, HOOK_EVENTS, HOOK_RULES, WAKE, RUNS_END_WITH_COMMAND, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS, CLI_FLAGS_NOT_USED, FAILURES, PLUGIN_LAYOUT };
+module.exports = { SOURCE, HOOK_EVENTS, RUNS_END_WITH_COMMAND, TOOLS, READ_ONLY_SUBAGENT_TOOLS, MODELS, WORKSPACE_MODES, CLI_FLAGS,FAILURES, PLUGIN_LAYOUT };

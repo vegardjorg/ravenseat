@@ -454,11 +454,6 @@ function isFolderEntry(s, list) {
   });
 }
 
-/** OWN-ADDQ: the id of a task's ownership question (the same id receive's OWNER line and lib/questionActions.js use). */
-const filesQuestionId = (id) => `Q-${id}-FILES`;
-/** OWN-ADDQ: the two options; the first carries the action that adds the files. */
-const FILES_CHOICES = Object.freeze(['Add the files', 'Leave them out']);
-
 /**
  * OWN-ADDQ: the protected paths the title, mission or done_when names that the task does not own, share, patch or read,
  * in canonical repo-relative form (at most questionActions.ACTION_MAX_FILES). The same reading as PS-1 (missionPaths:
@@ -523,20 +518,6 @@ function splitNotFiles(paths, exists = () => false) {
   const out = { files: [], words: [] };
   for (const p of paths ?? []) (notAFile(p, exists) ? out.words : out.files).push(p);
   return out;
-}
-
-/**
- * GRANT-FILTER-1: the named protected files that still need the owner (lib/grantDecision.js decides `ask`), for the
- * start and fill question. A file the decision grants is the track's to add (edit --add-files grants it, logged); a
- * refused one (a hotspot, another active task's file) never becomes a question. Pure.
- * @param {object} task
- * @param {string[]} files protectedNamedPaths
- * @param {{ config?: object, tasks?: object[], isHotspot?: (p: string) => boolean }} o
- * @returns {string[]}
- */
-function filesNeedingOwner(task, files, { config = {}, tasks = [], isHotspot } = {}) {
-  const GD = require('./grantDecision.js');
-  return GD.splitNamed(task, files, { config, tasks, isHotspot, protectedPaths: config?.protectedPaths }).ask;
 }
 
 /**
@@ -717,65 +698,6 @@ function forbiddenPaths(task, files, { strict = false } = {}) {
     if (hits.some((x) => x.ban) && hits.every((x) => x.ban || x.describes)) out.push(f);
   }
   return out;
-}
-
-/**
- * OWN-ADDQ: the owner question for the protected paths a task names without owning them, ready for setQuestion
- * (the card: text, category, context, if_yes, if_no, recommendation, choices) plus the `actions` cli/owner.mjs writes
- * (option 1 adds the files, so resolve --choice 1 --by owner applies it). Null when `files` is empty. Pure.
- * M1: when the task text names any of the files only in a sentence that forbids a change (forbiddenPaths), the
- * recommendation is "Leave them out" and the context says which; option 1 still carries the add action.
- * @param {object} task `mission` is the text (the caller reads a mission file first)
- * @returns {{ id: string, question: object, actions: object, forbidden: string[] } | null}
- */
-function filesQuestion(task, files) {
-  if (!task?.id || !files?.length) return null;
-  const id = task.id;
-  const list = files.join(', ');
-  const forbidden = forbiddenPaths(task, files, { strict: true });
-  const adds = `${id} owns them and can start; the answer adds them, no second command.`;
-  const leaves = `They stay unowned and ${id} starts without them; the merge stops on any change there.`;
-  const why = forbidden.length
-    ? ` The mission names ${forbidden.join(', ')} only in a sentence that forbids changing ${forbidden.length === 1 ? 'it' : 'them'}, so the recommendation is to leave them out.`
-    : '';
-  return {
-    id: filesQuestionId(id),
-    question: {
-      type: 'question',
-      text: `Add ${files.length} protected path(s) to ${id}'s owned_files: ${list}?`,
-      category: 'technical',
-      context: `${id}'s title or mission names them and it does not own them, so the track would refuse them or the merge would stop on them. ${id} waits for this answer.${why}`,
-      if_yes: forbidden.length ? leaves : adds,
-      if_no: forbidden.length ? adds : leaves,
-      recommendation: forbidden.length ? FILES_CHOICES[1] : FILES_CHOICES[0],
-      choices: [...FILES_CHOICES],
-    },
-    actions: { [FILES_CHOICES[0]]: { task: id, addFiles: [...files] } },
-    forbidden,
-  };
-}
-
-/** OWN-ADDQ: the ready `question` command for a filesQuestion result (the card, and --action on option 1). */
-function filesQuestionCommandFor(fq, { ravenseat = 'ravenseat' } = {}) {
-  const q = fq.question;
-  const quote = (v) => `"${String(v).replace(/"/g, "'")}"`;
-  const act = fq.actions[FILES_CHOICES[0]];
-  return (
-    `${ravenseat} question ${fq.id} --text ${quote(q.text)} --category ${q.category} --context ${quote(q.context)} ` +
-    `--if-yes ${quote(q.if_yes)} --if-no ${quote(q.if_no)} --recommendation ${quote(q.recommendation)} ` +
-    `${q.choices.map((c) => `--choice ${quote(c)}`).join(' ')} --action "1=${act.task}:${act.addFiles.join(',')}"`
-  );
-}
-
-/**
- * OWN-ADDQ: the line for a task about to start that names protected paths it does not own and has no ownership
- * question yet (none on waiting_on): the ready `question` command with the action, or null.
- */
-function filesQuestionLine(task, files, { ravenseat = 'ravenseat' } = {}) {
-  if (!task?.id || !files?.length) return null;
-  if ((task.waiting_on ?? []).includes(filesQuestionId(task.id))) return null;
-  const cmd = filesQuestionCommandFor(filesQuestion(task, files), { ravenseat });
-  return `OWNER QUESTION (one answer applies it): ${task.id} names protected path(s) it does not own: ${files.join(', ')}. ${cmd}`;
 }
 
 /** PS-2: the line for a K, D or D+ task with no owned_files, or null. */
@@ -1761,17 +1683,11 @@ module.exports = {
   ownershipProseLine,
   ownershipProseErrors,
   missionPathLine,
-  filesQuestionId,
-  FILES_CHOICES,
   protectedNamedPaths,
   notAFile,
   splitNotFiles,
-  filesNeedingOwner,
   forbiddenPaths,
   banSentences,
-  filesQuestion,
-  filesQuestionCommandFor,
-  filesQuestionLine,
   emptyOwnershipLine,
   sizeNotSet,
   sizeNotSetLine,

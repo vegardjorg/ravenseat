@@ -707,9 +707,6 @@ function afterDefer({ changed, queue, seen, found = [], heldIds = new Set(), rea
   };
 }
 
-/** The final states of an automatic receive entry; 'started' is the only state that is not final. */
-const RECEIVE_FINAL = Object.freeze(['completed', 'failed', 'lost']);
-
 /**
  * receiveRecord.mjs's own lines at the end of a receive: the agent lines (each adapter knows its own, HN-4:
  * isDispatchLine, with its dispatchHeader above them when it has one) and the no-review line.
@@ -1068,7 +1065,6 @@ module.exports = {
   ONE_PER_PULSE,
   freshQueue,
   afterDefer,
-  RECEIVE_FINAL,
   liftReceiveLines,
   receiveFinish,
 };
