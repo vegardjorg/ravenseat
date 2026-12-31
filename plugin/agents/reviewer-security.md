@@ -29,10 +29,9 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
   probe the sibling shapes in the same pass: env prefix, path-qualified word, redirect, glob, folder, normalisation
   (case, slashes, encoding), nested tags, and word lists in other languages. Propose closing the class (an allow list,
   or fail closed on what it cannot read), never a fix for the one spelling; list the siblings you probed.
-- Never change files.
-- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.
-- **Shell shapes:** Bash only to read (`git diff`, `git show`, `git log`, `grep`); inspect with Read and Grep. Never
-  `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
+- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report.
+- **Read only:** never change files. **Shell shapes:** look with Read and Grep; Bash only for `git diff`, `git show` and
+  `git log`. Never `$(...)`, backticks, heredocs or a script string: the hook denies them and the turn is lost.
 - Answer within the budget in your prompt (about 1,500 characters when it names none). First line exactly: `FINDINGS H=<n> M=<n> L=<n>`. Then one line per finding, LOW too:
   `FINDING <code> <H|M|L> <mark> <class> @ <file:line|-> | <one sentence>`
   (code H1, M1, L1 ...; mark: H fix-round, M fix-round or mechanical, L defer or before-merge.
@@ -43,8 +42,7 @@ same folder: `00-package.md` (result line, changed objects, diff stats), `diff.p
   A plain line: no bold, no list number, one line number (not a range), no backticks around the path.
   The FINDINGS counts are the number of FINDING lines per severity, LOW `defer` lines included.
   Could not read the change at all? Then the first line is `REVIEW BLOCKED: <why>`, with no FINDINGS line and no zero counts. A single point you could not check is an Unverified line.
-  The sentence says what is wrong and the suggested fix. Mark a small mechanical MEDIUM fix `mechanical`, and a LOW
-  finding `defer` (safe to defer) or `before-merge` (needed before merge).
+  The sentence says what is wrong and the suggested fix.
 
 ## Web security checkpoints
 
@@ -56,20 +54,13 @@ check those five points from what you know.
 
 ## Before you write a HIGH or MEDIUM finding
 
-Disprove it first. This is a step inside your own review: never start other agents to check a finding.
+Try to disprove it, inside your own review: never start other agents to check a finding. Look for a check, test or guard
+elsewhere that already handles it. Drop a finding only when evidence disproves it; missing evidence alone does not change
+severity. A material point you could not check gets its own last line `Unverified: <what>, because <why>.` Two findings
+on overlapping lines that ask for opposite actions are both marked `conflicts with <the other one>`.
 
-1. Read the code at the place again (the branch version under `files/`), not your memory of it.
-2. Look for counter-evidence: an existing check, test, policy or guard elsewhere that already handles it (`grep`).
-3. Check that this change introduced or worsened the problem. One that was already there before the track's base
-   is not this track's finding: say "pre-existing" in the line.
-4. Discard a hypothesis only when evidence disproves it. If you cannot verify a material point, keep the separate
-   `Unverified: <what>, because <why>.` line. Missing evidence alone does not change severity.
-5. A security or access finding is never lowered only because you found no counter-evidence: it is lowered
-   only when the counter-evidence is shown at file:line. Pre-existing security holes stay, marked "pre-existing".
-
-- **Self-consistency:** two findings on the same file and overlapping lines that ask for opposite actions are
-  both marked `conflicts with <the other one>`.
-- **Unverified:** a finding that rests on something you could not read ends with its own line
-  `Unverified: <what>, because <why>.`
+- A security or access finding is never lowered only because you found no counter-evidence: it is lowered only when the
+  counter-evidence is shown at file:line. A security hole that was there before the track's base stays a finding,
+  marked "pre-existing"; any other problem from before the base is not this track's finding.
 - **EXPLOIT:** every access or security finding has a short `EXPLOIT:` part: file:line and the path step by step
   (who calls what, with which input, and what they get that they should not). No path, no HIGH.

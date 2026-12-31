@@ -92,19 +92,11 @@
     );
   }
 
-  /**
-   * UXD-6: with plans.legal off (the board's module switch) the plan shows no legal text, so the entry is read as if
-   * it had no legal points: no "open legal point" note and no legal warning before adding to the queue.
-   */
-  const legalOff = () => window.QueueFeatures?.on?.('plans.legal') === false;
-  const noLegal = (p) => (legalOff() && p ? { ...p, legal_open: 0, legal: null } : p);
-  const notes = (p) => V.planNotes(noLegal(p));
-
   /** The muted line: the status in words, the area (or project when no areas exist), the next step and the warnings. */
   function cardLine(p, d) {
     const s = V.planStatus(p);
     const place = V.areaTitle(p, d.modules ?? []) || p.project || null;
-    return [s.text, place, s.next, ...notes(p)].filter(Boolean).join(' · ');
+    return [s.text, place, s.next, ...V.planNotes(p)].filter(Boolean).join(' · ');
   }
 
   /**
@@ -248,6 +240,15 @@
     return text ? h.el('p', { class: 'roadmap-doc-status', role: 'status', text }) : null;
   }
 
+  /** The Clear search and Clear filter buttons, each only when it applies (null otherwise). */
+  function clearButtons(h, t) {
+    const button = (text, rest) => h.el('button', { type: 'button', class: 'button button-outline', text, ...rest });
+    return [
+      t.search ? button('Clear search', { 'data-focus': 'search', onclick: () => h.use({ search: '' }) }) : null,
+      V.countFilters(t.filter) ? button('Clear filter', { onclick: () => h.use({ filter: V.emptyFilter() }) }) : null,
+    ];
+  }
+
   /** The empty states: no register, or nothing matches (names the search and offers to clear it). */
   function empty(h, d) {
     const t = h.state();
@@ -277,23 +278,7 @@
       h.el(
         'div',
         { class: 'roadmap-empty-actions' },
-        t.search
-          ? h.el('button', {
-              type: 'button',
-              class: 'button button-outline',
-              text: 'Clear search',
-              'data-focus': 'search',
-              onclick: () => h.use({ search: '' }),
-            })
-          : null,
-        n
-          ? h.el('button', {
-              type: 'button',
-              class: 'button button-outline',
-              text: 'Clear filter',
-              onclick: () => h.use({ filter: V.emptyFilter() }),
-            })
-          : null,
+        ...clearButtons(h, t),
       ),
     );
   }
@@ -343,7 +328,6 @@
     const openInbox = () => (h.openInbox ? h.openInbox(inboxFilter) : h.use({ surface: 'inbox', entry: null }));
     if (!sections.length) {
       if (inboxOnly > 0 && !h.docSearch?.()?.busy) {
-        const n = V.countFilters(t.filter);
         wrap.append(
           h.el(
             'div',
@@ -363,23 +347,7 @@
                 text: `Open Inbox (${inboxOnly})`,
                 onclick: openInbox,
               }),
-              t.search
-                ? h.el('button', {
-                    type: 'button',
-                    class: 'button button-outline',
-                    text: 'Clear search',
-                    'data-focus': 'search',
-                    onclick: () => h.use({ search: '' }),
-                  })
-                : null,
-              n
-                ? h.el('button', {
-                    type: 'button',
-                    class: 'button button-outline',
-                    text: 'Clear filter',
-                    onclick: () => h.use({ filter: V.emptyFilter() }),
-                  })
-                : null,
+              ...clearButtons(h, t),
             ),
           ),
         );
@@ -415,7 +383,7 @@
 
   function head(h, p) {
     const s = V.planStatus(p);
-    const noteList = notes(p);
+    const noteList = V.planNotes(p);
     return h.el(
       'div',
       { class: 'plans-page-head' },
@@ -472,7 +440,7 @@
    * a second way, never the main action.
    */
   function actions(h, d, p) {
-    const prep = V.prepare(noLegal(p), d);
+    const prep = V.prepare(p, d);
     const step = V.planToTasks(p, d);
     return h.el(
       'div',
@@ -569,21 +537,17 @@
   }
 
   /**
-   * Open owner questions and legal points, only when there are any. The legal points only with plans.legal on
-   * (UXD-6); the questions are answered in the app's one Decisions room (the link under them).
+   * Open owner questions, only when there are any; they are answered in the app's one Decisions room (the link under
+   * them).
    */
   function questions(h, d, p) {
-    const open = (p.ownerQuestions ?? []).filter((q) => !q.resolved).length;
-    const legal = p.legal_open && h.legalOn?.() !== false ? p.legal_open : 0;
-    if (!open && !legal) return null;
-    const title = legal ? 'Questions and legal points' : 'Questions';
+    if (!(p.ownerQuestions ?? []).some((q) => !q.resolved)) return null;
     return h.el(
       'section',
-      { class: 'plans-page-questions', 'aria-label': title },
-      h.el('h3', { text: title }),
-      open ? h.tabContent('decisions', p, d) : null,
-      open ? (h.decisionsLink?.() ?? null) : null,
-      legal ? h.tabContent('legal', p, d) : null,
+      { class: 'plans-page-questions', 'aria-label': 'Questions' },
+      h.el('h3', { text: 'Questions' }),
+      h.tabContent('decisions', p, d),
+      h.decisionsLink?.() ?? null,
     );
   }
 

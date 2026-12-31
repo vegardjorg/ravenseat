@@ -534,7 +534,7 @@ The **Issues** tab shows while a source of issues is on; until then the page is 
 
 The toolbar has the same **Filter** and **Sort** menus as the Tasks room, on the Roadmap and on Plan entries. The
 Filter button says what is in use ("Filter", "Filter · 2", "Filter · Inbox"); its menu has **Clear all**, **Preset
-views** (Waiting on you, Inbox, Being built, Ready to become tasks, Before prod, Security, Stale, Dropped by
+views** (Waiting on you, Inbox, Being built, Ready to become tasks, Security, Stale, Dropped by
 Claude), **Saved** (your own filters, with **Delete** and **Save current as…**, kept in this browser; views saved in
 the old left column carry over), then the sections with counts (Horizon, Area, Priority and the rest, Has tasks)
 and **Clear all** again (the filter and the search). **Sort** offers Roadmap order (the default), Recently changed, Recently added, Deadline, Title and
@@ -562,7 +562,7 @@ stay on one line and scroll sideways inside their row.
 From plan to tasks: a plan with tasks has **See tasks**, which opens the Queue with `plan:<id>` in its search (the
 search takes `plan:<id>` next to plain words; clear the search to see all cards again). A shaped plan (maturity
 ready) without tasks has **Turn into tasks**: it adds nothing itself, but says that Claude splits the plan into queue
-tasks and gives the `/add-to-queue` line to copy, with the checks before packing (open questions, legal points). A plan
+tasks and gives the `/add-to-queue` line to copy, with the checks before packing (open questions). A plan
 that is not shaped yet says so under Tasks. When a task of the plan sits in a focus step, the tasks say **In focus
 through step Tn**.
 
@@ -574,8 +574,7 @@ and neutral for Later (never red, which means an error), the same colors as in t
 dependencies of Plan entries. **Details** under each card lists every group with its word
 and count; a click on the card opens Plan entries filtered on the area. **Plan entries** shows the entries as a list (the Priority map, Tree map and Dependencies
 are under Tools), with the toolbar's search, Filter, Sort and **Clean up plans** ([below](#clean-up-plans-and-add-to-queue); no left filter column) and the details of the selected entry, and **Open the plan page** for the reading
-view of the same entry. **Documents and agreements**, **Legal** and **Launch**
-show the documents, the legal points and what stands between the plan and launch. Owner questions are in the Decisions room.
+view of the same entry. Owner questions are in the Decisions room.
 
 <p align="center"><img src="../../assets/screenshots/light-32-plan-entries.jpg" alt="Plan entries with the details of the selected entry: priority, maturity and the start line" width="800"></p>
 
@@ -1017,7 +1016,6 @@ hides what is off:
 | Key | Default | Hides when off |
 |---|---|---|
 | `plans` | on | The Plans button (and the room; a `?room=plans` link falls back to Queue) |
-| `plans.legal`, `plans.launch`, `plans.documents` | off | The Legal, Launch and Documents and agreements surfaces in Plans, with their counters (an old link shows the Overview) |
 | `focus` | on (off in Lite mode) | The Focus tab |
 | `statistics` | on | The Statistics tab |
 | `plugins` | on | The Plugins tab. Off hides only the tab: plugins that are on still run |

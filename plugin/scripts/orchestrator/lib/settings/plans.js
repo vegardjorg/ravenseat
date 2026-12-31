@@ -23,15 +23,6 @@ const ROWS = Object.freeze([
     'The Focus tab on the board, with the focus steps and their tasks. On in full mode. Off in lite, which has no ' +
     'focus steps, so the tab would stay empty. The ravenseat focus command works either way.',
     { defaultByMode: { lite: false, full: true } }),
-  row('features.plans.legal', 'plans', 'onoff', 'Legal surface',
-    'The Legal surface in Plans, with the legal points of the plan register. Off by default: turn it on when the ' +
-    'project keeps legal points. It shows only while features.plans is on.', { fullWhy: WHY_PLANS }),
-  row('features.plans.launch', 'plans', 'onoff', 'Launch surface',
-    'The Launch surface in Plans, with what stands between the plan and launch. Off by default; it shows only while ' +
-    'features.plans is on.', { fullWhy: WHY_PLANS }),
-  row('features.plans.documents', 'plans', 'onoff', 'Documents surface',
-    'The Documents and agreements surface in Plans, with the documents the plan register tracks. Off by default; it ' +
-    'shows only while features.plans is on.', { fullWhy: WHY_PLANS }),
   // P7 (plans-tab-ux-review-2026-11-19.md section 8, owner answer 5 "as recommended"). Sorting costs tokens, so it is
   // not automatic by default.
   // Friction: on-request means a captured idea waits until someone runs /plans inbox (the INBOX line in the pulse and
@@ -91,12 +82,6 @@ const ROWS = Object.freeze([
     'that have no area yet. Empty = no suggestions. The old name projectModuleSuggestion still works.', { fullWhy: WHY_PLANS }),
   row('priorityRules', 'plans', 'object', 'Priority rules',
     'The priority rules in the plan register. Empty = the generic default rules.', { fullWhy: WHY_PLANS }),
-  row('documents.vendors', 'plans', 'list', 'Vendors',
-    'Vendors and subprocessors checked against documents. Empty = off.', { fullWhy: WHY_PLANS }),
-  row('documents.secretsManifest', 'plans', 'text', 'Vendors in use',
-    'A file listing the vendors actually in use. Empty = no filtering.', { edit: 'file', fullWhy: WHY_PLANS }),
-  row('documents.vendorSwitches', 'plans', 'list', 'Planned vendor switches',
-    'Planned switches from one vendor to another.', { fullWhy: WHY_PLANS }),
   row('documentFolders', 'plans', 'list', 'Document folders',
     'The folders the plan register looks for documents in.', { fullWhy: WHY_PLANS }),
   row('indexFile', 'plans', 'text', 'Document index',

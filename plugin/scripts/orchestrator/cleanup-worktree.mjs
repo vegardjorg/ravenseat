@@ -133,33 +133,11 @@ export function mainTree(cwd = process.cwd()) {
   return path.dirname(path.resolve(cwd, r.out));
 }
 
-/** `git worktree list --porcelain` as objects: { path, head, branch, locked, detached, prunable }. */
+/** `git worktree list --porcelain` as objects (lib/tidy.js parseWorktrees); throws when git fails. */
 export function worktreeList(main) {
   const r = git(['worktree', 'list', '--porcelain'], main);
   if (!r.ok) throw new Error(`git worktree list failed: ${r.error}`);
-  const out = [];
-  let cur = null;
-  for (const l of r.out.split(/\r?\n/)) {
-    if (l.startsWith('worktree ')) {
-      cur = {
-        path: path.resolve(l.slice(9)),
-        head: null,
-        branch: null,
-        locked: false,
-        detached: false,
-        prunable: false,
-      };
-      out.push(cur);
-    } else if (!cur) continue;
-    else if (l.startsWith('HEAD ')) cur.head = l.slice(5);
-    else if (l.startsWith('branch ')) cur.branch = l.slice(7).replace(/^refs\/heads\//, '');
-    else if (l === 'detached') cur.detached = true;
-    else if (l === 'locked' || l.startsWith('locked ')) {
-      cur.locked = true;
-      cur.lockReason = l.slice(7);
-    } else if (l === 'prunable' || l.startsWith('prunable ')) cur.prunable = true;
-  }
-  return out;
+  return T.parseWorktrees(r.out);
 }
 
 /** The active tasks from <dataFolder>/queue.json for the agent-lock rule; a missing or broken file means none. */
@@ -310,14 +288,6 @@ export function findOutLinks(root, { allow = [] } = {}) {
   return { out, unreadable };
 }
 
-function gitdirFor(wt) {
-  try {
-    const m = fs.readFileSync(path.join(wt, '.git'), 'utf8').match(/^gitdir:\s*(.+)$/m);
-    return m ? path.resolve(wt, m[1].trim()) : null;
-  } catch {
-    return null;
-  }
-}
 /**
  * Changed within the minimum age? B7-TIDY-SWEEP-SAFE: the one rule of lib/tidy.js lastChangedMs (TIDY-STALE-1):
  * HEAD/logs/HEAD and the newest FILE outside .git and the shared links, never a folder's own mtime. The old rule here
@@ -550,7 +520,7 @@ function unregisteredRefusal(filePath, main) {
   }
   if (st?.isDirectory()) return 'its .git is a folder, so it is a repository of its own; check it and move it by hand';
   if (st) {
-    const gd = gitdirFor(filePath);
+    const gd = T.gitdirOf(filePath);
     if (!gd || fs.existsSync(gd))
       return `its .git points to a gitdir that exists, so it may be a live worktree: ${REPAIR}`;
   }

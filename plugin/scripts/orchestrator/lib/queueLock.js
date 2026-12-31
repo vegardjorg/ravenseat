@@ -57,6 +57,8 @@ const os = require('node:os');
 const path = require('node:path');
 const PI = require('./pidIdentity.js');
 const { RETRY_CODES } = require('./stateFile.js');
+// The JSON in a token's text, or null while it is being written or when it is broken.
+const { parseJson: parseOwner } = require('./smallHelpers.js');
 
 /** A lock whose holder cannot be asked (other host, no readable owner) is stale after this long. */
 const STALE_AGE_MS = 60_000;
@@ -163,15 +165,6 @@ function readText(file) {
       readBudgetMs -= w;
       IO.sleep(w);
     }
-  }
-}
-
-/** The JSON in a token's text, or null while it is being written or when it is broken. */
-function parseOwner(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
   }
 }
 

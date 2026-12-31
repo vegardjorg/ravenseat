@@ -724,13 +724,7 @@
             sk.field.priority === 'now'
               ? fieldEl(h, sk, 'category', 'Category in Now', {
                   tag: 'select',
-                  // UXD-6: "before prod" only with plans.launch on
-                  option: [
-                    ['', 'Select category'],
-                    ...Object.entries(V.CATEGORY).filter(
-                      ([k]) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false,
-                    ),
-                  ],
+                  option: [['', 'Select category'], ...V.shownCategories().map((k) => [k, V.CATEGORY[k]])],
                 })
               : null,
             fieldEl(h, sk, 'reason', 'Reason (optional)', {

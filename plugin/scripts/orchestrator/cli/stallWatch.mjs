@@ -19,6 +19,7 @@ import { a, CLI, CONFIG, FOLDER, HERE, MAIN_TREE, read, readCursor, require } fr
 
 const SW = require('./lib/stallWatch.js');
 const DA = require('./lib/dialogAlert.js');
+const { orNull } = require('./lib/smallHelpers.js');
 
 /** The exit code of a usage error (as pulse-check's own). */
 const EXIT_USAGE = 2;
@@ -54,13 +55,7 @@ export function parseStaleArgs(args) {
 }
 
 /** The watch's memory, or null. */
-function readWatch(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
+const readWatch = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 
 /** The alert: notify.command (exec form, no shell, the text last) when set and notify is not off. Says what it did. */
 function sendAlert(text) {

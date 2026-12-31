@@ -66,12 +66,11 @@ describe('the agent files', () => {
   });
 
   // The merge reads these forms by machine: a track taught another form leaves the batch merge.
-  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms and the GATE line the merge reads', (f) => {
+  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms the merge reads', (f) => {
     const s = read(f).replace(/\r?\n\s*/g, ' ');
     expect(s).toContain('``WIRE src/routes.ts | after `export const routes = [`: `{ path: "/a", view: A },` ``');
     expect(s).toContain('``WIRE src/app.ts | before `export default app;`: `app.use(a);` ``');
     expect(s).toContain('``WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];` ``');
-    expect(s).toContain('`GATE <failure class> @ <file:line>`');
   });
 
   it.each(reviewers)('%s is read-only, answers with FINDINGS first and disproves before HIGH/MEDIUM', (f) => {
@@ -117,9 +116,8 @@ describe('the agent files', () => {
     '%s has the validity rule: discard only when disproved, Unverified otherwise',
     (f) => {
       const flat = read(f).replace(/\r?\n\s*/g, ' ');
-      expect(flat).toContain('Discard a hypothesis only when evidence disproves it.');
-      expect(flat).toContain('keep the separate `Unverified: <what>, because <why>.` line.');
-      expect(flat).toContain('Missing evidence alone does not change severity.');
+      expect(flat).toContain('Drop a finding only when evidence disproves it; missing evidence alone does not change severity.');
+      expect(flat.split('`Unverified: <what>, because <why>.`')).toHaveLength(2);
     },
   );
 

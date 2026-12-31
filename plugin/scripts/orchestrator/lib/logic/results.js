@@ -906,7 +906,7 @@ function reviewerPrompt({ o, type, folder, delta = null, classes = null, door = 
     `You are ${type} for track ${o.id} (class ${o.class}, branch ${o.branch ?? queueBranch(o.id)}) in the work queue.`,
     `Read the review package: ${folder}${sep}00-package.md first, then diff-index.md and only the diffs${sep} files you need (diff.patch when there is no index), and the files under files${sep} (full version from the`,
     "branch), and the track's answer and report when they are there. Look things up in the rest of the repo only for a concrete",
-    `question, with grep -n and excerpts. At most approx. ${type === 'reviewer-light' ? 15 : 40} turns; rather leave the question open in the report.`,
+    `question, with Grep and excerpts. At most approx. ${type === 'reviewer-light' ? 15 : 40} turns; rather leave the question open in the report.`,
     `${worktree ? `The track's worktree: ${worktree} (read it, change nothing there).` : "The track's worktree is gone: read the branch with git show."} Never run git checkout or git switch in the main folder.`,
     `Your answer is at most approx. ${budget.toLocaleString('en-US')} characters. Do not repeat the package.`,
     // The finding format (lib/findingLine.js): the counts line, then one FINDING line per finding with a class id. Once

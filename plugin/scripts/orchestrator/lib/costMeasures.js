@@ -43,6 +43,7 @@
 'use strict';
 
 const TK = require('./timeCost.js');
+const { median } = require('./smallHelpers.js');
 
 /** The baseline window (days), the minimum agents per type before a median is trusted, and the warning factor. */
 const BASELINE_DAYS = 14;
@@ -59,14 +60,6 @@ const METRICS = ['output', 'thinking'];
 const round1 = (x) => Math.round(x * 10) / 10;
 const round2 = (x) => Math.round(x * 100) / 100;
 const num = (x) => (x != null && Number.isFinite(Number(x)) ? Number(x) : null);
-
-/** Median of the numbers (null for an empty list). */
-function median(xs) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
 
 /** 12345 -> "12,345" (fixed locale, so the output does not depend on the machine). */
 const fmt = (x) => Math.round(Number(x)).toLocaleString('en-US');

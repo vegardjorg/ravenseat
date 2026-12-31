@@ -74,7 +74,8 @@ function setup(push: Cfg = { mode: 'per-merge' }) {
   const repo = path.join(dir, 'repo');
   const bare = path.join(dir, 'remote.git');
   const folder = path.join(dir, 'data');
-  git(repo, ['remote', 'set-url', 'origin', bare]);
+  const config = path.join(repo, '.git', 'config');
+  fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(path.basename(templateDir()), path.basename(dir)));
   const cfg: Cfg = { baseBranch: 'develop', remote: 'origin', push };
   let n = 0;
   const commit = (name = `f${++n}.txt`, write = true) => {

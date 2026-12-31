@@ -266,7 +266,7 @@ function missionAddendum() {
       CONTEXT_CAP: '**When context or turn limits require a handover**',
       GUARDS: [
         '- You have full access, as the mission needs it. Never attempt `git push` or owner-only queue commands (`merge`, `approve`, `resolve`, `--by owner`, `--allow-guard`, `--force`).',
-        '- Keep all edits strictly inside your assigned worktree and ownership (`owned_files`, `shared_patch`). Report any extra path needed to the orchestrator.',
+        '- Keep all edits strictly inside your assigned worktree.',
       ].join('\n'),
       ASK_BLOCKING: '; send a message to the orchestrator (`send_message` or report) only when the question blocks the entire track',
       EVIDENCE_GUARD: ' (verification evidence and queue state belong strictly to the orchestrator)',
@@ -275,7 +275,7 @@ function missionAddendum() {
     },
     readExcerpts: ' with `StartLine`/`EndLine`',
     newWorkWrite: ' with your file tools',
-    reportOutside: 'report the problem to the orchestrator instead of expanding ownership.',
+    reportOutside: 'if you need to, follow "A file you need but do not own" in the protocol.',
   };
 }
 

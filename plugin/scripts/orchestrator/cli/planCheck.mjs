@@ -19,7 +19,7 @@ import {
   a, byName, CLI, CONFIG, cut, die, editLogged, FOLDER, G, HERE, KK, L, MAIN_TREE, P, read, readPlans, readQueueForPlan, S,
   undoHint, val, WIDTH, withLock, writePlans,
 } from './context.mjs';
-import { docFindingsLine, existsSource, planError, readDoc, SOURCE_ROOT } from './planShared.mjs';
+import { existsSource, planError, readDoc, SOURCE_ROOT } from './planShared.mjs';
 
 // ---- plan check, plan modules and plan backup ----------------------------------------
 
@@ -140,13 +140,6 @@ export function planCheck(json) {
     console.log(
       `\nReference and history (registered, no status check): ${r.references.length} source(s) in ` +
         `${new Set(r.references.map((x) => x.id)).size} entr(ies)`,
-    );
-  // The consistency checks for documents and agreements.
-  if (r.doc_consistency)
-    chunk(
-      'Documents and agreements (plan doc check --write enters them as problems)',
-      r.doc_consistency,
-      docFindingsLine,
     );
   // The index against the register (make-index.mjs --check). Drift or an error is shown with the output; fix it with
   // `node scripts/orchestrator/make-index.mjs` (writes the index in this tree).

@@ -13,11 +13,8 @@
 //   - The tree module › project › entry with rolled-up progress, and "Without project" so nothing disappears.
 //   - The breadcrumb and the copy lines (only id and titles, never content from documents).
 //   - The link to the queue: the status text for a queue task with the focus step, and "Prepare for queue".
-//   - The ready-made views (Before prod, Security, Waiting on me, Stale, Dropped by agent).
-//   - The surface "Documents and agreements" in the same room, with the same three-cell pattern: the facets
-//     group, status, audience, priority and problems (with counts), a table per group, "What must be done",
-//     the timeline of revisions per month and the path Plans › Documents and agreements › Group › DOC-id.
-//   - Priority map (module × Now security, before prod, important, Owner, Later, Drop) with draft
+//   - The ready-made views (Security, Waiting on me, Stale, Dropped by agent).
+//   - Priority map (module × Now security, important, Owner, Later, Drop) with draft
 //     and the calls to `queue.mjs plan prioritize`, and the deadline band for the next 90 days.
 //   - Tree map module › project › entry (area = size, color = priority, fill = built; the zoom
 //     is the filter) with the squarified layout, and the dependency graph for the selection or selected entry with its neighbors, with
@@ -58,6 +55,12 @@
   };
   const PRIORITIES = Object.keys(PRIORITY);
   const CATEGORY = { security: 'security', 'for-prod': 'before prod', important: 'important' };
+  /**
+   * The Now categories the board names and offers, in order: all but the "before prod" marker, which stays in the
+   * register and in `plan show`.
+   * @param {string[]} [list] a plan's categories (default: every category)
+   */
+  const shownCategories = (list = Object.keys(CATEGORY)) => list.filter((k) => k !== 'for-prod');
   const MATURITY = {
     idea: 'Idea',
     investigated: 'Investigated',
@@ -74,7 +77,7 @@
     L: '4 to 10 tracks',
     XL: 'a whole area',
   };
-  const WAITING = { owner: 'The owner', lawyer: 'Legal resolution', none: 'Nothing' };
+  const WAITING = { owner: 'The owner', none: 'Nothing' };
   /** The deadline bands (days from today). */
   const DEADLINE = {
     overdue: 'Overdue',
@@ -100,14 +103,11 @@
   };
   /** Has tasks (P4): does the plan have queue tasks that are not cancelled? */
   const HAS_TASKS = { yes: 'Yes', no: 'No' };
-  /** Legal points with these statuses are open. */
-  const LEGAL_OPEN = new Set(['open', 'ai-assessed', 'to-lawyer']);
   /** The tabs in the detail panel. */
   const TABS = [
     { id: 'summary', text: 'Summary' },
     { id: 'doc', text: 'Documents' },
     { id: 'queue', text: 'Queue' },
-    { id: 'legal', text: 'Legal' },
     { id: 'decisions', text: 'Decisions' },
     { id: 'history', text: 'History' },
   ];
@@ -116,10 +116,9 @@
   const ENTRY_ID = /^PL-[A-Za-z0-9\u00C6\u00D8\u00C5\u00E6\u00F8\u00E5-]{1,60}$/;
   const KEY = /^[a-z0-9][a-z0-9-]{0,60}$/;
 
-  // ---- the surfaces in the room and the values for documents -------------------------------------------
-  // The values are the same as in queuePlan.js (DOC_GROUPS, DOC_STATUSES, …); queuePlanView.test.ts checks that they match.
+  // ---- the surfaces in the room -------------------------------------------
 
-  /** The surfaces in the Plans room: the plan entries and the document register (same pattern, own filters). */
+  /** The surfaces in the Plans room. */
   const SURFACES = [
     // The Roadmap (`surface=roadmap`, P1 of plans/plans-tab-ux-review-2026-11-19.md) is the start page when you enter
     // Plans. The overview is still a surface, but no tab: it sits under More views (`more`) with the
@@ -130,55 +129,8 @@
     { id: 'issues', text: 'Issues' },
     { id: 'overview', text: 'Overview', more: true },
     { id: 'entries', text: 'Plan entries' },
-    { id: 'doc', text: 'Documents and agreements' },
-    // legal panel, owner decisions and the launch overview.
-    { id: 'jur', text: 'Legal' },
     { id: 'decision', text: 'Decisions' },
-    { id: 'launch', text: 'Launch' },
   ];
-  const DOC_GROUP = {
-    customerAgreements: 'Customer agreements',
-    privacy: 'Privacy',
-    public: 'Public on the website',
-    governance: 'Governance documents',
-    vendors: 'Purchasing and vendors',
-    contract: 'Contract work',
-  };
-  /** Status with symbol: color is never the only carrier. */
-  const DOC_STATUS = {
-    missing: { text: 'Missing', symbol: '✕' },
-    draft: { text: 'Draft', symbol: '✎' },
-    'ai-assessed': { text: 'AI-assessed', symbol: '◐' },
-    'to-lawyer': { text: 'To lawyer', symbol: '§' },
-    approved: { text: 'Approved', symbol: '✓' },
-    published: { text: 'Published', symbol: '●' },
-    outdated: { text: 'Outdated', symbol: '⚠' },
-  };
-  const DOC_AUDIENCE = {
-    customer: 'Customer',
-    public: 'Public',
-    internal: 'Internal',
-    vendor: 'Vendor',
-  };
-  const DOC_PRI = { ...PRIORITY, none: { text: 'No priority', symbol: '·' } };
-  /** The notices a row can have (the facet "Problems and revision"). */
-  const DOC_WARNING = {
-    'problem-high': 'Problem with high severity',
-    problem: 'Has problems',
-    miss: 'Version skew',
-    overdue: 'Revision overdue',
-    soon: 'Revision within 30 days',
-    none: 'No notices',
-  };
-  const DOC_SEVERITY = { high: 'High', medium: 'Medium', low: 'Low' };
-  const DOC_PUBLISHED = {
-    webPage: 'Web page',
-    admin: 'Admin',
-    app: 'App',
-    signed: 'Signed',
-    other: 'Other',
-  };
-  const DOC_ID = /^DOC-[A-Za-z0-9\u00C6\u00D8\u00C5\u00E6\u00F8\u00E5-]{1,60}$/;
 
   // ---- The state in the url -----------------------------------------------------------------------------------
 
@@ -258,40 +210,6 @@
     },
   ];
 
-  /** The facets for documents (group, status, audience and "has problems", plus priority). */
-  const DOC_FACETS = [
-    { id: 'group', title: 'Group', param: 'dgr', values: DOC_GROUP, by: (d) => [d.group] },
-    { id: 'status', title: 'Status', param: 'dst', values: DOC_STATUS, by: (d) => [d.status] },
-    {
-      id: 'audience',
-      title: 'Audience',
-      param: 'dmg',
-      values: DOC_AUDIENCE,
-      by: (d) => [d.audience],
-    },
-    {
-      id: 'pri',
-      title: 'Priority',
-      param: 'dpri',
-      values: DOC_PRI,
-      by: (d) => [d.priority ?? 'none'],
-    },
-    {
-      id: 'notice',
-      title: 'Problems and revision',
-      param: 'dvars',
-      values: DOC_WARNING,
-      by: (d) => (Array.isArray(d.notice) && d.notice.length ? d.notice : ['none']),
-    },
-  ];
-
-  /** Empty document filters: one list per facet. */
-  function emptyDocFilter() {
-    const f = {};
-    for (const x of DOC_FACETS) f[x.id] = [];
-    return f;
-  }
-
   /** Empty filters: one list per facet. */
   function emptyFilter() {
     const f = {};
@@ -325,30 +243,15 @@
     }
     const entry = q.get('entry');
     const tab = q.get('tab');
-    // the surface (plan entries or documents) and the documents' own filters, search and selection.
-    const dfilter = emptyDocFilter();
-    for (const f of DOC_FACETS) {
-      const out = [];
-      for (const chunk of (q.get(f.param) ?? '').split(',')) {
-        const v = chunk.trim();
-        if (Object.hasOwn(f.values, v) && !out.includes(v)) out.push(v);
-      }
-      dfilter[f.id] = out;
-    }
-    const doc = q.get('doc');
     const surface = q.get('surface');
     return {
       room: q.get('room') === 'plans' ? 'plans' : 'queue',
-      surface: SURFACES.some((x) => x.id === surface) ? surface : 'entries',
-      // the filters, the search and the selection on the Legal surface.
-      ...jbReadUrl(q),
+      // no surface in the link: Plan entries; one the room does not have (an old link): the Overview.
+      surface: SURFACES.some((x) => x.id === surface) ? surface : surface ? 'overview' : 'entries',
       filter,
       search: String(q.get('q') ?? '').slice(0, 120),
       entry: entry && ENTRY_ID.test(entry) ? entry : null,
       tab: TABS.some((x) => x.id === tab) ? tab : 'summary',
-      dfilter,
-      dsearch: String(q.get('dq') ?? '').slice(0, 120),
-      doc: doc && DOC_ID.test(doc) ? doc : null,
       // the view of the plan entries (the list, priority map, tree map or
       // dependencies), and which dependencies are shown (whole selection or selected entry with its neighbors).
       show: VIEWS.includes(q.get('show')) ? q.get('show') : 'list',
@@ -371,20 +274,12 @@
     if (state.entry) q.set('entry', state.entry);
     if (state.entry && state.tab && state.tab !== 'summary')
       q.set('tab', state.tab);
-    // the document surface. The filters are kept when you switch surface, so you come back where you were.
     if (
       state.surface &&
       state.surface !== 'entries' &&
       SURFACES.some((x) => x.id === state.surface)
     )
       q.set('surface', state.surface);
-    jbWriteUrl(q, state);
-    for (const f of DOC_FACETS) {
-      const v = state.dfilter?.[f.id] ?? [];
-      if (v.length) q.set(f.param, v.join(','));
-    }
-    if (state.dsearch) q.set('dq', state.dsearch);
-    if (state.doc) q.set('doc', state.doc);
     if (VIEWS.includes(state.show) && state.show !== 'list') q.set('show', state.show);
     if (state.show === 'dep' && state.dep === 'entry') q.set('dep', 'entry');
     const s = q.toString();
@@ -418,18 +313,11 @@
     return 'later';
   }
 
-  /** Open legal points (status open, ai-assessed or to-lawyer). */
-  function legalOpen(entry) {
-    const pk = entry?.legal?.points;
-    return Array.isArray(pk) ? pk.filter((x) => x && LEGAL_OPEN.has(x.status)) : [];
-  }
-
-  /** What the entry is waiting on: owner (priority owner or an unresolved owner question), lawyer, otherwise none. */
+  /** What the entry is waiting on: owner (priority owner or an unresolved owner question), otherwise none. */
   function waitingOn(entry) {
     const out = [];
     const ownerQuestions = Array.isArray(entry?.ownerQuestions) ? entry.ownerQuestions : [];
     if (entry?.priority === 'owner' || ownerQuestions.some((s) => s && !s.resolved)) out.push('owner');
-    if ((entry?.legal_open ?? legalOpen(entry).length) > 0) out.push('lawyer');
     return out.length ? out : ['none'];
   }
 
@@ -628,10 +516,9 @@
    *   project /plans export (Core › Export). Instruction:
    *   entry    /plans PL-EXPORT-1 (Core › Export › CSV-export …). Instruction:
    *   owner     /plans owner SP-EXPORT-1 (Core › Export › PL-EXPORT-1). Instruction:
-   *   jur      /plans jur J-EXPORT-2 (Core › Export › PL-EXPORT-1). Instruction:
    */
   function copyLine(level, sortKey, parts) {
-    const prefix = level === 'owner' ? 'owner ' : level === 'jur' ? 'jur ' : '';
+    const prefix = level === 'owner' ? 'owner ' : '';
     const filePath = pathText(parts);
     return `/plans ${prefix}${sortKey}${filePath ? ` (${filePath})` : ''}. Instruction:`;
   }
@@ -654,8 +541,6 @@
    *   filter: Record<string,string[]>|null, entry: string|null }[]}
    */
   function breadcrumbs(state, data) {
-    if (state.surface === 'doc') return docBreadcrumbs(state, data);
-    if (JB_SURFACES.includes(state.surface)) return jbBreadcrumbs(state, data);
     // the Roadmap, Inbox and Issues: Plans › Roadmap|Inbox|Issues, and on the plan page › the plan's title.
     if (['roadmap', 'inbox', 'issues'].includes(state.surface)) {
       const entry = state.entry ? (data.entries ?? []).find((p) => p.id === state.entry) : null;
@@ -763,7 +648,7 @@
 
   /**
    * "Prepare for queue": line for /add-to-queue and the checks before packing (entry is ready, no open
-   * owner question, no open legal points that block packing or prod). The warnings do not stop the copying.
+   * owner question). The warnings do not stop the copying.
    */
   function prepare(entry, data) {
     const warnings = [];
@@ -776,14 +661,6 @@
       warnings.push(
         `${openSp.length} ${openSp.length === 1 ? 'open owner question' : 'open owner questions'}: ` +
           `${openSp.map((s) => s.id).join(', ')}.`,
-      );
-    const jur = legalOpen(entry).filter(
-      (x) => x.blocks === 'packing' || x.blocks === 'prod',
-    );
-    if (jur.length)
-      warnings.push(
-        `${jur.length} ${jur.length === 1 ? 'open legal point that blocks' : 'open legal points that block'}: ` +
-          `${jur.map((x) => x.id).join(', ')}.`,
       );
     const line = `/add-to-queue ${entry.id} (${pathText([...overEntry(entry, data), entry.title])})`;
     return { line, warnings };
@@ -905,12 +782,6 @@
       explain: 'Shaped plans that can be split into queue tasks.',
     },
     {
-      id: 'for-prod',
-      name: 'Before prod',
-      search: '?room=plans&pri=now&cat=for-prod',
-      explain: 'Now, and needed before going live.',
-    },
-    {
       id: 'security',
       name: 'Security',
       search: '?room=plans&pri=now&cat=security',
@@ -995,8 +866,7 @@
     // newest first, unknown last
     const newest = (a, b) => (a == null ? (b == null ? 0 : 1) : b == null ? -1 : b - a);
     const changedAt = (p) => (p.history ?? []).reduce((m, h) => Math.max(m, time(h?.at) ?? -Infinity), -Infinity);
-    const held = (p) =>
-      p.priority === 'owner' || (p.ownerQuestions ?? []).some((q) => q && !q.resolved) || (p.legal_open ?? 0) > 0;
+    const held = (p) => p.priority === 'owner' || (p.ownerQuestions ?? []).some((q) => q && !q.resolved);
     const compare = {
       changed: (a, b) => {
         const x = changedAt(a);
@@ -1048,9 +918,6 @@
         room: 'plans',
         entry: null,
         surface: 'entries',
-        dfilter: emptyDocFilter(),
-        dsearch: '',
-        doc: null,
       }),
     };
     // P4: a view saved from the Filter menu also keeps the sort; views saved before have none and keep working.
@@ -1077,7 +944,7 @@
   /**
    * What /api/plans sends: modules, projects and entries with everything the list and the panel need. Entries are sorted
    * by the priority rules (queuePlan.sortEntries), with derived maturity, queue tasks with status and focus step, the owner questions
-   * with text, open legal points, "Working now" and the history from the changelog (only field names).
+   * with text, "Working now" and the history from the changelog (only field names).
    * @param {object} reg plans.json (normalized)
    * @param {object} queue queue.json
    * @param {{ now?: Date, queueInfo?: (o: object) => object, queuePlan?: object }} ctx queueInfo gives column and focus step
@@ -1128,7 +995,6 @@
     const decisionFor = typeof ctx.decisionFor === 'function' ? ctx.decisionFor : null;
     const entries = P.sortEntries(all).map((p) => {
       const by = P.derivedMaturity(p, queue?.tasks, { now });
-      const jur = p.legal && typeof p.legal === 'object' ? p.legal : null;
       const out = {
         id: p.id,
         title: p.title ?? p.id,
@@ -1159,8 +1025,6 @@
           // an owner action with a deadline sits in the deadline band (the field is only included when it exists).
           ...(typeof queue?.question?.[s]?.deadline === 'string' ? { deadline: queue.question[s].deadline } : {}),
         })),
-        legal: jur,
-        legal_open: legalOpen(p).length,
         stale: by.stale,
         finished: by.finished,
         total: by.total,
@@ -1205,9 +1069,7 @@
       modules,
       projects,
       entries,
-      ...documentsData(reg, queue, { now, P, history }),
-      // legal panel, owner decisions and the launch overview.
-      ...jbData(reg, queue, { now, P }),
+      decisions: P.ownerDecisions(reg, queue, { now }),
       // The document folders the read view can read from (the browser calls setReadFolders with them).
       read_folders: readFolders.slice(),
       // the priority rules (queuePlan.PRIORITY_RULES, from the configuration) for the columns in the priority map.
@@ -1241,265 +1103,12 @@
     return out;
   }
 
-  // ---- Documents and agreements -------------------------------------------------------
-
-  /** Does the search match the document? In id, title, source, remark and the problems. */
-  function docSearchMatch(d, search) {
-    const s = String(search ?? '')
-      .trim()
-      .toLowerCase();
-    if (!s) return true;
-    return [d.id, d.title, d.source, d.remark, ...(d.problems ?? []).map((p) => p?.text)]
-      .filter(Boolean)
-      .join('\n')
-      .toLowerCase()
-      .includes(s);
-  }
-
-  /**
-   * Documents that fit the filters and the search. Dropped ones are hidden until the priority filter includes Drop (like entries).
-   * `except` is a facet that is not counted (the facet counts).
-   */
-  function docFilter(documents, dfilter = {}, search = '', { except = null } = {}) {
-    const pri = dfilter.pri ?? [];
-    return (documents ?? []).filter((d) => {
-      if (d.priority === 'drop' && !pri.includes('drop') && except !== 'pri') return false;
-      for (const f of DOC_FACETS) {
-        if (f.id === except) continue;
-        const selected = dfilter[f.id];
-        if (selected?.length && !f.by(d).some((v) => selected.includes(v))) return false;
-      }
-      return docSearchMatch(d, search);
-    });
-  }
-
-  /** The facets for documents with match counts per value (same rule as facetNumber). */
-  function docFacetNumber(documents, dfilter, search) {
-    return DOC_FACETS.map((f) => {
-      const basis = docFilter(documents, dfilter, search, { except: f.id });
-      const counts = new Map();
-      for (const d of basis)
-        for (const v of new Set(f.by(d))) counts.set(v, (counts.get(v) ?? 0) + 1);
-      const selected = dfilter?.[f.id] ?? [];
-      const option = Object.keys(f.values)
-        .filter((v) => (counts.get(v) ?? 0) > 0 || selected.includes(v))
-        .map((v) => ({
-          val: v,
-          text: valueText(f.values[v]),
-          symbol: f.values[v]?.symbol ?? null,
-          count: counts.get(v) ?? 0,
-          selected: selected.includes(v),
-        }));
-      return { id: f.id, title: f.title, option };
-    });
-  }
-
-  /** The chips above the table: one per active document filter. */
-  function docChips(dfilter) {
-    const out = [];
-    for (const f of DOC_FACETS)
-      for (const v of dfilter?.[f.id] ?? [])
-        out.push({ facet: f.id, val: v, text: `${f.title}: ${valueText(f.values[v] ?? v)}` });
-    return out;
-  }
-
-  /** Count of active document filters (the search not included). */
-  function countDocFilters(dfilter) {
-    return DOC_FACETS.reduce((n, f) => n + (dfilter?.[f.id]?.length ?? 0), 0);
-  }
-
-  /**
-   * One table per group, in the order of DOC_GROUP; only groups with matches. Every group has
-   * a count per status (for the summary) and a count of those that need something done.
-   */
-  function docGroups(match) {
-    const out = [];
-    for (const [id, title] of Object.entries(DOC_GROUP)) {
-      const documents = (match ?? []).filter((d) => d.group === id);
-      if (!documents.length) continue;
-      const status = {};
-      for (const d of documents) status[d.status] = (status[d.status] ?? 0) + 1;
-      out.push({
-        id,
-        title,
-        documents,
-        count: documents.length,
-        must: documents.filter((d) => (d.reasons ?? []).length).length,
-        status,
-      });
-    }
-    return out;
-  }
-
-  /** "October 2026" for a month (YYYY-MM). */
-  function monthName(ym) {
-    const t = new Intl.DateTimeFormat('en-GB', {
-      month: 'long',
-      year: 'numeric',
-      timeZone: 'UTC',
-    }).format(new Date(`${ym}-15T12:00:00Z`));
-    return t.charAt(0).toUpperCase() + t.slice(1);
-  }
-
-  /**
-   * The timeline for revisions and deadlines, split into "Overdue" and one column per month (only months with something in them), so
-   * what is close comes first.
-   * @param {{ id, title, type, date, days, overdue }[]} elements from queuePlan.revisionTimeline
-   * @returns {{ sortKey: string, title: string, overdue: boolean, elements: object[] }[]}
-   */
-  function timelineMonths(elements) {
-    const out = [];
-    const overdue = (elements ?? []).filter((e) => e.overdue);
-    if (overdue.length)
-      out.push({ sortKey: 'overdue', title: 'Overdue', overdue: true, elements: overdue });
-    const perMonth = new Map();
-    for (const e of elements ?? []) {
-      if (e.overdue) continue;
-      const ym = String(e.date).slice(0, 7);
-      if (!perMonth.has(ym)) perMonth.set(ym, []);
-      perMonth.get(ym).push(e);
-    }
-    for (const ym of [...perMonth.keys()].sort())
-      out.push({ sortKey: ym, title: monthName(ym), overdue: false, elements: perMonth.get(ym) });
-    return out;
-  }
-
-  /** Copy line for a document, like queuePlan.docCopyLine. */
-  function docLine(d) {
-    return `/plans doc ${d.id}. Instruction:`;
-  }
-
-  /**
-   * Path for the document surface: Plans › Documents and agreements › Group › DOC-id. Each part has `state` (what a
-   * click sets) and the copy line where there is one.
-   */
-  function docBreadcrumbs(state, data) {
-    const out = [
-      {
-        level: 'room',
-        sortKey: null,
-        text: 'Plans',
-        copy: null,
-        filter: null,
-        entry: null,
-        state: { surface: 'entries', doc: null },
-      },
-      {
-        level: 'surface',
-        sortKey: 'doc',
-        text: 'Documents and agreements',
-        copy: null,
-        filter: null,
-        entry: null,
-        state: { surface: 'doc', dfilter: emptyDocFilter(), dsearch: '', doc: null },
-      },
-    ];
-    const d = state.doc ? (data?.documents ?? []).find((x) => x.id === state.doc) : null;
-    const group = d
-      ? d.group
-      : state.dfilter?.group?.length === 1
-        ? state.dfilter.group[0]
-        : null;
-    if (group && DOC_GROUP[group]) {
-      const f = emptyDocFilter();
-      f.group = [group];
-      out.push({
-        level: 'group',
-        sortKey: group,
-        text: DOC_GROUP[group],
-        copy: null,
-        filter: null,
-        entry: null,
-        state: { surface: 'doc', dfilter: f, doc: null },
-      });
-    }
-    if (d)
-      out.push({
-        level: 'doc',
-        sortKey: d.id,
-        text: d.id,
-        copy: docLine(d),
-        filter: null,
-        entry: null,
-        state: { surface: 'doc', doc: d.id },
-      });
-    return out;
-  }
-
-  /**
-   * Documents as the tab shows them (the server calls this from plansData): the fields from the register, version skew,
-   * next revision, the notices for the facet, the "What must be done" reasons, the links with titles and the history (only
-   * field names). In addition the list "What must be done" and the timeline for the next 12 months.
-   */
-  function documentsData(reg, queue, { now = new Date(), P, history = new Map() } = {}) {
-    const all = Array.isArray(reg?.documents) ? reg.documents : [];
-    const resolved = new Set(queue?.resolved ?? []);
-    const entryTitle = new Map((reg?.entries ?? []).map((p) => [p.id, p.title ?? p.id]));
-    const docTitle = new Map(all.map((d) => [d.id, d]));
-    const documents = all.map((d) => {
-      const miss = P.versionSkew(d);
-      const next = P.nextRevision(d, { now });
-      const problems = Array.isArray(d.problems) ? d.problems : [];
-      const notice = [];
-      if (problems.some((p) => p?.severity === 'high')) notice.push('problem-high');
-      if (problems.length) notice.push('problem');
-      if (miss.length) notice.push('miss');
-      if (next?.overdue) notice.push('overdue');
-      else if (next?.soon) notice.push('soon');
-      return {
-        id: d.id,
-        title: d.title ?? d.id,
-        group: d.group ?? null,
-        audience: d.audience ?? null,
-        status: d.status ?? null,
-        source: d.source ?? null,
-        published: Array.isArray(d.published) ? d.published : [],
-        version: d.version ?? null,
-        current_version: d.current_version ?? null,
-        last_revised: d.last_revised ?? null,
-        revision_every: d.revision_every ?? null,
-        revisions: Array.isArray(d.revisions) ? d.revisions : [],
-        problems,
-        priority: d.priority ?? null,
-        now_category: Array.isArray(d.now_category) ? d.now_category : [],
-        priority_reason: d.priority_reason ?? null,
-        priority_set_by: d.priority_set_by ?? null,
-        drop_reason: d.drop_reason ?? null,
-        deadline: d.deadline ?? null,
-        remark: d.remark ?? null,
-        legal_points: d.legal_points ?? [],
-        depends_on_docs: (d.depends_on_docs ?? []).map((id) => ({
-          id,
-          title: docTitle.get(id)?.title ?? null,
-          status: docTitle.get(id)?.status ?? null,
-        })),
-        used_by: all.filter((x) => (x.depends_on_docs ?? []).includes(d.id)).map((x) => x.id),
-        planEntries: (d.planEntries ?? []).map((id) => ({ id, title: entryTitle.get(id) ?? null })),
-        ownerQuestions: (d.ownerQuestions ?? []).map((id) => ({
-          id,
-          text: queue?.question?.[id]?.text ?? null,
-          resolved: resolved.has(id),
-        })),
-        miss,
-        next_revision: next,
-        notice,
-        reasons: P.docReasons(d, { now }),
-        history: (history.get(d.id) ?? []).slice(-20).reverse(),
-      };
-    });
-    return {
-      documents,
-      doc_must_be_done: P.docMustBeDone(all, { now }),
-      doc_timeline: P.revisionTimeline(all, { now, days: 365 }),
-    };
-  }
-
   // ---- priority map and the deadline band -------------------------------------------------------
   //
-  // Priority map: modules as rows, Now (security, before prod, important), Owner, Later and Drop (folded) as
+  // Priority map: modules as rows, Now (security, important), Owner, Later and Drop (folded) as
   // columns. Entries are dragged between the columns in the same row (the module follows the project and is not changed here). The moves
   // are batched in a draft ({ [entry-id]: { to, reason? } }) that is previewed and saved together via queue.mjs plan prioritize.
-  // The deadline band: deadlines from entries, documents and owner actions in the next 90 days, plus what is overdue.
+  // The deadline band: deadlines from entries and owner actions in the next 90 days, plus what is overdue.
 
   /** The columns in the map, in order. The symbol always sits together with the text (color is never the only carrier). */
   const MAP_COLUMNS = [
@@ -1510,22 +1119,13 @@
       text: 'Now: security',
       symbol: '●',
     },
-    {
-      id: 'now-for-prod',
-      priority: 'now',
-      category: 'for-prod',
-      text: 'Now: before prod',
-      symbol: '●',
-    },
     { id: 'now-important', priority: 'now', category: 'important', text: 'Now: important', symbol: '●' },
     { id: 'owner', priority: 'owner', category: null, text: 'Needs decision', symbol: '◆' },
     { id: 'later', priority: 'later', category: null, text: 'Later', symbol: '○' },
     { id: 'drop', priority: 'drop', category: null, text: 'Drop', symbol: '✕', folded: true },
   ];
   const MAP_COLUMN_IDS = MAP_COLUMNS.map((k) => k.id);
-  /** UXD-6: the columns hidden while the launch module (plans.launch) is off, and the column their entries show in. */
-  const HIDDEN_WITHOUT_LAUNCH = { 'now-for-prod': 'now-important' };
-  /** The Now categories in the order an entry with several categories is placed (the first one it has). */
+  /** The Now categories a priority change accepts. */
   const NOW_ORDER = ['security', 'for-prod', 'important'];
   /** The deadline band shows the next 90 days. */
   const DEADLINE_DAYS = 90;
@@ -1533,24 +1133,18 @@
   const DRAFT_MAX = 300;
   const REASON_MAX = 500;
 
-  /**
-   * The column from the id (null when it is unknown). With `launch: false` a hidden column gives the column its
-   * entries show in (UXD-6), so a screen reader names the column that is on screen.
-   */
-  function mapColumn(id, { launch = true } = {}) {
-    const shown = launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id;
-    return MAP_COLUMNS.find((k) => k.id === shown) ?? null;
+  /** The column from the id (null when it is unknown). */
+  function mapColumn(id) {
+    return MAP_COLUMNS.find((k) => k.id === id) ?? null;
   }
 
   /**
-   * The column an entry sits in according to the register: Now by the first category it has (security before before prod before
-   * important), otherwise the priority. Now without a category (invalid in the register) sits under important. Unknown priority: null.
+   * The column an entry sits in according to the register: Now: security when it has that category, else Now: important
+   * (also for before prod, which has no column, and for a missing category), otherwise the priority. Unknown priority: null.
    */
   function mapColumnFor(entry) {
-    if (entry?.priority === 'now') {
-      const cat = NOW_ORDER.find((k) => (entry.now_category ?? []).includes(k)) ?? 'important';
-      return `now-${cat}`;
-    }
+    if (entry?.priority === 'now')
+      return (entry.now_category ?? []).includes('security') ? 'now-security' : 'now-important';
     return MAP_COLUMN_IDS.includes(entry?.priority) ? entry.priority : null;
   }
 
@@ -1591,10 +1185,7 @@
    * chip has the entry, whether it is moved in the draft, and the column it came from. The order in the cells is the list's.
    * @returns {{ columns: object[], rows: { oid, title, count, cells: Record<string, object[]> }[], withoutPriority: object[] }}
    */
-  function mapGrid(entries, modules = [], draft = {}, { launch = true } = {}) {
-    // UXD-6: with the launch module off (plans.launch) there is no "Now: before prod" column; its entries show in
-    // "Now: important" (the register is not changed).
-    const shown = (id) => (launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id);
+  function mapGrid(entries, modules = [], draft = {}) {
     const rowSequence = [...(modules ?? []).map((m) => m.oid), WITHOUT_MODULE];
     const titles = new Map((modules ?? []).map((m) => [m.oid, m.title]));
     titles.set(WITHOUT_MODULE, 'Without area');
@@ -1613,11 +1204,11 @@
         if (!rowSequence.includes(oid)) rowSequence.splice(rowSequence.length - 1, 0, oid);
         rows.set(oid, Object.fromEntries(MAP_COLUMN_IDS.map((k) => [k, []])));
       }
-      rows.get(oid)[shown(to)].push({ entry: p, moved: to !== from, from });
-      count[shown(to)] += 1;
+      rows.get(oid)[to].push({ entry: p, moved: to !== from, from });
+      count[to] += 1;
     }
     return {
-      columns: MAP_COLUMNS.filter((k) => shown(k.id) === k.id).map((k) => ({ ...k, count: count[k.id] })),
+      columns: MAP_COLUMNS.map((k) => ({ ...k, count: count[k.id] })),
       rows: rowSequence
         .filter((oid) => rows.has(oid))
         .map((oid) => {
@@ -1669,16 +1260,11 @@
     return out;
   }
 
-  /**
-   * The neighbor column to the left (-1) or right (+1), or null at the edge (the keyboard). With `launch: false` the
-   * hidden "Now: before prod" column is skipped (UXD-6).
-   */
-  function columnNeighbor(id, direction, { launch = true } = {}) {
-    const ids = launch === false ? MAP_COLUMN_IDS.filter((k) => !HIDDEN_WITHOUT_LAUNCH[k]) : MAP_COLUMN_IDS;
-    const here = launch === false ? (HIDDEN_WITHOUT_LAUNCH[id] ?? id) : id;
-    const i = ids.indexOf(here);
+  /** The neighbor column to the left (-1) or right (+1), or null at the edge (the keyboard). */
+  function columnNeighbor(id, direction) {
+    const i = MAP_COLUMN_IDS.indexOf(id);
     if (i < 0) return null;
-    return ids[i + (direction < 0 ? -1 : 1)] ?? null;
+    return MAP_COLUMN_IDS[i + (direction < 0 ? -1 : 1)] ?? null;
   }
 
   /**
@@ -1802,17 +1388,13 @@
   }
 
   /**
-   * The elements in the deadline band: deadlines on entries, owner questions with a deadline (owner actions) and the documents' deadlines and
-   * next revision, overdue or within `days` days. `ids` are the entries in the selection (same filters as the list): then
-   * only documents linked to one of them are included, and only their owner questions. Without `ids` everything is included.
+   * The elements in the deadline band: deadlines on entries and owner questions with a deadline (owner actions),
+   * overdue or within `days` days. `ids` are the entries in the selection (same filters as the list): then
+   * only their owner questions are included. Without `ids` everything is included.
    * `share` is the position on the strip (0 = today, 1 = in `days` days; overdue ones sit at 0).
-   * @returns {{ id, type: 'entry'|'owner'|'doc'|'revision', title, date, days, overdue, share, entry: string|null, doc: string|null }[]}
+   * @returns {{ id, type: 'entry'|'owner', title, date, days, overdue, share, entry: string }[]}
    */
-  function deadlineElements(
-    entries,
-    documents,
-    { now = new Date(), days: window = DEADLINE_DAYS, ids = null } = {},
-  ) {
+  function deadlineElements(entries, { now = new Date(), days: window = DEADLINE_DAYS, ids = null } = {}) {
     const today = osloDate(now);
     const selection = ids ? new Set(ids) : null;
     const out = [];
@@ -1826,24 +1408,14 @@
     for (const p of entries ?? []) {
       if (selection && !selection.has(p.id)) continue;
       if (p.priority === 'drop') continue;
-      add({ id: p.id, type: 'entry', title: p.title ?? p.id, entry: p.id, doc: null }, p.deadline);
+      add({ id: p.id, type: 'entry', title: p.title ?? p.id, entry: p.id }, p.deadline);
       for (const s of p.ownerQuestions ?? []) {
         if (!s?.deadline || s.resolved || set.has(s.id)) continue;
         set.add(s.id);
-        add({ id: s.id, type: 'owner', title: s.text ?? s.id, entry: p.id, doc: null }, s.deadline);
+        add({ id: s.id, type: 'owner', title: s.text ?? s.id, entry: p.id }, s.deadline);
       }
     }
-    for (const d of documents ?? []) {
-      if (d.priority === 'drop') continue;
-      const linked = (d.planEntries ?? []).map((x) => (typeof x === 'string' ? x : x?.id));
-      if (selection && !linked.some((id) => selection.has(id))) continue;
-      const title = d.title ?? d.id;
-      if (d.status !== 'outdated')
-        add({ id: d.id, type: 'doc', title, entry: null, doc: d.id }, d.deadline);
-      const nr = d.next_revision;
-      if (nr?.date) add({ id: d.id, type: 'revision', title, entry: null, doc: d.id }, nr.date);
-    }
-    const typeSequence = { entry: 0, owner: 1, doc: 2, revision: 3 };
+    const typeSequence = { entry: 0, owner: 1 };
     return out.sort(
       (a, b) =>
         a.days - b.days || typeSequence[a.type] - typeSequence[b.type] || a.id.localeCompare(b.id),
@@ -1891,9 +1463,7 @@
 
   /** The text for an element in the deadline band (for screen readers and title): what, when and how long until. */
   function deadlineText(e) {
-    const what = { entry: 'Deadline', owner: 'Owner action', doc: 'Document deadline', revision: 'Revision' }[
-      e.type
-    ];
+    const what = { entry: 'Deadline', owner: 'Owner action' }[e.type];
     const when = e.overdue
       ? `overdue by ${-e.days} ${-e.days === 1 ? 'day' : 'days'}`
       : e.days === 0
@@ -2433,34 +2003,8 @@
     return ['plan', 'edit', String(id), '--set', JSON.stringify({ sources }), ...writeTail(option)];
   }
 
-  // ---- the Legal and Launch surfaces ---------------------------------
-  //
-  // Same three-cell pattern as the plan entries and documents: facets with counts on the left, a foldable list split into
-  // groups in the middle and the detail panel on the right. Legal has the facets status, blocks and module. Closed points
-  // are hidden until the status filter includes them (like Drop for entries). Launch is one overview without its own
-  // filters. An old link with surface=decision falls back to the overview (plans.js REMOVED_SURFACES).
+  // ---- the question types and the surface counts ---------------------------------
 
-  const JB_SURFACES = ['jur', 'decision', 'launch'];
-  /** Status of a legal point with symbol (color is never the only carrier). The order is the work order. */
-  const LEGAL_STATUS = {
-    open: { text: 'Open', symbol: '○' },
-    'ai-assessed': { text: 'AI-assessed', symbol: '◐' },
-    'to-lawyer': { text: 'To lawyer', symbol: '§' },
-    resolved: { text: 'Resolved', symbol: '✓' },
-    'not-relevant': { text: 'Not relevant', symbol: '·' },
-  };
-  /** What a point blocks, the most severe first. */
-  const LEGAL_BLOCK = {
-    prod: { text: 'Prod', symbol: '■' },
-    packing: { text: 'Packing', symbol: '▲' },
-    nothing: { text: 'Nothing', symbol: '·' },
-  };
-  const DPIA_TEXT = {
-    needed: 'DPIA needed',
-    exists: 'DPIA exists',
-    'not-relevant': 'DPIA not relevant',
-    unassessed: 'DPIA not assessed',
-  };
   /**
    * The types in the queue (queueLogic.QUESTION_TYPES) by the names in the one word table for owner questions
    * (lib/queueDecisions.js QUESTION_WORDS, B24), so Plans and the Decisions room call a type the same.
@@ -2470,256 +2014,18 @@
   const DEC_TYPE = Object.fromEntries(
     Object.entries(DECISION_RULES?.QUESTION_WORDS ?? {}).map(([type, w]) => [type, w.name]),
   );
-  const LEGAL_POINT = /^[A-Za-z\u00C6\u00D8\u00C5\u00E6\u00F8\u00E5][A-Za-z0-9\u00C6\u00D8\u00C5\u00E6\u00F8\u00E5._-]{0,39}$/;
 
-  const LEGAL_FACETS = [
-    { id: 'status', title: 'Status', param: 'jst', values: LEGAL_STATUS, by: (x) => [x.status] },
-    {
-      id: 'block',
-      title: 'Blocks',
-      param: 'jbl',
-      values: LEGAL_BLOCK,
-      by: (x) => [x.blocks],
-    },
-    {
-      id: 'module',
-      title: 'Area',
-      param: 'jmod',
-      values: null,
-      by: (x) => [x.module ?? WITHOUT_MODULE],
-    },
-  ];
-
-  /** Empty filters for Legal (one list per facet). */
-  function emptyJbFilter() {
-    const f = {};
-    for (const x of LEGAL_FACETS) f[x.id] = [];
-    return f;
-  }
-
-  /** The filters, the search and the selection for Legal from the url (invalid values are dropped silently). */
-  function jbReadUrl(q) {
-    const jfilter = emptyJbFilter();
-    for (const x of LEGAL_FACETS) {
-      const out = [];
-      for (const chunk of (q.get(x.param) ?? '').split(',')) {
-        const v = chunk.trim();
-        if (validValue(x, v) && !out.includes(v)) out.push(v);
-      }
-      jfilter[x.id] = out.slice(0, 40);
-    }
-    const jur = q.get('jur');
-    return {
-      jfilter,
-      jsearch: String(q.get('jq') ?? '').slice(0, 120),
-      jur: jur && LEGAL_POINT.test(jur) ? jur : null,
-    };
-  }
-
-  /** Writes the filters, the search and the selection for Legal into the search part. */
-  function jbWriteUrl(q, t) {
-    for (const x of LEGAL_FACETS) {
-      const v = t?.jfilter?.[x.id] ?? [];
-      if (v.length) q.set(x.param, v.join(','));
-    }
-    if (t?.jsearch) q.set('jq', t.jsearch);
-    if (t?.jur) q.set('jur', t.jur);
-  }
-
-  function jbSearchMatch(x, search) {
-    const s = String(search ?? '')
-      .trim()
-      .toLowerCase();
-    if (!s) return true;
-    const field = [
-      x.id,
-      x.question,
-      x.entry,
-      x.entry_title,
-      x.project,
-      x.ai_assessment,
-      ...(x.affects ?? []),
-    ];
-    return field.filter(Boolean).join('\n').toLowerCase().includes(s);
-  }
-
-  /** Is the point hidden by default (a closed one) with these filters? */
-  function jbHidden(x, filter, except) {
-    if (except === 'status') return false;
-    return !LEGAL_OPEN.has(x.status) && !(filter?.status ?? []).includes(x.status);
-  }
-
-  /** The legal points that fit the filters and the search. `except` is a facet that is not counted. */
-  function jbFilter(list, filter = {}, search = '', { except = null } = {}) {
-    return (list ?? []).filter((x) => {
-      if (jbHidden(x, filter, except)) return false;
-      for (const f of LEGAL_FACETS) {
-        if (f.id === except) continue;
-        const selected = filter?.[f.id];
-        if (selected?.length && !f.by(x).some((v) => selected.includes(v))) return false;
-      }
-      return jbSearchMatch(x, search);
-    });
-  }
-
-  /** The Legal facets with match counts per value (same rule as facetNumber). */
-  function jbFacetNumber(list, filter, search, { modules = [] } = {}) {
-    return LEGAL_FACETS.map((f) => {
-      const basis = jbFilter(list, filter, search, { except: f.id });
-      const counts = new Map();
-      for (const x of basis)
-        for (const v of new Set(f.by(x))) counts.set(v, (counts.get(v) ?? 0) + 1);
-      const name =
-        f.id === 'module'
-          ? new Map([...modules.map((m) => [m.oid, m.title]), [WITHOUT_MODULE, 'Without area']])
-          : new Map(Object.entries(f.values).map(([v, t]) => [v, valueText(t)]));
-      const selected = filter?.[f.id] ?? [];
-      const option = [...new Set([...name.keys(), ...counts.keys(), ...selected])]
-        .filter((v) => (counts.get(v) ?? 0) > 0 || selected.includes(v))
-        .map((v) => ({
-          val: v,
-          text: name.get(v) ?? v,
-          symbol: f.values?.[v]?.symbol ?? null,
-          count: counts.get(v) ?? 0,
-          selected: selected.includes(v),
-        }));
-      return { id: f.id, title: f.title, option };
-    });
-  }
-
-  /** The chips above the list: one per active filter. */
-  function jbChips(filter, { modules = [] } = {}) {
-    const modName = new Map(modules.map((m) => [m.oid, m.title]));
-    const out = [];
-    for (const f of LEGAL_FACETS)
-      for (const v of filter?.[f.id] ?? []) {
-        const text =
-          f.id === 'module'
-            ? v === WITHOUT_MODULE
-              ? 'Without area'
-              : (modName.get(v) ?? v)
-            : valueText(f.values[v] ?? v);
-        out.push({ facet: f.id, val: v, text: `${f.title}: ${text}` });
-      }
-    return out;
-  }
-
-  function countJbFilters(filter) {
-    return LEGAL_FACETS.reduce((n, f) => n + (filter?.[f.id]?.length ?? 0), 0);
-  }
-
-  /**
-   * The groups in the middle: one group per status in work order.
-   * @returns {{ id: string, title: string, symbol: string, elements: object[] }[]}
-   */
-  function jbGroups(match) {
-    return Object.keys(LEGAL_STATUS)
-      .map((s) => ({
-        id: s,
-        title: LEGAL_STATUS[s].text,
-        symbol: LEGAL_STATUS[s].symbol,
-        elements: (match ?? []).filter((x) => x.status === s),
-      }))
-      .filter((g) => g.elements.length);
-  }
-
-  /** The module and project titles above a point (only titles, for the copy line). */
-  function jbOver(modName, project, data) {
-    const m = (data?.modules ?? []).find((x) => x.oid === modName);
-    const p = project ? data?.projects?.[project] : null;
-    return [m?.title ?? null, p ? (p.summary ?? project) : null];
-  }
-
-  /** Copy line for a legal point: /plans jur J-X (Module › Project › PL-X). Instruction: */
-  function legalLine(x, data) {
-    return copyLine('jur', x.id, [...jbOver(x.module, x.project, data), x.entry]);
-  }
-
-  /** Path for the surfaces: Plans › Legal › Status › point, Plans › Launch. */
-  function jbBreadcrumbs(t, data) {
-    const surface = t.surface;
-    const name = SURFACES.find((x) => x.id === surface)?.text ?? surface;
-    const out = [
-      {
-        level: 'room',
-        sortKey: null,
-        text: 'Plans',
-        copy: null,
-        filter: null,
-        entry: null,
-        state: { surface: 'entries' },
-      },
-      {
-        level: 'surface',
-        sortKey: surface,
-        text: name,
-        copy: null,
-        filter: null,
-        entry: null,
-        state:
-          surface === 'jur'
-            ? { surface, jfilter: emptyJbFilter(), jsearch: '', jur: null }
-            : { surface },
-      },
-    ];
-    if (surface === 'jur') {
-      const x = t.jur ? (data?.jur_points ?? []).find((p) => p.id === t.jur) : null;
-      const st = x ? x.status : t.jfilter?.status?.length === 1 ? t.jfilter.status[0] : null;
-      if (st && LEGAL_STATUS[st]) {
-        const f = emptyJbFilter();
-        f.status = [st];
-        out.push({
-          level: 'status',
-          sortKey: st,
-          text: LEGAL_STATUS[st].text,
-          copy: null,
-          filter: null,
-          entry: null,
-          state: { surface, jfilter: f, jur: null },
-        });
-      }
-      if (x)
-        out.push({
-          level: 'point',
-          sortKey: x.id,
-          text: x.id,
-          copy: legalLine(x, data),
-          filter: null,
-          entry: null,
-          state: { surface, jur: x.id },
-        });
-    }
-    return out;
-  }
-
-  /**
-   * The data for the three surfaces (the server calls this from plansData): the legal points, privacy per module,
-   * owner decisions and the launch overview, computed by the pure functions in queuePlan.js.
-   */
-  function jbData(reg, queue, { now = new Date(), P } = {}) {
-    if (!P?.legalPoints) return {};
-    return {
-      jur_points: P.legalPoints(reg, queue, { now }),
-      privacy: P.privacyPerModule(reg, queue),
-      decisions: P.ownerDecisions(reg, queue, { now }),
-      launch: P.launchOverview(reg, queue, { now }),
-    };
-  }
-
-  /** The count the surface picker shows for every surface (Legal: open points; Decisions: open; Launch: remaining). */
+  /** The count the surface picker shows for every surface (Decisions: open). */
   function surfaceCount(d) {
     const entries = d?.entries ?? [];
     return {
-      // the overview shows how many are waiting on you (owner questions and legal points).
+      // the overview shows how many are waiting on you (owner questions).
       overview: waitingOnYou(d).total,
       // PLANS-INBOX-UX-1: Roadmap counts active/planned non-dropped items; Inbox has its own dedicated tab & counter.
       roadmap: entries.filter((p) => p.priority !== 'drop' && horizonFor(p) !== 'inbox').length,
       inbox: entries.filter((p) => horizonFor(p) === 'inbox').length,
       entries: entries.length,
-      doc: (d?.documents ?? []).length,
-      jur: (d?.jur_points ?? []).filter((x) => LEGAL_OPEN.has(x.status)).length,
       decision: (d?.decisions?.openOnes ?? []).length,
-      launch: d?.launch?.remaining ?? 0,
     };
   }
 
@@ -2753,8 +2059,6 @@
   const PRIORITY_KEY = { 1: 'now', 2: 'later', 3: 'owner', 4: 'drop' };
   /** "Waiting on you" shows the five that block the most. */
   const WAITING_MAX = 5;
-  /** A legal point with a deadline within this many days counts as urgent (like DECISION_URGENT_DAYS). */
-  const LEGAL_URGENT_DAYS = 14;
   /** How many changes and new entries "Recent" shows. */
   const RECENT_MAX = 8;
   /** At most this many entries in one multi-select. */
@@ -2778,7 +2082,7 @@
   /**
    * The module cards on the overview: one per module (in the register's order, also modules without entries), plus
    * "Without module" when any entries lack a module. Dropped entries are counted only in `dropped`; the rest in the count, the bars,
-   * the build rate and the three notice numbers (open owner questions and open legal points counted uniquely per module).
+   * the build rate and the notice numbers (open owner questions counted uniquely per module).
    */
   function moduleSummary(d) {
     const per = new Map();
@@ -2817,7 +2121,6 @@
         built: f.built,
         share: f.share,
         ownerQuestions: ownerQuestions.size,
-        legal: activeOnes.reduce((n, p) => n + (Number(p.legal_open) || 0), 0),
         stale: activeOnes.filter((p) => p.stale).length,
         active: activeOnes.filter((p) => p.active).length,
       });
@@ -2841,14 +2144,13 @@
   }
 
   /**
-   * "Waiting on you": the open owner questions (from ownerDecisions) and the open legal points, those that
+   * "Waiting on you": the open owner questions (from ownerDecisions), those that
    * block the most on top. Urgent ones (deadline within 14 days or overdue) go first, earliest deadline first; then the weight:
-   * blocked plan entries (×10), queue tasks that are waiting, and +5 for a legal point that blocks prod.
-   * @returns {{ points: { type: 'owner'|'jur', id, text, blocks, tasks, urgent, deadline, entry: string|null }[],
+   * blocked plan entries (×10) and queue tasks that are waiting.
+   * @returns {{ points: { type: 'owner', id, text, blocks, tasks, urgent, deadline, entry: string|null }[],
    *   total: number }}
    */
   function waitingOnYou(d, { max = WAITING_MAX } = {}) {
-    const entries = new Map((d?.entries ?? []).map((p) => [p.id, p]));
     const out = [];
     for (const b of d?.decisions?.openOnes ?? [])
       out.push({
@@ -2860,25 +2162,8 @@
         urgent: b.urgent === true,
         deadline: b.deadline ?? null,
         entry: (b.entries ?? [])[0] ?? null,
-        hinders: null,
       });
-    for (const j of d?.jur_points ?? []) {
-      if (!(j.open ?? LEGAL_OPEN.has(j.status))) continue;
-      const p = entries.get(j.entry);
-      if (!p || p.priority === 'drop') continue;
-      out.push({
-        type: 'jur',
-        id: String(j.id),
-        text: j.question || String(j.id),
-        blocks: 1 + (p.blocks ?? []).length,
-        tasks: 0,
-        urgent: j.deadline_days != null && j.deadline_days <= LEGAL_URGENT_DAYS,
-        deadline: j.deadline ?? null,
-        entry: j.entry,
-        hinders: j.blocks ?? null,
-      });
-    }
-    const weight = (x) => x.blocks * 10 + x.tasks + (x.hinders === 'prod' ? 5 : 0);
+    const weight = (x) => x.blocks * 10 + x.tasks;
     out.sort(
       (a, b) =>
         Number(b.urgent) - Number(a.urgent) ||
@@ -3878,7 +3163,7 @@
     return { done, total, percent, text: `${percent}% done, ${done} of ${total} ${total === 1 ? 'task' : 'tasks'}` };
   }
 
-  /** Warnings as words for the muted line (never only an icon): the deadline, a stale check, open legal points. */
+  /** Warnings as words for the muted line (never only an icon): the deadline and a stale check. */
   function planNotes(p, now = new Date()) {
     const out = [];
     if (typeof p?.deadline === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(p.deadline)) {
@@ -3894,8 +3179,6 @@
       );
     }
     if (p?.stale && p.maturity !== 'verified') out.push('the check is stale');
-    const legal = p?.legal_open ?? 0;
-    if (legal) out.push(`${legal} open legal ${legal === 1 ? 'point' : 'points'}`);
     return out;
   }
 
@@ -4317,6 +3600,7 @@
     PRIORITY,
     PRIORITIES,
     CATEGORY,
+    shownCategories,
     MATURITY,
     SIZE,
     WAITING,
@@ -4337,7 +3621,6 @@
     writeUrl,
     countFilters,
     deadlineBand,
-    legalOpen,
     waitingOn,
     searchMatch,
     filter: applyFilter,
@@ -4361,25 +3644,6 @@
     plansData,
     planForTask,
     SURFACES,
-    DOC_GROUP,
-    DOC_STATUS,
-    DOC_AUDIENCE,
-    DOC_PRI,
-    DOC_WARNING,
-    DOC_SEVERITY,
-    DOC_PUBLISHED,
-    DOC_FACETS,
-    emptyDocFilter,
-    docSearchMatch,
-    docFilter,
-    docFacetNumber,
-    docChips,
-    countDocFilters,
-    docGroups,
-    timelineMonths,
-    docLine,
-    docBreadcrumbs,
-    documentsData,
     MAP_COLUMNS,
     DEADLINE_DAYS,
     DRAFT_MAX,
@@ -4425,21 +3689,7 @@
     newEntryArgs,
     sourceBonus,
     sourceArgs,
-    JB_SURFACES,
-    LEGAL_STATUS,
-    LEGAL_BLOCK,
-    DPIA_TEXT,
     DEC_TYPE,
-    LEGAL_FACETS,
-    emptyJbFilter,
-    jbFilter,
-    jbFacetNumber,
-    jbChips,
-    countJbFilters,
-    jbGroups,
-    legalLine,
-    jbBreadcrumbs,
-    jbData,
     surfaceCount,
     MATURITY_MANUAL,
     MATURITY_GROUPS,

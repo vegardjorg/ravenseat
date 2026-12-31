@@ -65,13 +65,8 @@ export function ownAuditTools(root = MAIN_TREE) {
     const SCAN = require('./lib/checksScan.js');
     const K = require('./lib/kickstart.js');
     const exists = (f) => fs.existsSync(path.join(root, f));
-    const read = (f) => {
-      try {
-        return fs.readFileSync(path.join(root, f), 'utf8');
-      } catch {
-        return null;
-      }
-    };
+    const { orNull } = require('./lib/smallHelpers.js');
+    const read = (f) => orNull(() => fs.readFileSync(path.join(root, f), 'utf8'));
     const list = (d) => {
       try {
         return fs.readdirSync(path.join(root, d));

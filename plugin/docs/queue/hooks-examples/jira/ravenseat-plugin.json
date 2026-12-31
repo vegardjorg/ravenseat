@@ -1,12 +1,12 @@
 {
   "format": 1,
   "name": "jira",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "title": "Jira issues",
-  "description": "turns a Jira Cloud issue with a label into a proposed task, moves the issue to in progress and done with the task, and lists the project's open issues on the Issues page (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT); not tried live yet",
+  "description": "turns a Jira Cloud issue with a label into a proposed task, moves the issue to in progress and done with the task, and lists the project's open issues on the Issues page. With JIRA_CREATE=on it also makes an issue for each new task (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT); not tried live yet",
   "category": "issues",
   "run": ["node", "index.mjs"],
-  "events": ["task.status-changed"],
+  "events": ["task.created", "task.status-changed"],
   "needs": ["events.all", "poll", "issues", "commands"],
   "poll": 300,
   "issues": { "run": ["node", "issues.mjs"] },
@@ -17,6 +17,8 @@
     { "name": "JIRA_EMAIL", "required": true, "help": "the email of the account the token belongs to" },
     { "name": "JIRA_API_TOKEN", "required": true, "help": "your own Jira API token, best with the scopes read:jira-work and write:jira-work (it ends after at most a year)" },
     { "name": "JIRA_PROJECT", "required": true, "help": "the project key, such as ENG" },
-    { "name": "JIRA_LABEL", "required": false, "help": "the label that makes an issue a proposal (default ravenseat-import)" }
+    { "name": "JIRA_LABEL", "required": false, "help": "the label that makes an issue a proposal (default ravenseat-import)" },
+    { "name": "JIRA_CREATE", "required": false, "help": "on: each new task gets an issue, so its id, title and class are sent to Jira (default off)" },
+    { "name": "JIRA_ISSUE_TYPE", "required": false, "help": "the type of the issues it makes (default Task)" }
   ]
 }

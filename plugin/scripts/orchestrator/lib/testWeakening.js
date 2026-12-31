@@ -125,6 +125,30 @@ function headerPath(raw, prefix) {
 }
 
 /**
+ * Reads one line of a file's diff header (new or deleted file, rename, --- and +++) into f. True when it was such a line.
+ * lib/scopeNotes.js parseDiff uses it too, so both read a header alike.
+ */
+function readFileLine(f, line) {
+  let m;
+  if (line.startsWith('new file mode')) f.status = 'A';
+  else if (line.startsWith('deleted file mode')) f.status = 'D';
+  else if ((m = line.match(/^rename from (.+)$/))) {
+    f.from = headerPath(m[1]);
+    f.status = 'R';
+  } else if ((m = line.match(/^rename to (.+)$/))) {
+    f.to = headerPath(m[1]);
+    f.status = 'R';
+  } else if ((m = line.match(/^--- (.+)$/))) {
+    const p = headerPath(m[1], 'a/');
+    if (p) f.from = p;
+  } else if ((m = line.match(/^\+\+\+ (.+)$/))) {
+    const p = headerPath(m[1], 'b/');
+    if (p) f.to = p;
+  } else return false;
+  return true;
+}
+
+/**
  * Parse a unified diff (`git diff`) into files: { from, to, status: 'A'|'D'|'M'|'R', added: [], removed: [], hunks: [] };
  * a hunk is { base: [], tip: [] }, its lines at each end with the context lines in both.
  * Hunk lines are read by the hunk header's counts, so a removed line starting with "--" is never a file header.
@@ -165,23 +189,9 @@ function parseDiff(text) {
       files.push(f);
       continue;
     }
-    if (!f) continue;
-    let m;
-    if (line.startsWith('new file mode')) f.status = 'A';
-    else if (line.startsWith('deleted file mode')) f.status = 'D';
-    else if ((m = line.match(/^rename from (.+)$/))) {
-      f.from = headerPath(m[1]);
-      f.status = 'R';
-    } else if ((m = line.match(/^rename to (.+)$/))) {
-      f.to = headerPath(m[1]);
-      f.status = 'R';
-    } else if ((m = line.match(/^--- (.+)$/))) {
-      const p = headerPath(m[1], 'a/');
-      if (p) f.from = p;
-    } else if ((m = line.match(/^\+\+\+ (.+)$/))) {
-      const p = headerPath(m[1], 'b/');
-      if (p) f.to = p;
-    } else if ((m = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/))) {
+    if (!f || readFileLine(f, line)) continue;
+    const m = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/);
+    if (m) {
       f.open = null;
       f.hunks.push({ base: [], tip: [] });
       oldLeft = m[1] === undefined ? 1 : Number(m[1]);
@@ -661,6 +671,8 @@ module.exports = {
   isTestText,
   assertionLines,
   extraMarkers,
+  norm,
+  readFileLine,
   parseDiff,
   assess,
   summaryLine,

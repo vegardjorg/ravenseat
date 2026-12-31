@@ -54,35 +54,14 @@ function queueIdFromMerge(subject, prefix) {
 // Every queue merge commit carries the trailer "Queue-Task: <id>" (merge-track.mjs, the batch merge). It is the stable
 // carrier of the task id: a squash merge (one parent) or a conventional commit subject still names the task. The old
 // subject rule (two parents and "Merge branch '<prefix><id>'") stays as the fallback for the merges made before it.
-// The same rules as logic/commits.js (a test holds them equal), kept here so the push guard hook stays light.
+// taskIdFromCommit has the same rule as logic/commits.js (a test holds them equal), kept here so the push guard hook
+// stays light.
 
 /** The trailer key. */
 const TASK_TRAILER_KEY = 'Queue-Task';
 /** The git log placeholder for the trailer's values, comma separated on one line (git's own trailer parser). */
 const TASK_TRAILER_FORMAT = '%(trailers:key=Queue-Task,valueonly,separator=%x2c)';
-const TASK_ID_SAFE = /^[^\s',]+$/;
-const TASK_TRAILER_LINE = /^Queue-Task:[ \t]*(\S+)[ \t]*$/i;
-
-/**
- * The task id from the Queue-Task trailer, or null. `trailer` is the value of TASK_TRAILER_FORMAT (git parsed it; the
- * first value wins); without it, `body` (the full message, %B) is read: only its closing paragraph, never the subject.
- */
-function taskIdFromTrailer(trailer, body) {
-  if (trailer != null) {
-    const first = String(trailer)
-      .split(/[,\n]/)
-      .map((s) => s.trim())
-      .find(Boolean);
-    return first && TASK_ID_SAFE.test(first) ? first : null;
-  }
-  const para = String(body ?? '').replace(/\s+$/, '').split(/\r?\n[ \t]*\r?\n/);
-  if (para.length < 2) return null;
-  for (const line of para[para.length - 1].split(/\r?\n/)) {
-    const m = TASK_TRAILER_LINE.exec(line.trim());
-    if (m && TASK_ID_SAFE.test(m[1])) return m[1];
-  }
-  return null;
-}
+const { TASK_ID_SAFE, taskIdFromTrailer } = require('./smallHelpers.js');
 
 /**
  * The queue task a commit carries: the Queue-Task trailer first (any number of parents), then the old subject rule for

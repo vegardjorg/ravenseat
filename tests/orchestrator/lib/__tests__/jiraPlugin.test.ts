@@ -5,7 +5,7 @@
 // gives none; (2) the import is always a proposal framed as reporter text, and no comment is ever read; (3) the issue follows
 // the task by the category of a status, never a name, also into a batch; (4) both address forms work and the token goes
 // nowhere else; (5) a missing permission, an ended token and a workflow without the step give one line each; (6) Jira down:
-// the newest state is kept and sent later; (7) an issue of jira-sync is left alone, and the other way round; (8) a task has the
+// the newest state is kept and sent later; (7) an issue of jira-sync is left alone, and only with JIRA_CREATE=on a new task gets one issue, never two; (8) a task has the
 // issue's address and no other, and the card links it; (9) issues.mjs prints all the open issues for the Issues page or fails;
 // (10) check says what is set up, and never the token. Unit level: a fake Jira, a fake command line and a fake clock, no child
 // process and no network. The real script with the real command line is one test in queueProposals.test.ts.
@@ -96,6 +96,14 @@ function setup() {
     requests: [] as Req[],
     commands: [] as string[][],
     moves: [] as [string, string][],
+    /** The fields of every issue that was made here. */
+    made: [] as { summary: string; labels: string[] }[],
+    comments: [] as [string, string][],
+    refuseCreate: null as number | null,
+    /** Jira makes the issue, but its answer does not come in time. */
+    lateCreate: false,
+    /** How long the search does not find a new issue. */
+    lag: 0,
     addFails: null as null | ((id: string) => { code: number; err: string } | null),
     /** A crash right after the task is in the queue. */
     dieAfterAdd: false,
@@ -140,7 +148,9 @@ function setup() {
     if (at === 'mypermissions') return reply(200, { permissions: Object.fromEntries(url.searchParams.get('permissions')!.split(',').map((p) => [p, { key: p, havePermission: s.may[p] }])) });
     if (at === 'search/jql') {
       if (!s.may.BROWSE_PROJECTS) return reply(200, { issues: [], isLast: true });
-      const m = /^project = "ENG"(?: AND labels = "([^"]+)")?(?: AND updated >= "-(\d+)m")?( AND statusCategory != Done)? ORDER BY (?:updated ASC|created DESC)$/.exec(url.searchParams.get('jql')!);
+      if (/^project = "ENG" AND labels = "ravenseat" AND created >= "-\d+m" ORDER BY created ASC$/.test(url.searchParams.get('jql')!))
+        return reply(200, { issues: s.issues.filter((i) => i.labels.includes('ravenseat') && s.t >= (i.seenFrom ?? 0)).map((i) => ({ id: i.id, key: i.key, fields: { summary: i.summary } })), isLast: true });
+      const m =/^project = "ENG"(?: AND labels = "([^"]+)")?(?: AND updated >= "-(\d+)m")?( AND statusCategory != Done)? ORDER BY (?:updated ASC|created DESC)$/.exec(url.searchParams.get('jql')!);
       if (!m) return no(400, 'bad query');
       const rows = s.issues.filter((i) => (!m[1] || i.labels.includes(m[1])) && !(m[3] && i.category === 'done') && s.t >= (i.seenFrom ?? 0) && (!m[2] || i.updated >= s.t - Number(m[2]) * MIN)).sort((a, b) => a.updated - b.updated);
       const token = url.searchParams.get('nextPageToken');
@@ -153,14 +163,27 @@ function setup() {
       const nodes = rows.slice(Math.max(0, from - s.repeat), end).map((i) => ({ id: i.id, key: i.key, fields: Object.fromEntries(Object.entries(all(i)).filter(([k]) => asked.includes(k))) }));
       return reply(200, { issues: nodes, ...(end < rows.length ? { nextPageToken: pageToken(end), isLast: false } : { isLast: true }) });
     }
-    const [, id, what] = /^issue\/(\d+)(\/transitions)?$/.exec(at) ?? [];
+    if (at === 'issue' && init.method === 'POST') {
+      if (s.refuseCreate) return no(s.refuseCreate, 'not taken');
+      const { fields } = JSON.parse(init.body!);
+      s.made.push(fields);
+      const n = 100 + s.made.length;
+      issue(n, { summary: fields.summary, labels: fields.labels, updated: s.t, seenFrom: s.t + s.lag });
+      if (s.lateCreate) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      return reply(201, { id: num(n), key: `ENG-${n}` });
+    }
+    const [, id, what] = /^issue\/(\d+|[A-Z]+-\d+)(\/transitions|\/comment)?$/.exec(at) ?? [];
     if (!id || (init.method !== 'GET' && !what)) return no(404, 'null for uri');
-    const x = s.issues.find((i) => i.id === id);
+    const x = s.issues.find((i) => i.id === id || i.key === id);
+    if (x && what === '/comment') {
+      s.comments.push([x.key, JSON.parse(init.body!).body.content[0].content[0].text]);
+      return reply(201, {});
+    }
     if (!x) return no(404, 'Issue does not exist or you do not have permission to see it.');
     const broken = s.broken[x.key];
     if (broken === 'timeout') throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
     if (broken) return no(broken);
-    if (!what) return reply(200, { id, key: x.key, fields: { status: status(x.category) } });
+    if (!what) return reply(200, { id: x.id, key: x.key, fields: { status: status(x.category) } });
     const open = s.may.TRANSITION_ISSUES ? s.steps.filter((st) => !st.from || st.from.includes(x.category)) : [];
     const withFields = url.searchParams.get('expand') === 'transitions.fields';
     if (init.method === 'GET')
@@ -390,13 +413,15 @@ describe('nothing starts without the owner', () => {
     const file = JSON.parse(fs.readFileSync(path.join(__dirname, EX, 'jira', 'ravenseat-plugin.json'), 'utf8'));
     const { plugin, error } = PM.checkManifest(file);
     expect(error).toBeNull();
-    expect(plugin).toMatchObject({ name: 'jira', events: ['task.status-changed'], wants: [], poll: 300, unknownNeeds: [], laterEvents: [] });
+    expect(plugin).toMatchObject({ name: 'jira', events: ['task.created', 'task.status-changed'], wants: [], poll: 300, unknownNeeds: [], laterEvents: [] });
     expect(plugin.env.map((e: { name: string; required: boolean }) => [e.name, e.required])).toEqual([
       ['JIRA_BASE_URL', true],
       ['JIRA_EMAIL', true],
       ['JIRA_API_TOKEN', true],
       ['JIRA_PROJECT', true],
       ['JIRA_LABEL', false],
+      ['JIRA_CREATE', false],
+      ['JIRA_ISSUE_TYPE', false],
     ]);
     const help = plugin.env.map((e: { help: string }) => e.help).join(' ');
     for (const word of ['https://<site>.atlassian.net', 'https://api.atlassian.com/ex/jira/<cloudId>', 'read:jira-work', 'write:jira-work', 'at most a year']) expect(help).toContain(word);
@@ -1476,7 +1501,7 @@ describe('when Jira does not do what is asked', () => {
   });
 });
 
-describe('jira and jira-sync leave each other alone', () => {
+describe('an issue of jira-sync is left alone', () => {
   const syncFile = (s: { dir: string }, o: unknown) => fs.writeFileSync(path.join(s.dir, 'jira-sync.json'), typeof o === 'string' ? o : JSON.stringify(o));
 
   it('an issue of jira-sync is not imported: by its link file, or by the labels it gives', async () => {
@@ -1503,28 +1528,159 @@ describe('jira and jira-sync leave each other alone', () => {
     await t.changed('JIRA-ENG-1');
     expect(t.moves).toEqual([]);
   });
+});
 
-  it('jira-sync makes no issue for an imported task, links no issue the plugin has, and does the rest as before', async () => {
-    const JS = await import(`${EX}/jira-sync.mjs`);
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-jira-sync-')));
-    temps.push(root);
-    const file = path.join(root, '.ravenseat', 'jira', 'jira.json');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const calls: string[] = [];
-    const send = async (url: string, init: { method: string; headers: Record<string, string> }) => {
-      calls.push(url);
-      expect([init.method, new URL(url).pathname]).toEqual(['POST', '/rest/api/3/issue']);
-      expect(init.headers).toMatchObject({ Authorization: AUTH, 'Content-Type': 'application/json' });
-      return new Response(JSON.stringify({ id: num(7), key: 'ENG-7' }), { status: 201 });
+describe('an issue for each new task, only with JIRA_CREATE=on', () => {
+  /** A project where it is on. add: a new task and its event. config: what queue.config.json has. */
+  function creating(env: Record<string, string> = { JIRA_CREATE: 'on' }) {
+    const s = setup();
+    const file = path.join(s.root, 'queue.config.json');
+    const config = (o: unknown) => fs.writeFileSync(file, typeof o === 'string' ? o : JSON.stringify(o));
+    config({});
+    Object.assign(s.env, { QUEUE_CONFIG: file }, env);
+    const add = (id: string, more: Partial<Task> = {}) => {
+      s.tasks.push({ id, status: 'waiting', title: 'Do it', class: 'K', ...more });
+      return s.run([{ id: 'n', name: 'task.created', task: id, data: { title: more.title ?? 'Do it', class: 'K', added_by: more.added_by ?? 'owner' } }]);
     };
-    const env = { JIRA_BASE_URL: SITE, JIRA_EMAIL: EMAIL, JIRA_API_TOKEN: TOKEN, JIRA_PROJECT: 'ENG' };
-    const added = (id: string, title = 'Do it') => JS.run({ schema: 'ravenseat.hook.v1', event: 'task.added', projectRoot: root, task: { id, title, class: 'K' } }, { env, send, root });
-    fs.writeFileSync(file, JSON.stringify({ links: { [num(9)]: { issue: 'ENG-9', task: 'JIRA-ENG-9' } } }));
-    expect(await added('JIRA-ENG-9')).toBe('jira-sync: JIRA-ENG-9 belongs to the jira plugin, nothing sent');
-    expect(await added('T-1', 'Do it [ENG-9]')).toBe('jira-sync: ENG-9 belongs to the jira plugin, nothing sent');
-    fs.writeFileSync(file, '{ half');
-    expect(await added('JIRA-ENG-9')).toMatch(/belongs to the jira plugin/);
-    expect(calls).toEqual([]);
-    expect(await added('T-2')).toBe('jira-sync: created ENG-7 for T-2');
+    const sync = (o: unknown) => fs.writeFileSync(path.join(s.dir, 'jira-sync.json'), JSON.stringify(o));
+    return Object.assign(s, { add, config, sync });
+  }
+  const SYNC_ON = { hooks: { 'task.added': [{ cmd: ['node', '.ravenseat/hooks/jira-sync.mjs'] }] } };
+
+  it.each([[{}], [{ JIRA_CREATE: '' }], [{ JIRA_CREATE: 'off' }]] as Record<string, string>[][])('with %j a new task sends nothing, writes nothing and says nothing', async (env) => {
+    const s = creating(env);
+    expect(await s.add('T-1')).toEqual({ code: 0, out: '', err: '' });
+    expect([s.requests, s.commands, fs.existsSync(s.file)]).toEqual([[], [], false]);
+    s.sync({ tasks: { 'T-2': { issue: 'ENG-2' } }, waiting: { 'T-3': { title: 'x', class: 'K' } } });
+    await s.look();
+    await s.look(60);
+    expect(s.requests.filter((r) => r.method !== 'GET')).toEqual([]);
+    expect(s.links()).toEqual({});
+  });
+
+  it('a new task gets one issue, which is done after the merge and never comes back as a proposal', async () => {
+    const s = creating();
+    await s.add('T-1');
+    await s.run([{ id: 'n2', name: 'task.created', task: 'T-1', data: { title: 'Do it', class: 'K' } }]);
+    expect(s.made).toEqual([expect.objectContaining({ project: { key: 'ENG' }, issuetype: { name: 'Task' }, summary: 'T-1: Do it', labels: ['ravenseat', 'class-K'] })]);
+    const x = s.issues[0];
+    x.labels = ['ravenseat-import']; // someone changed its labels: the link knows it
+    Object.assign(x, { updated: s.t });
+    await s.look();
+    await s.look(60);
+    const page: string[] = [];
+    expect(await JI.main({ env: s.env, send: s.send, dir: s.dir, now: () => s.t, out: (l: string) => page.push(l), err: () => {} })).toBe(0);
+    expect(JSON.parse(page[0]).issues).toEqual([]);
+    expect([s.adds(), s.moves]).toEqual([[], []]);
+    Object.assign(s.task('T-1'), { status: 'done', merge_commit: 'abc1234' });
+    await s.changed('T-1');
+    await s.changed('T-1');
+    await s.look(60);
+    expect([s.moves, s.comments]).toEqual([[['ENG-101', '31']], [['ENG-101', 'Merged in abc1234.']]]);
+    expect(s.made).toHaveLength(1);
+  });
+
+  it('a task that was made from an issue gets none, by the label or on the Issues page', async () => {
+    const s = creating();
+    s.issue(1);
+    await s.look();
+    await s.run([{ id: 'n', name: 'task.created', task: 'JIRA-ENG-1', data: { title: 'x', class: 'K', added_by: 'hook:jira' } }]);
+    await s.add('T-9', { source: 'Issue jira:ENG-9' });
+    await s.look();
+    expect(s.made).toEqual([]);
+  });
+
+  it('a create without an answer is looked up first, also while the search does not find it yet', async () => {
+    const s = creating();
+    Object.assign(s, { lateCreate: true, lag: 4 * MIN });
+    await s.add('T-1');
+    s.lateCreate = false;
+    s.t += MIN / 2;
+    await s.run([{ id: 'x', name: 'task.created', task: 'T-0', data: {} }]);
+    await s.look();
+    expect(s.made).toHaveLength(1);
+    expect(s.links()[num(101)]).toMatchObject({ issue: 'ENG-101', task: 'T-1' });
+  });
+
+  it('a refused create is said once, waits, and is made when Jira takes it', async () => {
+    const s = creating();
+    s.refuseCreate = 400;
+    await s.add('T-1');
+    const said = [await s.look(), await s.look()].map((r) => r.err).join('\n');
+    expect(said.match(/T-1 has no issue yet: .*JIRA_ISSUE_TYPE/g)).toHaveLength(1);
+    s.refuseCreate = null;
+    await s.look();
+    expect(s.made).toHaveLength(1);
+  });
+
+  it('what jira-sync stored is used: its link follows the task, and a create it did not finish is found', async () => {
+    const s = creating();
+    s.issue(5, { labels: ['ravenseat', 'class-K'] });
+    s.issue(6, { labels: ['ravenseat', 'class-K'], summary: 'T-6: Do it' });
+    s.tasks.push({ id: 'T-5', status: 'running' }, { id: 'T-6', status: 'waiting' }, { id: 'T-7', status: 'done' });
+    s.sync({ tasks: { 'T-5': { issue: 'ENG-5' }, 'T-7': { issue: 'ENG-7', merged: true } }, waiting: { 'T-6': { title: 'Do it', class: 'K', tried: START, unsure: true } } });
+    await s.look();
+    await s.run([{ id: 'n', name: 'task.created', task: 'T-5', data: { title: 'Do it', class: 'K' } }]);
+    await s.look(60);
+    expect(s.made).toEqual([]);
+    expect(Object.values(s.links()).map((l) => (l as { task: string }).task).sort()).toEqual(['T-5', 'T-6']);
+    Object.assign(s.task('T-5'), { status: 'done', merge_commit: 'abc1234' });
+    await s.changed('T-5');
+    expect(s.moves).toEqual([['ENG-5', '21'], ['ENG-5', '31']]);
+  });
+
+  it('while jira-sync is on, or it is not known if it is, none is made and one line says so', async () => {
+    const s = creating();
+    s.config(SYNC_ON);
+    await s.add('T-1');
+    const said = [await s.look(), await s.look(), await s.look(60)].map((r) => r.err).join('\n');
+    expect(said.match(/jira-sync is on too/g)).toHaveLength(1);
+    s.config('{ half');
+    await s.add('T-2');
+    expect((await s.look()).err).toMatch(/queue\.config\.json is damaged/);
+    expect(s.made).toEqual([]);
+    s.config({}); // turned off: T-1 was for jira-sync to make, T-2 waited
+    await s.look();
+    expect(s.made.map((f) => f.summary)).toEqual(['T-2: Do it']);
+  });
+
+  it('a title with the key of an issue links that one, and "[UTF-8]" does not', async () => {
+    const s = creating();
+    s.issue(3, { labels: [] });
+    await s.add('T-1', { title: 'Do it [ENG-3]' });
+    await s.add('T-2', { title: 'Read [UTF-8] files' });
+    expect(s.made.map((f) => f.summary)).toEqual(['T-2: Read [UTF-8] files']);
+    expect(s.links()[num(3)]).toMatchObject({ issue: 'ENG-3', task: 'T-1' });
+  });
+
+  it('a create that never reached Jira is sent again once, when the search has not found it for 60 s', async () => {
+    const s = creating();
+    s.down = 'timeout';
+    await s.add('T-1');
+    s.down = null;
+    const sent = () => s.requests.filter((r) => r.method === 'POST').length;
+    s.t += MIN / 2;
+    await s.run([{ id: 'x', name: 'task.created', task: 'T-0', data: {} }]);
+    expect(sent()).toBe(1);
+    s.t += MIN;
+    await s.run([{ id: 'y', name: 'task.created', task: 'T-0', data: {} }]);
+    await s.look();
+    expect([sent(), s.made.length]).toEqual([2, 1]);
+  });
+
+  it.each([
+    ['an issue made for it stays with one line, also when it was only a proposal', { status: 'proposed' }, {}, 1, 1],
+    ['an issue its title names is left alone', { title: 'Do it [ENG-3]', approved: '2026-12-01' }, {}, 0, 0],
+    ['an issue jira-sync stored is left alone', { approved: '2026-12-01' }, { 'T-1': { issue: 'ENG-3' } }, 0, 0],
+    ['no issue is made when that was before the create', { status: 'cancelled' }, {}, 0, 0],
+  ] as [string, Partial<Task>, object, number, number][])('the task is cancelled: %s', async (_, task, stored, made, lines) => {
+    const s = creating();
+    s.issue(3, { labels: [] });
+    s.sync({ tasks: stored });
+    await s.add('T-1', task);
+    s.task('T-1').status = 'cancelled';
+    await s.changed('T-1');
+    const { err } = await s.look(60);
+    expect([s.made.length, s.moves, err.match(/stays where it is/g)?.length ?? 0]).toEqual([made, [], lines]);
   });
 });

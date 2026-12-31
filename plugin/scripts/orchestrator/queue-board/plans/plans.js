@@ -18,9 +18,6 @@
 // The link to the queue: window.QueuePlans.openEntry(id) (marker on the queue cards) and window.QueueBoard.showTask(id)
 // (the links in the Queue tab, set by board.js).
 //
-// The room has two surfaces, Plan entries and Documents and agreements (`surface=doc` in the url).
-// The document surface is drawn by plans/documents.js (window.QueuePlanDoc.cells) with helpers from here.
-//
 // The plan entries can be shown as List or Priority map (`show=map`), and the deadline band sits above
 // the panes. Both are drawn by plans/map.js (window.QueuePlanMap) with helpers from here; the map is the only thing in
 // the room that writes (POST /api/plan-prioritize, after a preview).
@@ -31,9 +28,6 @@
 // The Documents tab reads the sources (GET /api/doc), and the Unregistered box sits below the panes on the Plan
 // entries surface with "New entry" and "Add as source" (preview first). Both are drawn by plans/read.js
 // (window.QueuePlanRead) with helpers from here.
-//
-// The Legal and Launch surfaces are drawn by plans/legal.js
-// (window.QueuePlanLegal), which also does its own write call (the lawyer package).
 //
 // The Overview surface (the start page when you enter Plans) is drawn by plans/overview.js
 // (window.QueuePlanOverview). The keyboard (j, k, Enter, /, 1 to 4, c, x), Ctrl+K, multi select with the action bar,
@@ -51,9 +45,7 @@
   const room = $('plans-room');
   const KEY = 'queue-board-key'; // same as board.js (sessionStorage)
   const OPEN_STORAGE = 'queue-board-plans-open';
-  const FACET_STORAGE = 'queue-board-plans-facets';
   const VIEW_STORAGE = 'queue-board-plans-views';
-  const CLOSED_STORAGE = 'queue-board-plans-doc-closed'; // the document groups you have closed
   // The Roadmap's choices per viewer (layout, group, compact, Details open on the plan page). Only a convenience: with
   // storage blocked the default applies (auto, by the width).
   const ROADMAP_STORAGE = 'queue-board-plans-roadmap';
@@ -70,10 +62,8 @@
     // The Plans state the last time the room was open, so "Plans" at the top takes you back to where you were.
     lastPlans: null,
     openOnes: new Set(readList(OPEN_STORAGE)),
-    facetOpen: new Set(readList(FACET_STORAGE, ['module', 'pri'])),
     ownOnes: readList(VIEW_STORAGE).map(V.cleanOwnView).filter(Boolean),
     undo: [], // previous filter choices (search parts), for "Undo filter"
-    drawer: false, // narrow screen: the filters of Documents and Legal are open as a drawer
     // P4: the open Filter, Sort or narrow "Filter and sort" menu (plans/filter.js), the "Save current as…" field and
     // what is typed in it, so a redraw from a live update keeps them as they were.
     menu: null,
@@ -91,7 +81,6 @@
     // The Issues page (plans/issues.js): the last answer and when it was asked for, the read on its way, the write that
     // runs, the filters and how many rows show.
     issues: { data: null, error: null, at: 0, loading: null, busy: null, type: 'all', source: 'all', state: 'open', limit: window.QueuePlanIssues?.ROWS ?? 0 },
-    closed: new Set(readList(CLOSED_STORAGE)), // closed document groups (open by default)
     roadmap: readObject(ROADMAP_STORAGE), // the viewer's Roadmap choices
     roadmapOpen: new Set(), // the Roadmap sections opened past the fold (this visit only)
     moreViews: false, // the More views disclosure is open
@@ -212,14 +201,12 @@
   // ---- The room and the url ----
   const isPlans = () => s.state.room === 'plans';
   // The modules that can be switched off (features in queue.config.json; board.js sets window.QueueFeatures from the
-  // state). The surfaces that belong to one; a surface that is off is not shown and its url falls back to the overview.
+  // state).
   const featureOn = (name) => window.QueueFeatures?.on(name) ?? true;
-  const SURFACE_FEATURE = { jur: 'plans.legal', launch: 'plans.launch', doc: 'plans.documents' };
   // UXD-6: the app has one Decisions room (board/decide.js), so Plans has no Decisions surface of its own; an old link
-  // with surface=decision falls back like a surface that is off.
+  // with surface=decision shows the overview.
   const REMOVED_SURFACES = new Set(['decision']);
-  const surfaceOn = (id) => !REMOVED_SURFACES.has(id) && (!SURFACE_FEATURE[id] || featureOn(SURFACE_FEATURE[id]));
-  const legalOn = () => featureOn('plans.legal');
+  const surfaceOn = (id) => !REMOVED_SURFACES.has(id);
   /**
    * Opens the app's Decisions room (board/decide.js), on the question `id` when given: decide.js takes the card key
    * `decide:<id>` (as graph.js does). Without decide.js's openDecisions the tab is clicked.
@@ -240,12 +227,12 @@
     });
   }
   /**
-   * The detail panel's tabs (UXD-6): no Decisions tab (the owner questions are answered in the Decisions room), Legal
-   * only with plans.legal on, and the sources are "Spec / Docs".
+   * The detail panel's tabs (UXD-6): no Decisions tab (the owner questions are answered in the Decisions room), and the
+   * sources are "Spec / Docs".
    */
   const TAB_TEXT = { doc: 'Spec / Docs' };
   function detailTabs() {
-    return V.TABS.filter((f) => f.id !== 'decisions' && (f.id !== 'legal' || legalOn())).map((f) => ({
+    return V.TABS.filter((f) => f.id !== 'decisions').map((f) => ({
       ...f,
       text: TAB_TEXT[f.id] ?? f.text,
     }));
@@ -253,10 +240,9 @@
   /** The word for a priority: "Owner" reads "Needs decision" (UXD-6, plain words); the rest as V.PRIORITY. */
   // The owner priority reads "Needs decision" in V.PRIORITY itself (UXD-6), so every place says the same.
   const priText = (val) => V.PRIORITY[val]?.text ?? val ?? 'unknown';
-  /** The Now categories of a plan in words; "before prod" only with plans.launch on (UXD-6). '' when none. */
+  /** The Now categories of a plan in words, without the "before prod" marker (V.shownCategories). '' when none. */
   const catText = (p) =>
-    (p.now_category ?? [])
-      .filter((k) => k !== 'for-prod' || featureOn('plans.launch'))
+    V.shownCategories(p.now_category ?? [])
       .map((k) => V.CATEGORY[k] ?? k)
       .join(', ');
 
@@ -474,7 +460,7 @@
       return;
     }
     const d = s.data;
-    // A surface whose module is off (an old link or bookmark) shows the overview instead.
+    // A surface the room no longer has (an old link or bookmark) shows the overview instead.
     if (!surfaceOn(s.state.surface)) s.state = { ...s.state, surface: 'overview' };
     const t = s.state;
     // The overview is drawn by overview.js.
@@ -491,14 +477,14 @@
     }
     // PLANS-INBOX-UX-1: dedicated full-width Inbox tab (plans/triage.js surface) with quick filters and bulk triage.
     if (t.surface === 'inbox' && window.QueuePlanTriage?.surface) {
-      room.classList.remove('has-selected', 'drawer-open');
+      room.classList.remove('has-selected');
       const p = t.entry ? entryFor(t.entry) : null;
       const body =
         p && window.QueuePlanRoadmap
           ? window.QueuePlanRoadmap.page(roadmapHelp, d, p)
           : window.QueuePlanTriage.surface(triageHelp, d);
       fillRoom(
-        pathEl(d, { drawer: false }),
+        pathEl(d),
         surfaceOptionEl(d),
         el(
           'div',
@@ -516,9 +502,9 @@
       return;
     }
     if (t.surface === 'issues' && window.QueuePlanIssues) {
-      room.classList.remove('has-selected', 'drawer-open');
+      room.classList.remove('has-selected');
       fillRoom(
-        pathEl(d, { drawer: false }),
+        pathEl(d),
         surfaceOptionEl(d),
         el('div', { class: 'plans-roadmap-scroll', 'data-scroll': 'issues' }, window.QueuePlanIssues.page(issuesHelp)),
       );
@@ -528,7 +514,7 @@
     // The Roadmap and the plan page are drawn by roadmap.js (P1 and P2 of the Plans rework). No filter pane and no
     // detail panel: the page is one column that scrolls, and the plan page takes the whole width.
     if (t.surface === 'roadmap' && window.QueuePlanRoadmap) {
-      room.classList.remove('has-selected', 'drawer-open');
+      room.classList.remove('has-selected');
       const p = t.entry ? entryFor(t.entry) : null;
       // P4: the Roadmap's plans in the chosen Sort (Roadmap order by default).
       // P5: with a search, the plans found in their plan document come after the ones whose own words match.
@@ -541,7 +527,7 @@
       // the same count as the toolbar (dropped and Inbox-tab items are excluded)
       if (!p) announce(sorted.filter((x) => x.priority !== 'drop' && V.horizonFor(x) !== 'inbox').length);
       fillRoom(
-        pathEl(d, { drawer: false }),
+        pathEl(d),
         surfaceOptionEl(d),
         el(
           'div',
@@ -561,73 +547,47 @@
       afterDrawing(focusKey, cursor, scrolling, false);
       return;
     }
-    // the document surface is drawn by documents.js; the plan entries as before.
-    const docSurface = t.surface === 'doc' && !!window.QueuePlanDoc;
-    // Legal and Launch are drawn by legal.js.
-    const jbSurface = V.JB_SURFACES.includes(t.surface) && !!window.QueuePlanLegal;
-    if (jbSurface) {
-      room.classList.toggle('has-selected', window.QueuePlanLegal.hasSelected(legalHelp, d));
-      room.classList.toggle('drawer-open', s.drawer);
-      fillRoom(
-        pathEl(d),
-        surfaceOptionEl(d),
-        t.surface === 'launch' && window.QueuePlanMap
-          ? window.QueuePlanMap.deadlineBand(mapHelp, d, window.QueuePlanLegal.launchIds(d))
-          : null,
-        window.QueuePlanLegal.cells(legalHelp, d),
-      );
-      afterDrawing(focusKey, cursor, scrolling, scroll);
-      return;
-    }
     // the priority map (show=map) has the same filters and selection as the list, plus the dropped ones for the folded
     // Drop column.
-    const map = !docSurface && t.show === 'map' && !!window.QueuePlanMap;
+    const map = t.show === 'map' && !!window.QueuePlanMap;
     // tree map (show=treeMap) and dependencies (show=dep), with the same filters and selection as the list.
-    const structure =
-      !docSurface && (t.show === 'treeMap' || t.show === 'dep') && !!window.QueuePlanStructure;
+    const structure = (t.show === 'treeMap' || t.show === 'dep') && !!window.QueuePlanStructure;
     // P4: the list follows the chosen Sort (within each project, since the list is grouped); the maps have their own order.
-    const sortable = !docSurface && !map && !structure;
-    const match = docSurface
-      ? []
-      : sortable
-        ? V.searchWithDocuments(d.entries, t.filter, t.search, docHitsFor(t.search), { sort: currentSort() })
-        : V.filter(d.entries, t.filter, t.search);
-    const selected = !docSurface && t.entry ? entryFor(t.entry) : null;
-    const selectedDoc = docSurface && t.doc ? (d.documents ?? []).some((x) => x.id === t.doc) : false;
-    room.classList.toggle('has-selected', docSurface ? selectedDoc : !!selected);
-    room.classList.toggle('drawer-open', s.drawer);
+    const sortable = !map && !structure;
+    const match = sortable
+      ? V.searchWithDocuments(d.entries, t.filter, t.search, docHitsFor(t.search), { sort: currentSort() })
+      : V.filter(d.entries, t.filter, t.search);
+    const selected = t.entry ? entryFor(t.entry) : null;
+    room.classList.toggle('has-selected', !!selected);
     const pickedOut = V.countFilters(t.filter) > 0 || !!t.search;
-    if (!docSurface) announce(match.length);
+    announce(match.length);
     fillRoom(
-      // Plan entries has no filter column any more (P4): its search, Filter and Sort sit in a toolbar, so no drawer.
-      pathEl(d, { drawer: docSurface }),
+      pathEl(d),
       surfaceOptionEl(d),
-      docSurface ? null : entriesToolbarEl(d, match, { sort: sortable }),
-      docSurface ? null : (window.QueuePlanCapture?.form(captureHelp) ?? null),
+      entriesToolbarEl(d, match, { sort: sortable }),
+      window.QueuePlanCapture?.form(captureHelp) ?? null,
       // PC-2: the "Clean up plans" panel, under the toolbar while it is open.
-      docSurface ? null : (window.QueuePlanCleanup?.panel(cleanupHelp) ?? null),
-      docSurface || !window.QueuePlanMap
-        ? null
-        : window.QueuePlanMap.deadlineBand(mapHelp, d, pickedOut ? match.map((p) => p.id) : null),
-      docSurface
-        ? window.QueuePlanDoc.cells(docHelp, d)
-        : el(
-            'div',
-            { class: 'plans-grid plans-grid-wide' },
-            map
-              ? window.QueuePlanMap.middle(mapHelp, d, V.mapEntries(d.entries, t.filter, t.search), selected)
-              : structure
-                ? window.QueuePlanStructure[t.show](structureHelp, d, match, selected)
-                : listEl(d, match, selected),
-            detailEl(d, selected),
-          ),
+      window.QueuePlanCleanup?.panel(cleanupHelp) ?? null,
+      window.QueuePlanMap
+        ? window.QueuePlanMap.deadlineBand(mapHelp, d, pickedOut ? match.map((p) => p.id) : null)
+        : null,
+      el(
+        'div',
+        { class: 'plans-grid plans-grid-wide' },
+        map
+          ? window.QueuePlanMap.middle(mapHelp, d, V.mapEntries(d.entries, t.filter, t.search), selected)
+          : structure
+            ? window.QueuePlanStructure[t.show](structureHelp, d, match, selected)
+            : listEl(d, match, selected),
+        detailEl(d, selected),
+      ),
       // The Unregistered box, only on the Plan entries surface. Below the list: its answer comes late, and must not push
       // the list down (BOARD-ENTRIES-1).
-      docSurface || !window.QueuePlanRead ? null : window.QueuePlanRead.unregisteredBox(readHelp, d),
+      window.QueuePlanRead ? window.QueuePlanRead.unregisteredBox(readHelp, d) : null,
       // the action bar for multi select, at the bottom.
-      docSurface || !window.QueuePlanWork ? null : window.QueuePlanWork.optionLine(workHelp, d),
+      window.QueuePlanWork ? window.QueuePlanWork.optionLine(workHelp, d) : null,
     );
-    afterDrawing(focusKey, cursor, scrolling, scroll && (selected || selectedDoc));
+    afterDrawing(focusKey, cursor, scrolling, scroll && selected);
   }
 
   /** After drawing: scrolling, focus and cursor back, and the chosen row in view (with `scroll`). */
@@ -648,15 +608,13 @@
     }
     if (scroll)
       room
-        .querySelector('.plans-entry.selected, .doc-row.selected, .jb-row.selected')
+        .querySelector('.plans-entry.selected')
         ?.scrollIntoView({ block: 'nearest' });
   }
 
-  // ---- the surfaces in the room (Plan entries, Documents and agreements, and Legal, Decisions and
-  // Launch) ----
+  // ---- the surfaces in the room (V.SURFACES) ----
   function surfaceOptionEl(d) {
     const now = V.SURFACES.some((f) => f.id === s.state.surface) ? s.state.surface : 'entries';
-    // Legal and Decisions show the open ones, Launch what remains.
     window.QueuePlanIssues?.ensure(issuesHelp);
     const count = { ...V.surfaceCount(d), issues: s.issues.data?.count };
     // The overview is not a tab any more (it is under More views, with the maps); without roadmap.js loaded it stays.
@@ -674,17 +632,7 @@
         class: 'plans-surfaces',
         role: 'tablist',
         'aria-label': 'What the room shows',
-        onkeydown: (e) => {
-          const buttons = [...e.currentTarget.querySelectorAll('[role="tab"]')];
-          const i = buttons.indexOf(document.activeElement);
-          if (i < 0) return;
-          const j = window.QueueA11y.tabMeasure(buttons.length, i, e.key);
-          if (j == null) return;
-          e.preventDefault();
-          buttons[i].tabIndex = -1;
-          buttons[j].tabIndex = 0;
-          buttons[j].focus();
-        },
+        onkeydown: moveInTabs,
       },
       ...shown.map((f) =>
           el(
@@ -829,7 +777,6 @@
     activeFilters: (d) => activeFiltersEl(d),
     selectEntry: (id, tab) =>
       useState({ ...s.state, entry: id, tab: tab ?? s.state.tab }, { push: true }),
-    selectDoc: (id) => useState({ ...s.state, surface: 'doc', doc: id }, { scroll: true }),
   };
 
   /**
@@ -846,6 +793,23 @@
     setDep: (dep) => useState({ ...s.state, dep }),
   };
 
+  /** The keys of a row of tabs (arrows, Home, End): focus moves, and the Tab key follows it. */
+  function moveInTabs(e) {
+    const buttons = [...e.currentTarget.querySelectorAll('[role="tab"]')];
+    const i = buttons.indexOf(document.activeElement);
+    if (i < 0) return;
+    const j = window.QueueA11y.tabMeasure(buttons.length, i, e.key);
+    if (j == null) return;
+    e.preventDefault();
+    buttons[i].tabIndex = -1;
+    buttons[j].tabIndex = 0;
+    buttons[j].focus();
+  }
+
+  /** Opens an entry's Summary in the list, without filters or a search that could hide it. */
+  const goToEntry = (id) =>
+    useState({ ...s.state, surface: 'entries', filter: V.emptyFilter(), search: '', entry: id, tab: 'summary' }, { scroll: true });
+
   /** The helpers read.js gets (the reader and the Unregistered box). */
   const readHelp = {
     el,
@@ -855,78 +819,7 @@
     list: (...a) => list(...a),
     draw: (opts) => draw(opts),
     get: (force) => get(force),
-    goToEntry: (id) =>
-      useState(
-        {
-          ...s.state,
-          surface: 'entries',
-          filter: V.emptyFilter(),
-          search: '',
-          entry: id,
-          tab: 'summary',
-        },
-        { scroll: true },
-      ),
-  };
-
-  /** The helpers documents.js gets (same building blocks as the plan entries, so there is one design language). */
-  const docHelp = {
-    el,
-    // UXD-6: the module switches (plans.legal, plans.launch), so legal and launch text stays out when they are off.
-    featureOn: (name) => featureOn(name),
-    legalOn,
-    // UXD-6: owner questions are answered in the app's Decisions room (overview.js, legal.js through the helpers below)
-    openDecisions: (id) => openDecisions(id),
-    copy,
-    copyButton,
-    cliChip,
-    date,
-    field: (...a) => field(...a),
-    list: (...a) => list(...a),
-    priEl: (p) => priEl(p),
-    state: () => s.state,
-    use: (change, opts) => useState({ ...s.state, ...change }, opts),
-    newDocFilter: (dfilter, extra = {}) =>
-      useState({ ...s.state, dfilter, doc: null, ...extra }),
-    facetIsOpen: (key, standard = []) =>
-      s.facetOpen.has(key) || (standard.includes(key) && !s.facetOpen.has(`!${key}`)),
-    setFacetOpen: (key, open) => {
-      if (open) {
-        s.facetOpen.add(key);
-        s.facetOpen.delete(`!${key}`);
-      } else {
-        s.facetOpen.delete(key);
-        s.facetOpen.add(`!${key}`);
-      }
-      save(FACET_STORAGE, [...s.facetOpen]);
-    },
-    isClosed: (key) => s.closed.has(key),
-    toggleClosed: (key) => {
-      if (s.closed.has(key)) s.closed.delete(key);
-      else s.closed.add(key);
-      save(CLOSED_STORAGE, [...s.closed]);
-      draw();
-    },
-    goToEntry: (id) =>
-      useState(
-        {
-          ...s.state,
-          surface: 'entries',
-          filter: V.emptyFilter(),
-          search: '',
-          entry: id,
-          tab: 'summary',
-        },
-        { scroll: true },
-      ),
-  };
-
-  /** The helpers legal.js gets (the document helpers plus message and fetching; the writing lives in legal.js). */
-  const legalHelp = {
-    ...docHelp,
-    message,
-    draw: (opts) => draw(opts),
-    get: (force) => get(force),
+    goToEntry,
   };
 
   /**
@@ -934,7 +827,17 @@
    * entries in the list is the one shown (DOM), so j and k follow the folding.
    */
   const workHelp = {
-    ...legalHelp,
+    el,
+    message,
+    copy,
+    date,
+    draw: (opts) => draw(opts),
+    get: (force) => get(force),
+    state: () => s.state,
+    use: (change, opts) => useState({ ...s.state, ...change }, opts),
+    // UXD-6: owner questions are answered in the app's Decisions room
+    openDecisions: (id) => openDecisions(id),
+    goToEntry: readHelp.goToEntry,
     room,
     isPlans,
     data: () => s.data,
@@ -1027,10 +930,8 @@
     captureForm: () => window.QueuePlanCapture?.form(captureHelp) ?? null,
     // P7: Claude's proposal on an Inbox row (plans/triage.js); null outside the Inbox or with features.plans off.
     triageBlock: (p) => window.QueuePlanTriage?.block(triageHelp, p) ?? null,
-    // UXD-6: the plan page's one primary "Add to queue" (the dialog in plans/read.js), the legal switch and the link to
-    // the Decisions room.
+    // UXD-6: the plan page's one primary "Add to queue" (the dialog in plans/read.js) and the link to the Decisions room.
     addTaskButton: (p) => addTaskButton(p),
-    legalOn,
     decisionsLink: () => decisionsLink(),
     openInbox: ({ query = '', project = '' } = {}) => {
       Object.assign(s.inbox, { query: String(query ?? ''), project: String(project ?? ''), origin: 'all', limit: 50, selected: new Set(), bulkError: null });
@@ -1048,7 +949,7 @@
   /**
    * The helpers plans/capture.js gets. The form's state lives in `s.capture`, so a live redraw keeps what is typed;
    * typing itself does not redraw (redraw: false), only opening, closing, an error or a save does. The writing (POST)
-   * lives in capture.js, as it does in work.js and legal.js: the room itself only reads.
+   * lives in capture.js, as it does in work.js: the room itself only reads.
    */
   const captureHelp = {
     el,
@@ -1159,7 +1060,7 @@
   }
 
   // ---- The breadcrumb ----
-  function pathEl(d, { drawer = true } = {}) {
+  function pathEl(d) {
     const part = V.breadcrumbs(s.state, d);
     return el(
       'nav',
@@ -1179,7 +1080,6 @@
                   class: 'link-button',
                   text: l.text,
                   'data-focus': `path:${l.level}`,
-                  // the parts on the document surface carry the state a click gives.
                   // from a plan page back to the Roadmap, focus lands on the plan's card again.
                   onclick: () =>
                     l.state
@@ -1195,33 +1095,6 @@
       // P9: the start lines for Claude Code sit in one quiet menu after the trail instead of a Copy button per part
       // (a rare action that made the trail loud and long).
       pathCopyEl(part),
-      // the Roadmap has no filter pane (its search is in its own toolbar), so no Filters button.
-      !drawer
-        ? null
-        : el(
-        'button',
-        {
-          type: 'button',
-          class: 'button button-outline plans-drawer-button',
-          'aria-expanded': s.drawer ? 'true' : 'false',
-          'aria-controls': 'plans-filters',
-          'data-focus': 'drawer',
-          onclick: () => {
-            s.drawer = !s.drawer;
-            draw();
-          },
-        },
-        (() => {
-          const fl = s.state.surface;
-          const n =
-            fl === 'doc'
-              ? V.countDocFilters(s.state.dfilter)
-              : fl === 'jur'
-                ? V.countJbFilters(s.state.jfilter)
-                : V.countFilters(s.state.filter);
-          return `Filters${n ? ` (${n})` : ''}`;
-        })(),
-      ),
       // B30, UX-3: the "?" toggletip for the Plans room, last in its one-line header (toggletip is the board's, board/tips.js).
       typeof toggletip === 'function' ? toggletip('plans.page', { label: 'Plans' }) : null,
     );
@@ -1298,8 +1171,6 @@
   /** The helpers plans/filter.js gets. Every change redraws the room with the focus on the control it belongs to. */
   const filterHelp = {
     el,
-    // UXD-6: Legal resolution and Before prod only with plans.legal and plans.launch on.
-    featureOn: (name) => featureOn(name),
     state: () => s.state,
     data: () => s.data,
     width: () => window.innerWidth,
@@ -1661,12 +1532,11 @@
     );
   }
 
-  /** The warning icons on the row: owner question, legal, stale and deadline. The symbol always carries a text as well. */
+  /** The warning icons on the row: owner question, stale and deadline. The symbol always carries a text as well. */
   function notices(p) {
     const out = [];
     const openSp = (p.ownerQuestions ?? []).filter((x) => !x.resolved).length;
     if (openSp) out.push({ k: 'owner', draw: '?', text: `${openSp} open owner questions` });
-    if (p.legal_open && legalOn()) out.push({ k: 'jur', draw: '§', text: `${p.legal_open} open legal points` });
     if (p.stale) out.push({ k: 'stale', draw: '⟳', text: 'The verification is stale' });
     if (p.deadline) {
       const band = V.deadlineBand(p.deadline);
@@ -1772,8 +1642,7 @@
         }),
       );
     const t = s.state;
-    // UXD-6: with plans.legal off the check before adding has no legal warning
-    const k = V.prepare(legalOn() ? p : { ...p, legal: null }, d);
+    const k = V.prepare(p, d);
     const tabs = detailTabs();
     const tabIdx = Math.max(
       0,
@@ -1782,7 +1651,6 @@
     const counters = {
       doc: p.sources.length,
       queue: p.queue.length,
-      legal: p.legal_open,
       history: p.history.length,
     };
     const tabList = el(
@@ -1791,17 +1659,7 @@
         class: 'plans-tabs',
         role: 'tablist',
         'aria-label': 'Details about the entry',
-        onkeydown: (e) => {
-          const buttons = [...e.currentTarget.querySelectorAll('[role="tab"]')];
-          const i = buttons.indexOf(document.activeElement);
-          if (i < 0) return;
-          const j = window.QueueA11y.tabMeasure(buttons.length, i, e.key);
-          if (j == null) return;
-          e.preventDefault();
-          buttons[i].tabIndex = -1;
-          buttons[j].tabIndex = 0;
-          buttons[j].focus();
-        },
+        onkeydown: moveInTabs,
       },
       ...tabs.map((f, i) =>
         el(
@@ -1937,12 +1795,6 @@
 
   // withSummary false: the plan page shows the summary at the top already, so its Details leaves it out.
   function tabContent(tab, p, d, { withSummary = true } = {}) {
-    const over = [
-      ...V.breadcrumbs({ entry: p.id, filter: V.emptyFilter() }, d)
-        .slice(1, 3)
-        .map((l) => l.text),
-      p.id,
-    ];
     if (tab === 'summary') {
       const v = V.PRIORITY[p.priority];
       return el(
@@ -2077,57 +1929,6 @@
             ),
           ),
           'No queue tasks yet. "Add to queue" adds one as a proposal you approve.',
-        ),
-      );
-    }
-    if (tab === 'legal') {
-      const j = p.legal;
-      if (!j) return el('p', { class: 'empty', text: 'No legal points on the entry.' });
-      const pv = j.privacy ?? null;
-      return el(
-        'div',
-        {},
-        el(
-          'dl',
-          { class: 'plans-field' },
-          field('Affects', (j.affects ?? []).join('; ')),
-          field(
-            'Privacy',
-            pv
-              ? [
-                  pv.art9 ? 'art. 9 data' : null,
-                  pv.dpia ? `DPIA: ${pv.dpia}` : null,
-                  pv.dpa_change ? 'DPA must change' : null,
-                ]
-                  .filter(Boolean)
-                  .join(', ')
-              : null,
-          ),
-        ),
-        list(
-          (j.points ?? []).map((x) =>
-            el(
-              'li',
-              { class: 'plans-point' },
-              el('p', {}, el('strong', { text: x.id ?? '' }), ` ${x.question ?? ''}`),
-              el(
-                'p',
-                { class: 'plans-point-meta' },
-                el('span', { class: 'badge', text: `Status: ${x.status ?? 'unknown'}` }),
-                x.blocks
-                  ? el('span', { class: 'badge', text: `Blocks: ${x.blocks}` })
-                  : null,
-                x.deadline ? el('span', { class: 'badge', text: `Deadline ${x.deadline}` }) : null,
-                x.id
-                  ? copyButton(V.copyLine('jur', x.id, over), `Copy the start line for ${x.id}`)
-                  : null,
-              ),
-              x.ai_assessment
-                ? el('p', { class: 'plans-help', text: `AI assessment: ${x.ai_assessment}` })
-                : null,
-            ),
-          ),
-          'No points.',
         ),
       );
     }

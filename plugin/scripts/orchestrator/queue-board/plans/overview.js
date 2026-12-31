@@ -5,9 +5,9 @@
 // One screen that answers "where are we":
 //   - "Working now" at the top: entries a /plans session is working on (active_session, pulse marker, gone after 2 hours),
 //   - one shared legend, then eight module cards (count, a priority bar and a maturity bar with labelled segments, how
-//     much is built, and up to three warning counts: owner questions, legal and stale, each only when it is over 0); a
+//     much is built, and up to two warning counts: owner questions and stale, each only when it is over 0); a
 //     click opens the list filtered on the module, and a Details disclosure under each card holds the full breakdown,
-//   - "Waiting on you": the five owner questions and legal points that block the most, with an answer button,
+//   - "Waiting on you": the five owner questions that block the most, with an answer button,
 //   - the capacity in Now, with a notice when Now grows faster than the queue drains,
 //   - recently changed and recently registered.
 // The rules (moduleSummary, waitingOnYou, workingNow, capacity and recent) are the pure functions in queuePlanView.js;
@@ -180,7 +180,6 @@
           'span',
           { class: 'overview-warnings' },
           notice('?', k.ownerQuestions, 'owner question', 'owner questions', 'v-owner'),
-          h.legalOn?.() === false ? null : notice('§', k.legal, 'legal point', 'legal points', 'v-legal'),
           notice('⟳', k.stale, 'stale', 'stale', 'v-stale'),
           k.active
             ? h.el(
@@ -264,8 +263,7 @@
   }
 
   function waitingEl(h, d) {
-    // UXD-6: with plans.legal off the legal points are left out (no "§ Legal" rows).
-    const v = V.waitingOnYou(h.legalOn?.() === false ? { ...d, jur_points: [] } : d);
+    const v = V.waitingOnYou(d);
     return h.el(
       'section',
       { class: 'overview-box', 'aria-label': 'Waiting on you' },
@@ -285,12 +283,12 @@
             'ol',
             { class: 'overview-list' },
             ...v.points.map((x) =>
-              (x.type === 'owner' && ownerRow(h, d, x)) || h.el(
+              ownerRow(h, d, x) || h.el(
                 'li',
                 { class: 'overview-row overview-waiting' },
                 h.el('span', {
                   class: `badge overview-type t-${x.type}`,
-                  text: x.type === 'owner' ? V.DEC_TYPE.question : '§ Legal',
+                  text: V.DEC_TYPE.question,
                 }),
                 h.el('span', { class: 'overview-id', text: x.id }),
                 h.el('span', {
@@ -311,15 +309,12 @@
                   text: 'Answer',
                   'aria-label': `Answer ${x.id}`,
                   'data-focus': `answer:${x.type}:${x.id}`,
-                  onclick: () =>
-                    x.type === 'owner'
-                      ? h.openDecisions?.(x.id)
-                      : h.use({ surface: 'jur', jur: x.id }, { scroll: true }),
+                  onclick: () => h.openDecisions?.(x.id),
                 }),
               ),
             ),
           )
-        : h.el('p', { class: 'empty', text: 'Nothing is waiting on you.' }),
+        : h.el('p', { class: 'empty', text: 'No open questions. Plans that need a decision are on the Roadmap.' }),
     );
   }
 

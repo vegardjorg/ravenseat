@@ -67,12 +67,9 @@ export function detectedStacks() {
 /** Optional custom guard test folder from queue.config.json (`gates.guardDir`), or null. */
 export const guardDirOf = () => (typeof CONFIG.gates?.guardDir === 'string' && CONFIG.gates.guardDir.trim() ? CONFIG.gates.guardDir.trim() : null);
 
+/** Null when missing or broken: the scan rebuilds it from the time log. */
 function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null; // missing or broken: the scan rebuilds it from the time log
-  }
+  return require('./lib/smallHelpers.js').orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 }
 
 /** Writes a file atomically (lib/store/fileBackend.js: a unique tmp file and a rename, the tmp removed on a failure). */

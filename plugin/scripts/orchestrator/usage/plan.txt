@@ -49,17 +49,3 @@ node scripts/orchestrator/queue.mjs plan areas [--link] [--prune] [--dry] [--jso
 node scripts/orchestrator/queue.mjs plan backup [--push] [--dry]   (runs the script in config().planBackup, with
      QUEUE_ROOT = the project root; QUEUE_PLAN_BACKUP overrides the path. No script = exit 1 and a pointer to
      ravenseat backup, which backs up the queue and the plans)
-
-node scripts/orchestrator/queue.mjs plan doc show [--group g ...] [--status s ...] [--audience m ...] [--priority p ...]
-     [--problems] [--search "..."] [--all] [--json]   ("What must be done" at the top, then a table per group)
-node scripts/orchestrator/queue.mjs plan doc get <DOC-id> [--json]   (versionSkew, next revision, links,
-     copy line)
-node scripts/orchestrator/queue.mjs plan doc new --file <json>            (one document or a list)
-node scripts/orchestrator/queue.mjs plan doc edit <DOC-id> [--field name=val ...] [--set '{...}']
-node scripts/orchestrator/queue.mjs plan doc revise <DOC-id> [--version v] [--date YYYY-MM-DD] [--remark "..."]
-     (last_revised, new version and a line in revisions; gives a new next revision)
-node scripts/orchestrator/queue.mjs plan doc check [--write] [--dry] [--json]   (the consistency checks in queuePlan.js, e.g.
-     the vendor list against config().documents and overdue revisions; --write enters the findings as problems with
-     source check:<type>; also shown in `plan check`)
-node scripts/orchestrator/queue.mjs plan doc web [--write] [--dry] [--json]    (manual only: GET on the published
-     web addresses, whether they answer and the version stated there)

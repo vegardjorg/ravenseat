@@ -97,7 +97,7 @@ describe('the lite filter', () => {
     expect(plans.fullOnlyCategory).toBe(true);
     const lines = SV.cliLines(v, { cli: 'ravenseat' });
     expect(lines).toContain('Plans and focus: full mode only (ravenseat mode full).');
-    expect(lines.join('\n')).not.toContain('features.plans.legal');
+    expect(lines.join('\n')).not.toContain('plans.checkpoint');
   });
 
   it('--changed shows only what differs from the default, from every level', () => {
@@ -329,9 +329,9 @@ describe('setJsonText: the shared writer keeps the form of the file', () => {
     expect(SV.setJsonText(FILE, ['push', 'minTasks'], 10)).toBe(FILE);
   });
 
-  it('pathOf finds the segments from STANDARD (features.plans.legal is one key under features)', () => {
+  it('pathOf finds the segments from STANDARD (a dotted key under features is one key)', () => {
     expect(SV.pathOf('push.mode')).toEqual(['push', 'mode']);
-    expect(SV.pathOf('features.plans.legal')).toEqual(['features', 'plans.legal']);
+    expect(SV.pathOf('features.a.b', { features: { 'a.b': false } })).toEqual(['features', 'a.b']);
     expect(SV.pathOf('guidance')).toEqual(['guidance']);
   });
 });
@@ -892,7 +892,7 @@ describe('retired settings of bundle A2 in the file (SETTINGS-CUT-A2)', () => {
   const own = {
     focus: { continueWhenEmpty: true },
     plans: { startView: 'overview', inboxTriage: 'idle' },
-    features: { 'plans.inbox': false, 'plans.legal': true },
+    features: { 'plans.inbox': false, cloud: true },
     links: { addWarn: false, doctor: true },
     zones: { detect: false },
     add: { largeBatchWarn: 0 },
@@ -900,7 +900,7 @@ describe('retired settings of bundle A2 in the file (SETTINGS-CUT-A2)', () => {
   };
   const config = () => KK.resolveOwn(configFor(own), own);
 
-  it('retiredSettings finds them in table order; the kept keys (inboxTriage, plans.legal, links.doctor) are not ones', () => {
+  it('retiredSettings finds them in table order; the kept keys (inboxTriage, features.cloud, links.doctor) are not ones', () => {
     expect(KK.retiredSettings(own).map((s: any) => [s.key, s.value])).toEqual([
       ['plans.startView', 'overview'],
       ['features.plans.inbox', false],
@@ -922,6 +922,25 @@ describe('retired settings of bundle A2 in the file (SETTINGS-CUT-A2)', () => {
     expect(rows.filter((r: any) => r.status !== 'INFO' && /startView|continueWhenEmpty|addWarn|largeBatchWarn|zones\.detect|compact\.focus/.test(r.message))).toEqual([]);
     const set = SV.internalSet({ config: config(), own });
     expect(set.filter((s: any) => s.retired).map((s: any) => s.key)).toContain('features.plans.inbox');
+  });
+});
+
+describe('features.plans.documents, legal and launch in an old file (PLAN-ROOMS-OUT-1)', () => {
+  const KEYS = ['features.plans.legal', 'features.plans.launch', 'features.plans.documents'];
+  const own = { features: { 'plans.documents': true, 'plans.legal': true, 'plans.launch': true } };
+  const config = () => KK.resolveOwn(configFor(own), own);
+
+  it('the config loads without an error, the settings are not listed, and prune removes them', () => {
+    const all = view({ own }).categories.flatMap((c: any) => c.rows.map((r: any) => r.key));
+    expect(all).toContain('features.plans');
+    for (const key of KEYS) expect(all).not.toContain(key);
+    expect(R.SETTINGS.map((r: any) => r.key).filter((k: string) => KEYS.includes(k))).toEqual([]);
+    const rows = SV.doctorRows({ config: config(), queue: { tasks: [] }, own, cli: 'ravenseat' });
+    expect(rows.filter((r: any) => r.status !== 'INFO' && /plans\.(documents|legal|launch)/.test(r.message))).toEqual([]);
+    const retired = SV.internalSet({ config: config(), own }).filter((s: any) => s.retired);
+    expect(retired.map((s: any) => s.key)).toEqual(KEYS);
+    const text = JSON.stringify(own, null, 2);
+    expect(JSON.parse(retired.reduce((t: string, s: any) => SV.removeJsonText(t, s.segs), text))).toEqual({});
   });
 });
 

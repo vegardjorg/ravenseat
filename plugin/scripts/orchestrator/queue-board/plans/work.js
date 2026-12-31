@@ -20,9 +20,8 @@
 
 (function () {
   const V = window.QueuePlanView;
-  // UXD-6: the Now categories to offer; "before prod" only with plans.launch on.
-  const categories = () =>
-    Object.entries(V.CATEGORY).filter(([k]) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false);
+  // The Now categories to offer.
+  const categories = () => V.shownCategories().map((k) => [k, V.CATEGORY[k]]);
   const RECENT_STORAGE = 'queue-board-plans-recent';
   const CHANGED_MS = 12_000; // how long "changed by session" shows
 
@@ -762,8 +761,7 @@
         h.message('Select an entry first (Prepare for queue applies to one entry).', true);
         return;
       }
-      // UXD-6: no legal warning with plans.legal off
-      const r = V.prepare(window.QueueFeatures?.on?.('plans.legal') === false ? { ...p, legal: null } : p, d);
+      const r = V.prepare(p, d);
       h.copy(r.line);
       if (r.warnings.length) h.message(`${r.line}\nMark: ${r.warnings.join(' ')}`, true);
     } else if (k.id === 'overview') h.use({ surface: 'overview' });

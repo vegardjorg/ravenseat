@@ -36,6 +36,7 @@ import { BASE_SETUP, BH, readHealth, recordVerdict, redLines, runCheckNow, unver
 const UM = require('./lib/undoMerge.js');
 const ML = require('./lib/mergeLock.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
+const { releaseAtExit, releaseOnSignal } = require('./lib/smallHelpers.js');
 
 const short = (sha) => String(sha ?? '').slice(0, 12);
 const norm = (p) => {
@@ -93,27 +94,7 @@ function takeLock(id) {
     const folderLock = isFolderLock(got.file, FOLDER);
     die(UM.lockRefusal({ id, ravenseat: CLI, file: got.file, holder: got.holder ?? null, seen: got.seen ?? null, folderLock }));
   }
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    try {
-      ML.release(FOLDER, got.lock);
-    } catch {
-      /* a lock that cannot be removed is taken over as stale by the next merge (the pid is gone) */
-    }
-  };
-  process.on('exit', release);
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    try {
-      process.on(sig, () => {
-        release();
-        process.exit(130);
-      });
-    } catch {
-      /* a signal this platform does not have */
-    }
-  }
+  releaseOnSignal(releaseAtExit(() => ML.release(FOLDER, got.lock)));
 }
 
 /** y/N on a terminal. True only for y or yes. */

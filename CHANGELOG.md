@@ -83,6 +83,9 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The `ntfy-owner-needed` sample no longer ships, since the `ntfy` plugin does the same and more. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over
 - Tracks and reviewers ask for fewer tests: an existing test, a command or a lint is proof enough, a low finding that only asks for a test closes by itself, and removing or joining tests can close a test finding.
 - The `notify-discord` and `slack-queue-idle` samples no longer ship, since the `discord` and `slack` plugins do the same and more, with more setup than a webhook address. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over. The old scripts are in `legacy-plugins/` in the repository
+- The optional Documents, Legal and Launch pages in Plans, `plan doc` and their settings are gone; what you saved stays in `plans.json`, and an old config still loads.
+- The `linear` and `jira` plugins can now also make an issue for each new task, off until you set `LINEAR_CREATE=on` or `JIRA_CREATE=on`. The `linear-sync` and `jira-sync` samples no longer ship: a copy you have turned on goes on working, and the plugins use the links it stored once you turn it off
+- Tracks and reviewers read shorter instructions, with each rule said once and one route for a file a track does not own.
 
 ### Hardened
 - When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).

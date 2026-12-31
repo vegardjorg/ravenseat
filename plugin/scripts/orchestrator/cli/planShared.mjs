@@ -2,14 +2,14 @@
 // cli/planShared.mjs: the shared helpers of the plan register commands.
 //
 // The source root and existsSource, the role (who may write), planError, editPlans (the register under the lock with the
-// diff), the answer lines, --for, one plan row, and readDoc/docFindingsLine for the document checks. Split out so
-// cli/plans.mjs, cli/planCheck.mjs and cli/planDoc.mjs can share them without an import cycle.
+// diff), the answer lines, --for, one plan row, and readDoc for the source checks. Split out so
+// cli/plans.mjs and cli/planCheck.mjs can share them without an import cycle.
 //
 // Why a module: queue.mjs was one file of about 6,300 lines. It is now a thin entry point (the usage comment and the
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
-// Used by: cli/plans.mjs, cli/planCheck.mjs, cli/planDoc.mjs.
-// Tested in: lib/__tests__/queuePlan.test.ts, queuePlanDoc.test.ts, queuePlanMap.test.ts, queuePlanWork.test.ts.
+// Used by: cli/plans.mjs, cli/planCheck.mjs.
+// Tested in: lib/__tests__/queuePlan.test.ts, queuePlanMap.test.ts, queuePlanWork.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
@@ -91,7 +91,6 @@ export function planAnswer(r, heading) {
         log: r.log,
         changed: r.version,
         ...(r.entry ? { entry: r.entry } : {}),
-        ...(r.doc ? { doc: r.doc } : {}),
         ...(r.boost?.length ? { boost: r.boost } : {}),
       }),
     );
@@ -151,8 +150,3 @@ export function readDoc(filePath) {
     return null;
   }
 }
-// ---- The consistency checks for documents and agreements ---------------------------------------
-
-/** One line per consistency finding. */
-export const docFindingsLine = (f) =>
-  `${f.severity.padEnd(7)} ${(f.doc ?? '-').padEnd(16)} ${f.check}: ${f.text}`;
