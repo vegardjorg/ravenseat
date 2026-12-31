@@ -1,6 +1,6 @@
 // =============================================================
 // approval/setup.js: the approvals.ask setting, the permission modes, and the Permission prompts groups in force
-// (queueWorkOn). Reads no file: the push guard (queueWorkInForce) hands in permissions-managed.json, read.
+// (queueWorkOn). Reads no file: the push guard (queueWorkInForce) passes in the record.
 // Split out of lib/approvalAsk.js (SPLIT-APPROVAL-1), which re-exports the public names; no behaviour change.
 // =============================================================
 'use strict';
