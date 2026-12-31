@@ -1048,7 +1048,7 @@ function searchPatterns(words) {
         attached = w.text.includes('=') || /^--(?:colou?r|pretty)$/.test(w.text);
         if (/^--(?:regexp|file)(?:=|$)/.test(w.text)) wanted = false;
       } else {
-        if (name === 'git grep' && /^-[A-Za-z]*O/.test(w.text)) return null;
+        if (name === 'git grep' && /^-\w*O/.test(w.text)) return null;
         const at = [...w.text].findIndex((c, j) => j > 0 && s.value.includes(c));
         if (at < 0) continue;
         isPattern = s.pattern.includes(w.text[at]);
