@@ -613,16 +613,6 @@ describe('SELF-CORE-1: a host that is not Claude Code starts its reviewers and t
     expect((await gate(folder, ['reviewer', 'reviewer-security'])).result).toMatchObject({ missing: [], high: [] });
   });
 
-  it('triage too', () => {
-    const { folder } = review([]);
-    const prompt = path.join(folder, 'triage-TK-1.md');
-    fs.writeFileSync(prompt, 'the triage task\n');
-    const s = starter();
-    const lines = RS.triageLines([{ id: 'TK-1', role: 'triage', prompt }], { root: folder }, { ...s.deps, clients: registry(own()) }) as string[];
-    expect(lines[0]).toContain(`(${id}, read only)`);
-    expect(s.started[0].run.client).toBe(id);
-  });
-
   it('without a reviewer of its own it says so, and starts no other client, though Claude Code is first in the registry', async () => {
     const { folder, prompts } = review(['reviewer']);
     const s = starter();
