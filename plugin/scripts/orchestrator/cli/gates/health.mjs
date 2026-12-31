@@ -21,13 +21,8 @@ export function inspectionLines() {
     const KC = QC.config();
     const I = require('../../lib/inspection.js');
     const GR = require('../../lib/guardRegistry.js');
-    const read = (file) => {
-      try {
-        return fs.readFileSync(file, 'utf8');
-      } catch {
-        return null;
-      }
-    };
+    const { orNull } = require('../../lib/smallHelpers.js');
+    const read = (file) => orNull(() => fs.readFileSync(file, 'utf8'));
     const state = JSON.parse(read(path.join(QC.dataFolder(), 'inspection.json')) ?? 'null');
     const registry = GR.parse(read(path.join(KC.root, KC.inspection?.registryFile || GR.DEFAULT_FILE))).registry;
     console.log('');

@@ -187,27 +187,9 @@ export function callerHints(tasks, o = {}) {
   try {
     const root = o.root ?? defaultRoot();
     const SC = require('../lib/startChecks.js');
-    const readText = (p) => {
-      try {
-        return fs.readFileSync(path.join(root, p), 'utf8');
-      } catch {
-        return null; // error-ignored: an unreadable file is no caller, the line is a hint
-      }
-    };
-    const cache = new Map();
-    const filesWith = (word) => {
-      if (cache.has(word)) return cache.get(word);
-      const r = spawnSync('git', ['grep', '-l', '-w', '-F', '-e', word, '--', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts'], {
-        cwd: root,
-        encoding: 'utf8',
-        maxBuffer: 64 * 1024 * 1024,
-        windowsHide: true,
-        timeout: 10_000, // a slow grep costs the hint, never the add (as lib/ownershipHints.js testImporterHints)
-      });
-      const out = r.status === 0 && typeof r.stdout === 'string' ? r.stdout.split(/\r?\n/).filter(Boolean).map((p) => p.replace(/\\/g, '/')) : [];
-      cache.set(word, out);
-      return out;
-    };
+    const tree = require('../lib/ownershipHints.js').treeReaders(root);
+    const readText = tree.readText;
+    const filesWith = (word) => tree.filesWith(word).map((p) => p.replace(/\\/g, '/'));
     const lines = [];
     for (const t of tasks ?? []) {
       if (!t || typeof t !== 'object') continue;

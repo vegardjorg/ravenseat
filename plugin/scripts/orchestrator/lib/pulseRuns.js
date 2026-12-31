@@ -28,6 +28,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { orNull } = require('./smallHelpers.js');
 
 const SAID_FILE = 'pulse-check-said.json';
 const RUN_FILE = /^([a-z]+-[a-z0-9]+)\.json$/;
@@ -76,13 +77,7 @@ function finishedRuns(dataFolder, { said = {}, cli = 'ravenseat' } = {}) {
       return 0;
     }
   };
-  const readJson = (p) => {
-    try {
-      return JSON.parse(fs.readFileSync(p, 'utf8'));
-    } catch {
-      return null;
-    }
-  };
+  const readJson = (p) => orNull(() => JSON.parse(fs.readFileSync(p, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
   const names = runNames(folder);
   if (!names) return { items: [], present: null };
   const items = [];

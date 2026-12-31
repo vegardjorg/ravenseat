@@ -26,27 +26,12 @@ guard.unref();
 const ATTEMPTS = 3;
 const WAIT_MS = 300;
 
-function readStdin() {
-  return new Promise((resolve) => {
-    let data = '';
-    const done = () => resolve(data);
-    const t = setTimeout(done, 3000);
-    t.unref();
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (d) => (data += d));
-    process.stdin.on('end', () => {
-      clearTimeout(t);
-      done();
-    });
-    process.stdin.on('error', done);
-  });
-}
-
 async function main() {
   const { config, dataFolder } = require('./lib/queueConfig.js');
   if (config().usageLimit?.pause === false) return;
   const UL = require('./lib/usageLimit.js');
   const { readObserved } = require('./lib/rateLimits.js');
+  const { readStdin } = require('./lib/smallHelpers.js');
   // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter); decide reads its error.
   const client = require('./lib/clients/index.js').clientFor();
   const input = client.hooks.read(JSON.parse(await readStdin()));

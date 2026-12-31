@@ -69,6 +69,7 @@
 
 const { isAgentSource } = require('./logic/questions.js');
 const { CLASSES } = require('./logic/base.js');
+const { median } = require('./smallHelpers.js');
 
 const DAY_MS = 86_400_000;
 /** The `by` values that mean the owner (the board writes theBoard for edits and owner for answers; lib/ownerWait.js). */
@@ -99,13 +100,6 @@ function rowsOf(rows, event, from, to) {
     .filter((x) => Number.isFinite(x.t) && x.t >= from && x.t < to)
     .sort((x, y) => x.t - y.t)
     .map((x) => x.r);
-}
-
-function median(xs) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
 // ---- Session cost ------------------------------------------------------------------------------------------------

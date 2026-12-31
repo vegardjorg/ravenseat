@@ -34,6 +34,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { parseJson: parse } = require('./smallHelpers.js');
 
 const BUILTIN_FILE = path.join(__dirname, '..', 'review-packs', 'packs.json');
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -167,15 +168,6 @@ function exampleProblems(pack, data = builtinData()) {
 
 const lower = (s) => String(s).toLowerCase();
 const pyName = (s) => lower(s).replace(/_/g, '-');
-
-/** JSON or null. */
-function parse(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
 
 /** Folders that hold other people's code or build output, never the project's own manifests. */
 const SKIP = new Set(['node_modules', 'vendor', 'dist', 'build', 'target', 'out', 'coverage', 'tmp', 'temp']);

@@ -177,12 +177,6 @@ function reply(obj) {
   process.stdout.write(JSON.stringify(obj));
 }
 
-async function readIn() {
-  let s = '';
-  for await (const chunk of process.stdin) s += chunk;
-  return JSON.parse(s || '{}');
-}
-
 // True until decideWrite has returned: an error in that stretch fails closed (decideFailed), one after it stays open.
 let deciding = true;
 
@@ -225,7 +219,7 @@ function decideFailed(error) {
 async function main() {
   // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
   const HK = require('./lib/clients/index.js').clientFor().hooks;
-  const input = HK.read(await readIn());
+  const input = HK.read(await require('./lib/smallHelpers.js').readIn());
   seenInput = input;
   const r = decideWrite(input, { mainAsk: (i) => mainSessionAsk(HK, i) });
   deciding = false;

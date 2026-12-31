@@ -42,6 +42,7 @@ const PF = require('../../lib/pluginFetch.js');
 const PC = require('../../lib/pluginCreate.js');
 const PP = require('../../lib/pluginPanels.js');
 const PM = require('../../lib/pluginManifest.js');
+const { orNull } = require('../../lib/smallHelpers.js');
 
 /** The refusal in demo mode (the same words as lib/demoMode.js for settings). */
 export const DEMO_REFUSAL = 'Not in demo mode: hooks change your project\'s queue.config.json, so they are off on the demo board.';
@@ -50,13 +51,7 @@ export const DEMO_REFUSAL = 'Not in demo mode: hooks change your project\'s queu
 const LOG_TAIL_BYTES = 256 * 1024;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const readText = (file) => {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
-};
+const readText = (file) => orNull(() => fs.readFileSync(file, 'utf8'));
 
 /** Control characters (C0, DEL) and the two Unicode line breaks as one space each: one line stays one line. */
 function oneLine(s) {

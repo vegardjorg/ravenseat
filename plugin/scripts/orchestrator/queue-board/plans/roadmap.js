@@ -240,6 +240,15 @@
     return text ? h.el('p', { class: 'roadmap-doc-status', role: 'status', text }) : null;
   }
 
+  /** The Clear search and Clear filter buttons, each only when it applies (null otherwise). */
+  function clearButtons(h, t) {
+    const button = (text, rest) => h.el('button', { type: 'button', class: 'button button-outline', text, ...rest });
+    return [
+      t.search ? button('Clear search', { 'data-focus': 'search', onclick: () => h.use({ search: '' }) }) : null,
+      V.countFilters(t.filter) ? button('Clear filter', { onclick: () => h.use({ filter: V.emptyFilter() }) }) : null,
+    ];
+  }
+
   /** The empty states: no register, or nothing matches (names the search and offers to clear it). */
   function empty(h, d) {
     const t = h.state();
@@ -269,23 +278,7 @@
       h.el(
         'div',
         { class: 'roadmap-empty-actions' },
-        t.search
-          ? h.el('button', {
-              type: 'button',
-              class: 'button button-outline',
-              text: 'Clear search',
-              'data-focus': 'search',
-              onclick: () => h.use({ search: '' }),
-            })
-          : null,
-        n
-          ? h.el('button', {
-              type: 'button',
-              class: 'button button-outline',
-              text: 'Clear filter',
-              onclick: () => h.use({ filter: V.emptyFilter() }),
-            })
-          : null,
+        ...clearButtons(h, t),
       ),
     );
   }
@@ -335,7 +328,6 @@
     const openInbox = () => (h.openInbox ? h.openInbox(inboxFilter) : h.use({ surface: 'inbox', entry: null }));
     if (!sections.length) {
       if (inboxOnly > 0 && !h.docSearch?.()?.busy) {
-        const n = V.countFilters(t.filter);
         wrap.append(
           h.el(
             'div',
@@ -355,23 +347,7 @@
                 text: `Open Inbox (${inboxOnly})`,
                 onclick: openInbox,
               }),
-              t.search
-                ? h.el('button', {
-                    type: 'button',
-                    class: 'button button-outline',
-                    text: 'Clear search',
-                    'data-focus': 'search',
-                    onclick: () => h.use({ search: '' }),
-                  })
-                : null,
-              n
-                ? h.el('button', {
-                    type: 'button',
-                    class: 'button button-outline',
-                    text: 'Clear filter',
-                    onclick: () => h.use({ filter: V.emptyFilter() }),
-                  })
-                : null,
+              ...clearButtons(h, t),
             ),
           ),
         );

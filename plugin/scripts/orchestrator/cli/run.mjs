@@ -2042,6 +2042,18 @@ function liftParkOnResume(x, round, reason) {
   delete x.parked;
 }
 
+/** The start of both locked edits of resume: the task, claimed for the round. Nothing is written on a refusal. */
+function claimForRound(q, id, { round, reason, pullRequest }) {
+  const x = q.tasks.find((y) => y.id === id);
+  // CLAIM-SSOT-1: the claim check under the queue lock.
+  const refused = claimRefusal(x, q.tasks);
+  if (refused) die(refused);
+  liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
+  delete x.machine; // MACH-START-1: this round runs here
+  if (pullRequest && x.pr) x.pr = PRF.roundMade(x.pr);
+  return x;
+}
+
 /**
  * PARK-REENTRY-1: the re-entry of one task back from a park (lib/parkReentry.js reenter): prints its line, writes the
  * outcome on the task in the queue (and on `o`, so the brief made after this sees merge_conflict) and returns it.
@@ -2659,13 +2671,7 @@ export function cmdResume() {
       }),
     );
     edit((q) => {
-      const x = q.tasks.find((y) => y.id === id);
-      // CLAIM-SSOT-1: the claim check under the queue lock (nothing is written on a refusal).
-      const refused = claimRefusal(x, q.tasks);
-      if (refused) die(refused);
-      liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
-      delete x.machine; // MACH-START-1: this round runs here
-      if (pullRequest && x.pr) x.pr = PRF.roundMade(x.pr);
+      const x = claimForRound(q, id, { round, reason, pullRequest });
       // The report that exists now has been dealt with; the continued agent's next report is the new delivery.
       if (found.report) x.report_seen = Math.max(Number(x.report_seen ?? 0), found.report.mtimeMs);
       if (L.openBlockOf(x)?.code === 'track-question') L.closeBlock(x);
@@ -2787,13 +2793,7 @@ export function cmdResume() {
   // The report that exists now has already been reported; only a NEW report from the new agent is reported by pulse.
   const attemptLog = attemptRows([read().tasks.find((y) => y.id === id)]);
   const attempt = edit((q) => {
-    const x = q.tasks.find((y) => y.id === id);
-    // CLAIM-SSOT-1: the claim check under the queue lock (nothing is written on a refusal).
-    const refused = claimRefusal(x, q.tasks);
-    if (refused) die(refused);
-    liftParkOnResume(x, round, reason); // HF2-PARK (A4): never a live round on released files
-    delete x.machine; // MACH-START-1: this round runs here
-    if (pullRequest && x.pr) x.pr = PRF.roundMade(x.pr);
+    const x = claimForRound(q, id, { round, reason, pullRequest });
     if (dead) {
       // The gone agent wrote no stop row: end its attempt here, as `attempt close --outcome interrupted` would.
       syncAttempts(x, attemptLog);

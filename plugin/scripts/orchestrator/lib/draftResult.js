@@ -203,6 +203,23 @@ function gateLine(run) {
   return `- ${run.kind} ${state} on ${where}, attempt ${run.attempt ?? 1}, ${run.duration_s ?? 0} s: ${list}${failed} (${run.time ?? 'time unknown'})`;
 }
 
+/** The Tests, Commits and Changed files sections, without a blank line at the end. `noTests` ends the line for no test summary. */
+function factLines(tests, commits, changed, noTests) {
+  const out = ['## Tests', ''];
+  if (tests?.counts) {
+    const c = tests.counts;
+    const files = c.files ? `; files: ${c.files.passed} passed, ${c.files.failed} failed (${c.files.total} total)` : '';
+    out.push(`Tests: ${counts(c.tests)}${files}. From ${defuse(tests.source)}`);
+  } else out.push(`No test summary found${tests?.source ? ` in ${defuse(tests.source)}` : ''}${noTests}`);
+  out.push('', `## Commits (${commits.length})`, '');
+  if (commits.length) for (const c of commits) out.push(`- ${String(c.sha ?? '').slice(0, 12)} ${defuse(c.subject)}`);
+  else out.push('- none');
+  out.push('', `## Changed files (${changed.length})`, '');
+  if (changed.length) for (const c of changed) out.push(`- ${defuse(c.status)} ${defuse(c.path)}`);
+  else out.push('- none');
+  return out;
+}
+
 /** One bonus line of the task in the report: its number in the track block and the start of its text. */
 const bonusLine = (b) => `${b.n}. ${defuse(b.text).replace(/\s+/g, ' ').slice(0, 200)}`;
 const ANSWER_FORM = 'MET|NOT MET|UNCLEAR, and how or why (file:line or test)';
@@ -233,23 +250,7 @@ function buildDraft(d) {
   else out.push(`- No gate run on the tip with a clean tree in the time log (${gate.kind ?? 'precheck'}): run it, then draft again.`);
   out.push('');
 
-  out.push('## Tests', '');
-  if (d.tests?.counts) {
-    const c = d.tests.counts;
-    const files = c.files ? `; files: ${c.files.passed} passed, ${c.files.failed} failed (${c.files.total} total)` : '';
-    out.push(`Tests: ${counts(c.tests)}${files}. From ${defuse(d.tests.source)}`);
-  } else out.push(`No test summary found${d.tests?.source ? ` in ${defuse(d.tests.source)}` : ''}. ${TODO}: the targeted test files and their result.`);
-  out.push('');
-
-  out.push(`## Commits (${commits.length})`, '');
-  if (commits.length) for (const c of commits) out.push(`- ${String(c.sha ?? '').slice(0, 12)} ${defuse(c.subject)}`);
-  else out.push('- none');
-  out.push('');
-
-  out.push(`## Changed files (${changed.length})`, '');
-  if (changed.length) for (const c of changed) out.push(`- ${defuse(c.status)} ${defuse(c.path)}`);
-  else out.push('- none');
-  out.push('');
+  out.push(...factLines(d.tests, commits, changed, `. ${TODO}: the targeted test files and their result.`), '');
 
   out.push('## Acceptance criteria', '');
   const acc = Array.isArray(d.acceptance) ? d.acceptance : [];
@@ -454,22 +455,7 @@ function buildReport(d, judgement) {
   for (const n of list(j.notRun)) out.push(`- Not run: ${proseLine(n)}`);
   out.push('');
 
-  out.push('## Tests', '');
-  if (d.tests?.counts) {
-    const c = d.tests.counts;
-    const files = c.files ? `; files: ${c.files.passed} passed, ${c.files.failed} failed (${c.files.total} total)` : '';
-    out.push(`Tests: ${counts(c.tests)}${files}. From ${defuse(d.tests.source)}`);
-  } else out.push(`No test summary found${d.tests?.source ? ` in ${defuse(d.tests.source)}` : ''}: test counts unknown.`);
-  out.push('');
-
-  out.push(`## Commits (${commits.length})`, '');
-  if (commits.length) for (const c of commits) out.push(`- ${String(c.sha ?? '').slice(0, 12)} ${defuse(c.subject)}`);
-  else out.push('- none');
-  out.push('');
-
-  out.push(`## Changed files (${changed.length})`, '');
-  if (changed.length) for (const c of changed) out.push(`- ${defuse(c.status)} ${defuse(c.path)}`);
-  else out.push('- none');
+  out.push(...factLines(d.tests, commits, changed, ': test counts unknown.'));
   const append = list(j.append);
   if (append.length) out.push('', `Append-only files touched: ${append.map(proseLine).join(', ')}`);
   out.push('');

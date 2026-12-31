@@ -37,6 +37,7 @@ const P = require('../../lib/queuePlan.js');
 const KK = require('../../lib/queueConfig.js');
 const KAP = require('../../lib/queueCapacity.js');
 const DOOR = require('../../lib/doorShow.js');
+const { orNull } = require('../../lib/smallHelpers.js');
 // A missing queue.json reads as an empty queue on the board; a broken one throws (lib/stateFile.js readQueueOrEmpty).
 const SF = require('../../lib/stateFile.js');
 const FC = require('../../lib/queueForecast.js');
@@ -894,13 +895,12 @@ export function statisticsData(ctx) {
       return 0; // not there (yet)
     }
   }
-  /** A JSON file, or null when it is missing or broken (a settings file the owner is editing, say). */
+  /**
+   * A JSON file, or null when it is missing or broken (a settings file the owner is editing, say): the figure then falls
+   * back (300k cap, no quota reading).
+   */
   function jsonOrNull(file) {
-    try {
-      return JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch {
-      return null; // error-ignored: the figure then falls back (300k cap, no quota reading)
-    }
+    return orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
   }
 
   // CODEX-COMPACT-1: the quota of a leading client without a status line (Codex, Antigravity), from lib/clientQuota.js. Its

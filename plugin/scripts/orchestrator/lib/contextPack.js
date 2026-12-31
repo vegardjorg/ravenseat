@@ -97,6 +97,7 @@ function declLines(lines) {
 }
 
 const { escapeRe } = require('./escapeRe.js');
+const { orNull } = require('./smallHelpers.js');
 
 function defRegex(name) {
   return new RegExp(
@@ -1313,13 +1314,7 @@ async function loadScanner(file) {
 function pytestRunner(root) {
   const fsLike = {
     exists: (f) => fs.existsSync(path.join(root, f)),
-    read: (f) => {
-      try {
-        return fs.readFileSync(path.join(root, f), 'utf8');
-      } catch {
-        return null; // error-ignored: a file that is not there shows no pytest
-      }
-    },
+    read: (f) => orNull(() => fs.readFileSync(path.join(root, f), 'utf8')), // a file that is not there shows no pytest
   };
   const form = require('./fixTests.js').suggestCommand(fsLike) ?? '';
   const own = /^(.*\bpytest) \{files\}$/.exec(form)?.[1];

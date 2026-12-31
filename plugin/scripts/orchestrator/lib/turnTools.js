@@ -54,6 +54,7 @@
 
 const TK = require('./timeCost.js');
 const SC = require('./shellCommands.js');
+const { median } = require('./smallHelpers.js');
 
 /** A run of this many single-read turns or more is a serial run. */
 const RUN_MIN = 3;
@@ -311,12 +312,6 @@ function quantile(hist, q) {
     if (seen >= rank) return v;
   }
   return pairs[pairs.length - 1][0];
-}
-function median(xs) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
 /** The figures of an accumulator (the JSON shape of one group). */

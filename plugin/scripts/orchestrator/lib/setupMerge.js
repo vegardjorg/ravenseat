@@ -24,6 +24,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { orNull } = require('./smallHelpers.js');
 
 // A leading BOM does not count either: an editor (Notepad, PowerShell's Out-File) may add one to a copy, and that gave a
 // false conflict on line 1.
@@ -111,13 +112,7 @@ const hasMarkers = (text) => /^(?:<{7}|>{7})(?: |$)/m.test(lf(text));
  * it was, when their own line wins). It is the new base, not the plugin text of now: a later version's changes still merge.
  */
 function resolvedBase(dataFolder, rel, local) {
-  const read = (file) => {
-    try {
-      return fs.readFileSync(file, 'utf8');
-    } catch {
-      return null; // error-ignored: nothing saved means nothing resolved, and the base stays
-    }
-  };
+  const read = (file) => orNull(() => fs.readFileSync(file, 'utf8')); // nothing saved means nothing resolved, and the base stays
   let was;
   try {
     was = JSON.parse(read(conflictRecord(dataFolder, rel)));

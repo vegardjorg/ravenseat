@@ -58,6 +58,7 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 const { hiddenWindowsEnv } = require('./hideWindows.cjs');
 const PI = require('./pidIdentity.js');
+const { orNull } = require('./smallHelpers.js');
 
 /** The default block budget: under the 5 minute prompt cache, with room for the call's own start and end. */
 const DEFAULT_BLOCK_SEC = 280;
@@ -456,13 +457,7 @@ function sleptMs(folder, from, to, { look = true } = {}) {
   }
 }
 
-function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
+const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8'))); // node-safety-ok: a file with a BOM reads as null
 
 /** Writes JSON through a temporary file and a rename, so a reader never sees half of it. */
 function writeJson(file, value) {

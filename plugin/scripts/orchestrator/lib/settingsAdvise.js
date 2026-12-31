@@ -32,6 +32,7 @@ const { execFileSync } = require('node:child_process');
 
 const R = require('./settingsRegistry.js');
 const SV = require('./settingsView.js');
+const { orNull } = require('./smallHelpers.js');
 
 /** The rows with advise() (mission ST-1 item 4). The test checks each has it. */
 const ADVISED_KEYS = Object.freeze([
@@ -187,13 +188,7 @@ function branchNames(root) {
 function projectFs(root) {
   return {
     exists: (f) => fs.existsSync(path.join(root, f)),
-    read: (f) => {
-      try {
-        return fs.readFileSync(path.join(root, f), 'utf8');
-      } catch {
-        return null;
-      }
-    },
+    read: (f) => orNull(() => fs.readFileSync(path.join(root, f), 'utf8')),
     list: (d) => {
       try {
         return fs.readdirSync(path.join(root, d));
