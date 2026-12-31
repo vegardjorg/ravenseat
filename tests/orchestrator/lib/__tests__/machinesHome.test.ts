@@ -26,7 +26,7 @@ const BRANCH = 'queue/T1';
 const RUN = 'T1-a1';
 const REF = `refs/ravenseat/machines/${RUN}`;
 const MB = 1024 * 1024;
-const LONG = 60_000;
+const LONG = 120_000; // many real git and node processes: the slowest test took 165 s on a busy PC, where the limit is doubled
 const SPEC = {
   files: { 'README.md': 'start\n', '.gitignore': 'local.txt\n' },
   extraBranch: { name: BRANCH, files: { 'task.txt': 'sent\n' }, message: 'the sent commit' },
