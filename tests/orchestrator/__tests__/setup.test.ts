@@ -1071,7 +1071,7 @@ describe('setup.mjs command line --root', () => {
     try {
       const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: target, encoding: 'utf8', env: cleanEnv() });
       const settings = join(target, '.claude', 'settings.json');
-      git('init', '-q');
+      copyRepo(target);
       mkdirSync(join(target, '.claude'));
       writeFileSync(settings, '{ "model": "opus" }\n');
       writeFileSync(join(target, 'CLAUDE.md'), '# Mine\n');
