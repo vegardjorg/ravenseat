@@ -1,4 +1,4 @@
-// jira-sync 1.2.0: a sample user hook for task.added, after.merge and after.push (ravenseat.hook.v1,
+// jira-sync 1.3.0: a sample user hook for task.added, after.merge and after.push (ravenseat.hook.v1,
 // plugin/docs/queue/user-hooks.md). It keeps one Jira issue per queue task (Jira Cloud REST API v3).
 //
 // Which queue field goes where:
@@ -24,8 +24,8 @@
 // cloudId). A token lasts at most a year. The token is a secret: keep it out of the
 // script and the config. It is only sent in the Authorization header, only to one of these two addresses of Jira Cloud
 // (baseUrl; for a Jira of your own, change that function), and never printed or written to a file. With one of the four missing the hook reads and writes nothing, sends nothing and answers one note line. It
-// never follows a redirect, stops each request after 10 s and always exits 0: a failure is one note in hooks.log, the
-// queue goes on. Plain Node 18+, no imports from Ravenseat: edit it freely.
+// never follows a redirect, stops each request after 10 s and always exits 0: a failure is one note in hooks.log, with
+// Jira's own reason when it refused something, and the queue goes on. Plain Node 18+, no imports from Ravenseat: edit it freely.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -49,7 +49,7 @@ const REFUSED_MAX = 10; // then work that Jira refuses is given up
 const EVENTS = ['task.added', 'after.merge', 'after.push'];
 
 /**
- * A failure whose message is safe to print (it never holds the token, the URL or a response body). status: the HTTP
+ * A failure whose message is safe to print (it never holds the token, the URL or a whole answer; reasonText). status: the HTTP
  * status; after: the wait the service asks for, in ms; stop: the service or the disk is in trouble, so other work would
  * fail too.
  */
@@ -64,6 +64,24 @@ class Quiet extends Error {
 export function clean(v, max = 200) {
   return Array.from(String(v ?? ''), (c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? ' ' : c))
     .join('')
+    .trim()
+    .slice(0, max);
+}
+
+/**
+ * A text from the service in a form that may be printed: one line, at most max characters, without the secrets, a user in
+ * an address or a query. The same in both sync samples.
+ */
+export function reasonText(v, secrets = [], max = 200) {
+  let s = String(v ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ');
+  // Before the text is cut: half a key is a leak too.
+  for (const x of secrets.flatMap((k) => [k, encodeURIComponent(k)])) if (x) s = s.replaceAll(x, '[hidden]');
+  return s
+    .slice(0, 2000)
+    .replace(/([\w+.-]+:\/\/)[^\s/?#]*@/g, '$1')
+    // An @ that is left is in the query, or ends a password with a / or ? in it: which one cannot be told.
+    .replace(/([\w+.-]+:\/\/)\S*@\S*/g, '$1[hidden]')
+    .replace(/\?\S+/g, '')
     .trim()
     .slice(0, max);
 }
@@ -489,7 +507,24 @@ export function adf(text) {
   return { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
 }
 
-/** One REST call; the JSON answer (null when empty). Throws Quiet with the HTTP status; never the token or the body. */
+/**
+ * Jira's own reason for a refusal as ": <text>", or '': its messages and the fields it names, never the rest of the body. A
+ * refused issue type also names the variable that sets it.
+ */
+function whyOf(body, cfg) {
+  const messages = Array.isArray(body?.errorMessages) ? body.errorMessages : [];
+  const fields = isMap(body?.errors) ? Object.entries(body.errors) : [];
+  const texts = [...messages, ...fields.map(([k, v]) => (typeof v === 'string' ? `${k}: ${v}` : k))];
+  // A gateway in front of Jira gives { message } alone.
+  const text = (texts.length ? texts : [body?.message]).filter((t) => typeof t === 'string').join('; ');
+  const hint = /\bissue ?type\b/i.test(text) ? ` (${ENV_TYPE} sets the issue type)` : '';
+  const both = Buffer.from(cfg.auth.replace(/^Basic /, ''), 'base64').toString();
+  const at = both.indexOf(':');
+  const why = reasonText(text, [cfg.auth.replace(/^Basic /, ''), both.slice(at + 1), both.slice(0, at)], 200 - hint.length);
+  return why ? `: ${why}${hint}` : '';
+}
+
+/** One REST call; the JSON answer (null when empty). Throws Quiet with the HTTP status and Jira's reason; never the token or the body. */
 async function callOnce(ctx, method, apiPath, body) {
   const res = await ctx.send(`${ctx.cfg.base}/rest/api/3/${apiPath}`, {
     method,
@@ -499,10 +534,16 @@ async function callOnce(ctx, method, apiPath, body) {
   });
   const { status } = res;
   if (!res.ok) {
-    const why = status === 401 ? `: ${ENV_TOKEN} or ${ENV_EMAIL} is wrong or the token has expired (it lasts at most a year)` : '';
+    let why = '';
+    if (status === 401) why = `: ${ENV_TOKEN} or ${ENV_EMAIL} is wrong or the token has expired (it lasts at most a year)`;
+    else if (status >= 400 && status < 500) why = whyOf(await bodyOf(res), ctx.cfg);
     throw new Quiet(`Jira answered HTTP ${status}${why}`, { status, after: waitOf(res, ctx.now()), stop: [401, 403, 429].includes(status) || status >= 500 });
   }
-  if (status === 204) return null;
+  return status === 204 ? null : bodyOf(res);
+}
+
+/** The JSON of an answer, or null when it is none. */
+async function bodyOf(res) {
   try {
     return await res.json();
   } catch {

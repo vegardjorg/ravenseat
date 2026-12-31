@@ -144,7 +144,8 @@ describe('env shown as set or not set, never the value', () => {
   it('reads the variable names from the shipped samples', () => {
     expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'ntfy-owner-needed.mjs'), 'utf8'))).toEqual(['NTFY_TOPIC']);
     expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'slack-queue-idle.mjs'), 'utf8'))).toEqual(['SLACK_WEBHOOK_URL']);
-    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'diff-hygiene.mjs'), 'utf8'))).toEqual([]);
+    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'diff-hygiene.mjs'), 'utf8'))).toEqual(['DIFF_HYGIENE_IGNORE']);
+    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'commitlint.mjs'), 'utf8'))).toEqual([]);
   });
 
   it('sends { name, set } only; the value is nowhere in the answer', () => {

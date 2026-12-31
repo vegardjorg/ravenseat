@@ -76,6 +76,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An edit, a cancel or a decline on the board shows at once with a "Saving …" mark and is saved in the background; a refused save puts the old value back, says why and keeps what you wrote.
 - The ntfy plugin pings your phone soon after each new question, not once an hour, and once when the queue is idle; without the text setting it still sends only counts
 - The page-shots plugin puts before and after side by side on one page, bundle-size adds up a folder or a pattern and builds both sides when you set `BUNDLE_BUILD`, playwright-check gives the first line of each error and saves the report, and notify-sound says when it played nothing.
+- The small plugins say more. `jira-sync` and `linear-sync` give the service's own reason for a refusal, `diff-hygiene` finds conflict marks and debug lines in Python, PHP and Ruby and leaves out the paths in `DIFF_HYGIENE_IGNORE`, `migration-safety` reads Laravel, `commitlint --block` names the commits, `bootstrap-codegen` also runs `codegen` and `generate` scripts, runs a script (`openapi` too) only when it is made of generators it knows, and no longer lets two tasks overwrite each other's Prisma client, and the example task type picks a task by its paths.
 
 ### Hardened
 - When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).
