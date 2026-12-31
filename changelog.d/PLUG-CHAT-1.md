@@ -1,1 +1,0 @@
-Added: the Telegram, Slack and Discord plugins say in one short message when a task is ready for review, when a merge or CI is red and when the queue is idle; Slack and Discord also name proposed tasks, and `ravenseat telegram check` says which bot your token belongs to (not tried live yet).

@@ -3,7 +3,7 @@
 All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queue before that). The version is in
 `plugin/.claude-plugin/plugin.json` and `package.json`.
 
-## Unreleased
+## 0.38.0 (2026-12-31)
 
 ### Fixed
 - A yes to a numbered list of proposals no longer counts for the list when a question follows it as a block quote or starts with inline code.
@@ -34,6 +34,17 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A saved task edit on the board no longer fails when only another task changed meanwhile, a review finding at the place of a closed "no test" finding is shown, `bundle-size` measures the built bundle when only empty files are committed, and `playwright-check` hides a password in every form an address or JSON writes it
 - With `autonomy.transitions` on, a partial delivery and one with an owner question are received automatically too, a receive that does not start says why and what to run, and neither delivery merges automatically before the rest or the answer is in; when a track's reply and its report differ, `receive` goes by the one of the branch tip, else the stricter one, and says so
 - `proposals` says why each proposal waits for you while auto-accept is on, a low finding closes by itself only when its whole text asks for a test, `bundle-size` measures the built bundle when only dotfiles are committed, and `playwright-check` also hides a password as the URL class writes it.
+- The failure file of a red CI run names the failed tests also when the log is in colour.
+- `git grep` with a number before `-O` (which starts a program) is no longer read as a plain search.
+- A test run started with `ravenseat heavy --now` ends after 20 minutes, so a test that loops for ever cannot hold the machine.
+- A mission's read-first list holds the files the task works on, not files that only a brief or the catalog text names
+- The list of open review findings prints each closing command once, and the one with --fixed-elsewhere for a finding that no commit after its review names
+- A failed test is no longer called a CI outage because its log holds a word such as "billing", a full gate run cut short by `gates.failFast` can no longer be repaired by a delta run, and `git push --dry-run` no longer uses up your "push".
+- A merge no longer stops on files it did not resolve itself, a failed `fill` no longer skips the merge's record, rest task and cleanup, a long run is no longer ended or called lost because the computer slept, `ravenseat prepush` ends everything it started at its time limit, a gate run whose commands changed tracked files no longer counts as proof, and `gateEvidence.external` now needs a green push run, as the CI check does.
+- `start` with several ids and no `--machine` says so and starts none, `undo` names the first changed file in full, the CI fix task and the client status say what really stops or needs a restart, and a handover file that cannot be read is named after a compaction.
+- A task that owns the `db/migration` folder gets the database rules in its mission.
+- The check mark for a message you send while the session works now also says "Message received", and no longer goes missing when a background job ends at the same moment.
+- Long plan names stay inside their card on the priority map, and the Plans overview no longer says nothing waits on you when plans need a decision.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.
@@ -76,6 +87,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The folder list under Backup on the board has a tick, Share with the team, once the project has joined a team. Folders your colleagues offer are listed there too, to receive with a tick.
 - A task that adds more test lines than it has room for (half of its new code lines, at least 100, plus 40 per fix round the limit did not start itself) gets one warning in the precheck and at `receive`; `testWeakening.room` set to `stop` sends it back instead, and `off` turns the count off.
 - The guide shows how to keep several windows open: one runs the queue, the others design, research or do one task.
+- With the CI watch on, the queue tells you once when a scheduled CI run on the base branch is red, with the names of the failing tests. It stops no merge and no push.
+- `ravenseat doctor` and `ravenseat instructions` warn when Claude's memory index (`MEMORY.md`) is too long to load in full.
+- The Telegram, Slack and Discord plugins say in one short message when a task is ready for review, when a merge or CI is red and when the queue is idle; Slack and Discord also name proposed tasks, and `ravenseat telegram check` says which bot your token belongs to (not tried live yet).
+- When `RAVENSEAT_PROJECT_DIR` names another project than the one a command works on, one line on stderr names both folders.
+- A new task without a type gets the first of your own task types that fits its labels or files, an issue label can name a type, and `push.ciFixType` sets the type of the CI watch's fix task.
+- A short page on using Ravenseat in VS Code, with file links from the board and ready tasks.
+- The secret scan recognises xAI API keys.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
@@ -92,6 +110,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Tracks and reviewers read shorter instructions, with each rule said once and one route for a file a track does not own.
 - With several chat windows open, an extra one says what it can do, a chat that takes over the queue names the one it took it from, a second answer to a question shows the first and replaces it in the mission, and reviewers or agents printed before are named as such.
 - With `ownerQuestions.ack` set to `receipt`, each message you send gets one short reply that ends the turn, while agents and merges go on in the background.
+- A plugin that only sets the number of tracks no longer keeps tasks that change the same file apart; one that sets the order still does.
 
 ### Hardened
 - When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).
