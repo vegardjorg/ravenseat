@@ -824,7 +824,7 @@ describe('the failure paths', () => {
   });
 });
 
-describe('acceptance 4: the idle message, and notify-discord beside it', () => {
+describe('acceptance 4: the idle message', () => {
 
   it('the real entry sends counts only, also before anyone is paired, and touches no state; a failure is one note', async () => {
     const p = await project({ paired: false });
@@ -869,25 +869,6 @@ describe('acceptance 4: the idle message, and notify-discord beside it', () => {
     p.discord.token = 'fake-discord-token.is.new';
     expect((await p.plugin(idle(0), { env: { ...p.env, DISCORD_BOT_TOKEN: p.discord.token } })).out.note).toBe('discord: message sent');
     expect(fs.readFileSync(p.stateFile, 'utf8')).toBe(before);
-  });
-
-  it('notify-discord is turned on, sends and stays on as before when discord is on too', async () => {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-discord-idle-')));
-    temps.push(root);
-    const configFile = path.join(root, 'queue.config.json');
-    fs.writeFileSync(configFile, '{}\n');
-    const env = { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake-hook', DISCORD_BOT_TOKEN: TOKEN, DISCORD_USER_ID: OWNER };
-    expect(HC.enableSample('notify-discord', { root, configFile, env }).code).toBe(0);
-    expect(HC.enableSample('discord', { root, configFile, env }).code).toBe(0);
-    const { hooks } = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-    expect(hooks['queue.idle'].map((e: Any) => e.cmd[1])).toEqual(['.ravenseat/hooks/notify-discord.mjs', '.ravenseat/hooks/discord/index.mjs']);
-    expect(hooks['owner.needed']).toHaveLength(1);
-    const { main } = await import('../../../../plugin/docs/queue/hooks-examples/notify-discord.mjs');
-    const sent: Any[] = [];
-    const out: string[] = [];
-    await main({ input: JSON.stringify(idle(1)), env, send: (async (url: string, init: Any) => (sent.push([url, JSON.parse(init.body).content]), { ok: true, status: 204 })) as Any, out: (l: string) => out.push(l) });
-    expect(sent).toEqual([[env.DISCORD_WEBHOOK_URL, 'Ravenseat: the queue is idle, nothing active or startable. 1 question waits on you.']]);
-    expect(out.join()).toMatch(/message sent/);
   });
 });
 

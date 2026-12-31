@@ -366,7 +366,7 @@ describe('acceptance 3: only the threads of open questions are read', () => {
   });
 });
 
-describe('acceptance 4: the idle message, and slack-queue-idle beside it', () => {
+describe('acceptance 4: the idle message', () => {
   it('sends counts only, also before anyone is paired, and touches no state', async () => {
     const p = await project({ paired: false });
     const before = fs.readFileSync(p.stateFile, 'utf8');
@@ -389,25 +389,6 @@ describe('acceptance 4: the idle message, and slack-queue-idle beside it', () =>
     expect((await p.plugin(idle(0))).out.note).toBe('slack: message sent');
     expect(p.now - at).toBe(7_000);
     expect((await p.plugin(idle(0), { env: {} })).out.note).toBe(SL.LINES.noToken());
-  });
-
-  it('slack-queue-idle is turned on, sends and stays on as before when slack is on too', async () => {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-slack-idle-')));
-    temps.push(root);
-    const configFile = path.join(root, 'queue.config.json');
-    fs.writeFileSync(configFile, '{}\n');
-    const env = { SLACK_WEBHOOK_URL: 'https://hooks.example.com/fake-hook', SLACK_BOT_TOKEN: TOKEN, SLACK_CHANNEL: OWNER };
-    expect(HC.enableSample('slack-queue-idle', { root, configFile, env }).code).toBe(0);
-    expect(HC.enableSample('slack', { root, configFile, env }).code).toBe(0);
-    const { hooks } = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-    expect(hooks['queue.idle'].map((e: Any) => e.cmd[1])).toEqual(['.ravenseat/hooks/slack-queue-idle.mjs', '.ravenseat/hooks/slack/index.mjs']);
-    expect(hooks['owner.needed']).toHaveLength(1);
-    const { main } = await import('../../../../plugin/docs/queue/hooks-examples/slack-queue-idle.mjs');
-    const sent: Any[] = [];
-    const out: string[] = [];
-    await main({ input: JSON.stringify(idle(1)), env, send: (async (url: string, init: Any) => (sent.push([url, JSON.parse(init.body).text]), { ok: true, status: 200 })) as Any, out: (l: string) => out.push(l) });
-    expect(sent).toEqual([[env.SLACK_WEBHOOK_URL, 'Ravenseat: the queue is idle, nothing active or startable. 1 question waits on you.']]);
-    expect(out.join()).toMatch(/message sent/);
   });
 });
 

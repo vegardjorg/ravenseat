@@ -1,0 +1,1 @@
+Changed: The `notify-discord` and `slack-queue-idle` samples no longer ship, since the `discord` and `slack` plugins do the same and more, with more setup than a webhook address. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over. The old scripts are in `legacy-plugins/` in the repository

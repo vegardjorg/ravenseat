@@ -38,7 +38,7 @@ the made-up task `SAMPLE-1` in today's file, so delete that line afterwards.
 
 | You want | Plugins | What it takes |
 |---|---|---|
-| a ping when the queue needs you | `ntfy`, `notify-discord`, `slack-queue-idle`; `notify-sound` for a sound on this machine | an address in an environment variable (none for the sound). One way: you answer on the board |
+| a ping when the queue needs you | `ntfy`; `notify-sound` for a sound on this machine | an ntfy topic in an environment variable (nothing for the sound). One way: you answer on the board |
 | to answer from your phone | `telegram`, `slack`, `discord` | your own bot or app, the power `owner-answer`, and [pairing](#answers-from-a-chat) your chat user |
 | issues to become proposed tasks | `linear`, `jira` | a token. Nothing starts before you accept the proposal |
 | tasks to become issues | `linear-sync`, `jira-sync` | a token. Not together with the one above for the same service |
@@ -102,9 +102,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
 | `ntfy` | `queue.idle`, `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: that the queue is idle, how many new questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
 | `discord` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
-| `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
-| `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
 | `jira` | `task.status-changed` | turns a Jira Cloud issue with a label into a proposed task, and the issue follows the task, see [below](#jira-issues-as-proposals) | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_LABEL` (optional) | no |
 | `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task. Also lists your open issues on the Issues page, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
@@ -418,8 +416,9 @@ message, with a number or your own words, and that is your answer. Make your own
 - A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
 - When you answer on the board, the message in Slack shows the answer.
 - **Short news in Slack:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
-- **`slack-queue-idle` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and
-  `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
+- **It replaces `slack-queue-idle`**, which no longer ships. This one needs more setup than a webhook address. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over.
+  With both on you get two messages when the queue is idle.
+- The message that the queue is idle holds counts only, and it is not tried again later when Slack is down.
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
   that message comes twice: reply to the newest.
 - When a scope is missing, the token is wrong or the bot is not in the channel, one line in `hooks.log` says which. So it does when
@@ -461,8 +460,9 @@ message, with a number or your own words, and that is your answer. Make your own
 - When you answer on the board, the bot replies to the question's message with the answer.
 - **Short news in Discord:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - A long question is cut, and says so. The choices are always shown whole.
-- **`notify-discord` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and `ravenseat plugins`
-  warns you. The idle message holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
+- **It replaces `notify-discord`**, which no longer ships. This one needs more setup than a webhook address. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over.
+  With both on you get two messages when the queue is idle.
+- The message that the queue is idle holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
   left out.
 - While Discord is down, the questions wait and come when it answers again. If a message still comes twice, reply to the newest.
 - When the bot cannot write to you, the token is wrong or Discord will not take a message, one line in `hooks.log` says what to do.
@@ -545,7 +545,6 @@ A test of these runs in the project's main folder, not in a new worktree.
 |---|---|---|---|---|
 | `standup-note` | nothing | writes task ids and titles to a local file | local | `test` writes a line for `SAMPLE-1` in today's file |
 | `notify-sound` | a sound device | plays a sound | local | `test` plays it |
-| `notify-discord`, `slack-queue-idle` | a webhook address | sends a count to Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
 | `ntfy` | an ntfy topic | sends a count, and that the queue is idle. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping** |
 
 ### Answers from your phone

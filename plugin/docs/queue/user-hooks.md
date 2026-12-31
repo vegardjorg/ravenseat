@@ -111,19 +111,15 @@ These tell you when the queue needs you or is done, so you can leave it running:
 
 - `ravenseat plugins enable ntfy`, with `NTFY_TOPIC` set to a topic name or the https URL of a topic on your own server. The
   setup, and what it sends, is in [ntfy](plugins.md#ntfy).
-- `ravenseat hooks enable slack-queue-idle`, then set `SLACK_WEBHOOK_URL` to a Slack incoming webhook URL (https only).
-  The message says that the queue is idle or that it needs you, and how many questions wait. `notify-discord` does the
-  same with `DISCORD_WEBHOOK_URL`. If one of them was already on, run its `enable` again: it adds the second event.
+- [`slack`](plugins.md#slack) or [`discord`](plugins.md#discord), where you can also answer. They need more setup than a webhook
+  address: your own Slack app or Discord bot, and pairing.
 
-The URL or topic is read only from the environment, never from the config or the script: anyone who has it can post to
+A topic or a token is read only from the environment, never from the config or the script: anyone who has it can post to
 you or read your pings, so treat it as a secret.
 
-The rest of this part is about `slack-queue-idle` and `notify-discord`. Without its URL a sample sends nothing and answers
-one note. Each sends one short request with counts only (no task ids, titles or file names), never follows a redirect,
-stops after 10 s and always exits 0, so a failed ping is one row in `hooks.log` and the queue goes on. When the service answers 429 or 5xx, the
-request is tried once more after the time the service asks for, if that fits in the 10 s. `ravenseat hooks test owner.needed` (or
-`queue.idle`) sends a real ping with a sample payload. Ravenseat itself holds no webhook code: the samples are yours to
-change, for example for Teams.
+`slack-queue-idle` and `notify-discord` no longer ship. A copy you have turned on goes on working, and `ravenseat plugins` names
+the plugin that replaces it. For a plain webhook, for example to Teams, write a hook of your own: the Slack one in
+[Short examples](#short-examples) is a start.
 
 ### Linear and Jira issues
 

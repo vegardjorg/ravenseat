@@ -45,6 +45,17 @@ const FIRST_VERSION = '1.0.0';
 const need = (name, help) => ({ name, required: true, help });
 const maybe = (name, help) => ({ name, required: false, help });
 
+/** A sample with the defaults of what it leaves out, frozen. */
+const filledIn = (s) =>
+  Object.freeze({
+    ...s,
+    version: s.version ?? FIRST_VERSION,
+    events: Object.freeze(s.events ?? [s.event]),
+    env: Object.freeze((s.env ?? []).map((e) => Object.freeze(e))),
+    wants: Object.freeze(s.wants ?? []),
+    timeoutSec: s.timeoutSec ?? null,
+  });
+
 /**
  * The samples. blockable: the sample reads `--block` and then answers { block } instead of { note }. events: every event
  * enable wires the sample on (default [event]; notify-sound rides two). title, category, env and wants: as in
@@ -87,18 +98,6 @@ const SAMPLES = Object.freeze(
       timeoutSec: 300,
     },
     {
-      name: 'slack-queue-idle',
-      version: '1.1.0',
-      title: 'Slack message when the queue is idle or needs you',
-      category: 'notify',
-      event: 'queue.idle',
-      events: ['queue.idle', 'owner.needed'],
-      file: 'slack-queue-idle.mjs',
-      purpose: 'a Slack message when the queue has nothing left to do or owner questions wait (the URL from SLACK_WEBHOOK_URL)',
-      blockable: false,
-      env: [need('SLACK_WEBHOOK_URL', 'a Slack incoming webhook URL (https)')],
-    },
-    {
       name: 'auto-approve-rules',
       title: 'Approve small docs and test changes',
       category: 'checks',
@@ -127,18 +126,6 @@ const SAMPLES = Object.freeze(
       file: 'notify-sound.mjs',
       purpose: 'a short beep or system sound when questions wait or the queue is idle; no network',
       blockable: false,
-    },
-    {
-      name: 'notify-discord',
-      version: '1.1.0',
-      title: 'Discord message when you are needed or the queue is idle',
-      category: 'notify',
-      event: 'owner.needed',
-      events: ['owner.needed', 'queue.idle'],
-      file: 'notify-discord.mjs',
-      purpose: 'a Discord message when owner questions wait or the queue has nothing left to do (the URL from DISCORD_WEBHOOK_URL)',
-      blockable: false,
-      env: [need('DISCORD_WEBHOOK_URL', 'a Discord webhook URL (https)')],
     },
     {
       name: 'direnv-allow',
@@ -248,43 +235,61 @@ const SAMPLES = Object.freeze(
         maybe('PAGE_SHOTS_ENV', 'names of variables your app needs although they look like secrets, with commas between'),
       ],
     },
-  ].map((s) =>
-    Object.freeze({
-      ...s,
-      version: s.version ?? FIRST_VERSION,
-      events: Object.freeze(s.events ?? [s.event]),
-      env: Object.freeze((s.env ?? []).map((e) => Object.freeze(e))),
-      wants: Object.freeze(s.wants ?? []),
-      timeoutSec: s.timeoutSec ?? null,
-    }),
-  ),
+  ].map(filledIn),
 );
 
 /**
- * Samples that no longer ship, with the plugin that took over (`use`). Not in the catalog, but still known by name: a copy in
- * a project runs on, is listed and can be turned off.
+ * Samples that no longer ship, with the plugin that took over (`use`) and what that one takes beyond the old address (`setup`).
+ * Not in the catalog, but still known by name: a copy in a project runs on, is listed and can be turned off.
  */
-const RETIRED = Object.freeze([
-  Object.freeze({
-    name: 'ntfy-owner-needed',
-    use: 'ntfy',
-    version: '1.1.0',
-    title: 'Phone ping when you are needed',
-    category: 'notify',
-    event: 'owner.needed',
-    events: Object.freeze(['owner.needed']),
-    file: 'ntfy-owner-needed.mjs',
-    purpose: 'a phone ping through ntfy when owner questions wait (the topic from NTFY_TOPIC)',
-    blockable: false,
-    timeoutSec: null,
-    env: Object.freeze([Object.freeze(need('NTFY_TOPIC', 'an ntfy topic name, or the https URL of a topic on your own server'))]),
-    wants: Object.freeze([]),
-  }),
-]);
+const RETIRED = Object.freeze(
+  [
+    {
+      name: 'ntfy-owner-needed',
+      use: 'ntfy',
+      version: '1.1.0',
+      title: 'Phone ping when you are needed',
+      category: 'notify',
+      event: 'owner.needed',
+      file: 'ntfy-owner-needed.mjs',
+      purpose: 'a phone ping through ntfy when owner questions wait (the topic from NTFY_TOPIC)',
+      blockable: false,
+      env: [need('NTFY_TOPIC', 'an ntfy topic name, or the https URL of a topic on your own server')],
+    },
+    {
+      name: 'slack-queue-idle',
+      use: 'slack',
+      setup: 'your own Slack app, and pairing',
+      version: '1.1.0',
+      title: 'Slack message when the queue is idle or needs you',
+      category: 'notify',
+      event: 'queue.idle',
+      events: ['queue.idle', 'owner.needed'],
+      file: 'slack-queue-idle.mjs',
+      purpose: 'a Slack message when the queue has nothing left to do or owner questions wait (the URL from SLACK_WEBHOOK_URL)',
+      blockable: false,
+      env: [need('SLACK_WEBHOOK_URL', 'a Slack incoming webhook URL (https)')],
+    },
+    {
+      name: 'notify-discord',
+      use: 'discord',
+      setup: 'your own Discord bot, and pairing',
+      version: '1.1.0',
+      title: 'Discord message when you are needed or the queue is idle',
+      category: 'notify',
+      event: 'owner.needed',
+      events: ['owner.needed', 'queue.idle'],
+      file: 'notify-discord.mjs',
+      purpose: 'a Discord message when owner questions wait or the queue has nothing left to do (the URL from DISCORD_WEBHOOK_URL)',
+      blockable: false,
+      env: [need('DISCORD_WEBHOOK_URL', 'a Discord webhook URL (https)')],
+    },
+  ].map(filledIn),
+);
 
-/** The line about a retired sample: what to use instead, and that a copy goes on. */
+/** The line about a retired sample: what to use instead, what that takes, and that a copy goes on. */
 const retiredLine = (s) =>
-  `${s.name} no longer ships with Ravenseat: ${s.use} does the same and more. Turn that on with: ravenseat plugins enable ${s.use}. A copy of ${s.name} that is on goes on working until you turn it off with: ravenseat plugins disable ${s.name}`;
+  `${s.name} no longer ships with Ravenseat: ${s.use} does the same and more.${s.setup ? ` It needs more setup than a webhook address: ${s.setup}.` : ''} Turn that on with: ravenseat plugins enable ${s.use}. A copy of ${s.name} that is on goes on working until you turn it off with: ravenseat plugins disable ${s.name}`;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
