@@ -36,9 +36,9 @@ afterAll(() => {
 const readConfig = (f: string) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 describe('the catalog', () => {
-  it('starts with the five wave 1 samples (three checks, two notify), each with an event and a purpose', () => {
+  it('starts with the four wave 1 samples (three checks, one notify), each with an event and a purpose', () => {
     const names = HC.SAMPLES.map((s: { name: string }) => s.name);
-    expect(names.slice(0, 5)).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen', 'ntfy-owner-needed', 'slack-queue-idle']);
+    expect(names.slice(0, 4)).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen', 'slack-queue-idle']);
     expect(HC.sampleFor('diff-hygiene').event).toBe('before.merge');
     expect(HC.sampleFor('migration-safety').event).toBe('before.merge');
     expect(HC.sampleFor('bootstrap-codegen').event).toBe('worktree.created');
@@ -49,7 +49,7 @@ describe('the catalog', () => {
 
   it('wave 2: lists the eight new samples, each with its events, a shipped file and a catalog line', () => {
     const events = Object.fromEntries(HC.SAMPLES.map((s: { name: string; events: string[] }) => [s.name, s.events]));
-    expect(Object.keys(events).slice(5, 13)).toEqual(Object.keys(WAVE2));
+    expect(Object.keys(events).slice(4, 12)).toEqual(Object.keys(WAVE2));
     for (const [name, evs] of Object.entries(WAVE2)) {
       expect(events[name]).toEqual(evs);
       expect(HC.sampleFor(name).event).toBe(evs[0]);
@@ -85,8 +85,8 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     expect(contract).toContain('(plugins.md#the-catalog)');
   });
 
-  it('each of the 17 samples passes the plugin format, and each env name it lists is read by its script', () => {
-    expect(HC.SAMPLES).toHaveLength(17);
+  it('each of the 16 samples passes the plugin format, and each env name it lists is read by its script', () => {
+    expect(HC.SAMPLES).toHaveLength(16);
     for (const s of HC.SAMPLES) {
       const r = PM.checkManifest(HC.sampleManifest(s));
       expect(r.error, s.name).toBeNull();
@@ -129,7 +129,7 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     expect(ran).toEqual(hooks['after.merge'].map((h) => h.cmd));
     expect(hooksMain([], o)).toBe(0);
     expect(lines).toContain('after.merge: node .ravenseat/hooks/own.mjs (timeout 30 s, async)');
-    expect(lines.join('\n')).toContain('diff-hygiene 1.0.0: Leftovers in the diff (sample; events before.merge; on for before.merge)');
+    expect(lines.join('\n')).toMatch(/diff-hygiene \d+\.\d+\.\d+: Leftovers in the diff \(sample; events before\.merge; on for before\.merge\)/);
     expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
   });
 
@@ -169,7 +169,7 @@ describe('wave 2 enable and disable', () => {
       const rel = `.ravenseat/hooks/${name}.mjs`;
       const hooks = readConfig(configFile).hooks;
       expect(Object.keys(hooks)).toEqual(evs);
-      for (const ev of evs) expect(hooks[ev]).toEqual([{ cmd: ['node', rel], required: false }]);
+      for (const ev of evs) expect(hooks[ev]).toEqual([{ cmd: ['node', rel], ...(name === 'bundle-size' ? { timeoutSec: 600 } : {}), required: false }]);
       const textBefore = fs.readFileSync(configFile, 'utf8');
       expect(HC.enableSample(name, { root, configFile }).lines.join('\n')).toMatch(/already/);
       expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
@@ -219,10 +219,11 @@ describe('enable and disable', () => {
     const { root, configFile } = project(JSON.stringify({ hooks: { 'before.merge': [own] } }, null, 2));
     const copy = path.join(root, '.ravenseat', 'hooks', 'diff-hygiene.mjs');
     fs.mkdirSync(path.dirname(copy), { recursive: true });
-    fs.writeFileSync(copy, '// my own version\n');
+    const mine = `// diff-hygiene ${HC.sampleFor('diff-hygiene').version}: my own version\n`;
+    fs.writeFileSync(copy, mine);
     const r = HC.enableSample('diff-hygiene', { root, configFile });
     expect(r.code).toBe(0);
-    expect(fs.readFileSync(copy, 'utf8')).toBe('// my own version\n');
+    expect(fs.readFileSync(copy, 'utf8')).toBe(mine);
     expect(r.lines.join('\n')).toMatch(/differs from the sample.*kept/);
     expect(readConfig(configFile).hooks['before.merge']).toEqual([own, { cmd: ['node', '.ravenseat/hooks/diff-hygiene.mjs'], required: false }]);
   });
@@ -233,7 +234,7 @@ describe('enable and disable', () => {
     const lines = HC.enableSample('jira-sync', { root, configFile, env }).lines;
     expect(lines).toContain('Not set in your environment: JIRA_EMAIL, JIRA_PROJECT');
     expect(lines.join('\n')).not.toMatch(/fake-/);
-    const set = HC.enableSample('ntfy-owner-needed', { root, configFile, env: { NTFY_TOPIC: 'fake-topic-1' } }).lines.join('\n');
+    const set = HC.enableSample('notify-discord', { root, configFile, env: { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake-1' } }).lines.join('\n');
     expect(set).not.toMatch(/Not set|fake-/);
     // An optional one is no gap.
     expect(HC.enableSample('bundle-size', { root, configFile, env: {} }).lines.join('\n')).not.toMatch(/Not set/);
@@ -247,7 +248,7 @@ describe('enable and disable', () => {
     expect(notices()).toEqual([]);
     const old = '// bundle-size: a sample user hook for before.merge\n// mine\n';
     fs.writeFileSync(copy, old);
-    const line = 'Your copy .ravenseat/hooks/bundle-size.mjs is older than the sample (1.0.0, now 1.1.0) and is kept. To update: rename it, then run ravenseat plugins enable bundle-size --block';
+    const line = 'Your copy .ravenseat/hooks/bundle-size.mjs is older than the sample (1.0.0, now 1.2.0) and is kept. To update: rename it, then run ravenseat plugins enable bundle-size --block';
     expect(notices()).toEqual([line]);
     const lines: string[] = HC.enableSample('bundle-size', { root, configFile, block: true }).lines;
     expect(lines.filter((l) => /is older than|differs/.test(l))).toEqual([line]);
@@ -451,13 +452,12 @@ describe('the slack plugin and the sample slack-queue-idle (PLUGIN-SLACK-1)', ()
   });
 });
 
-describe('the discord and ntfy plugins and their old samples (PLUGIN-DISCORD-1)', () => {
+describe('the discord plugin and its old sample (PLUGIN-DISCORD-1)', () => {
   it.each([
     ['discord', 'notify-discord', 'Discord'],
-    ['ntfy', 'ntfy-owner-needed', 'ntfy'],
   ])('%s and %s: a warning shows on both when both are on, and neither is turned off', (plugin, sample, service) => {
     const { root, configFile } = project();
-    const env = { NTFY_TOPIC: 'fake-topic', DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake', DISCORD_BOT_TOKEN: 'fake-token', DISCORD_USER_ID: '1' };
+    const env = { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake', DISCORD_BOT_TOKEN: 'fake-token', DISCORD_USER_ID: '1' };
     expect(HC.enableSample(sample, { root, configFile, env }).lines.join('\n')).not.toMatch(/Clashes/);
     const line = `Clashes with ${sample}, which is on too: both write to ${service}. Keep one of them: ravenseat plugins disable ${sample}, or ravenseat plugins disable ${plugin}.`;
     expect(HC.enableSample(plugin, { root, configFile, env }).lines).toContain(line);
@@ -947,7 +947,7 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     const git = (args: string[], cwd: string) => (calls.push([args, cwd]), 'Update stuff\nfeat: ok\n');
     const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: '/p', baseBranch: base, task: { branch } });
     expect(Object.keys(CL.run({ input: payload('queue/A-1'), block: true, git }))).toEqual(['block']);
-    expect(calls).toEqual([[['log', '--no-color', '--format=%s', 'main..queue/A-1'], '/p']]);
+    expect(calls).toEqual([[['log', '--no-color', '--format=%h %s', 'main..queue/A-1'], '/p']]);
     expect(CL.run({ input: payload('--all'), block: true, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
     expect(CL.run({ input: payload('b', '-x'), block: true, git })).toHaveProperty('note');
     expect(calls).toHaveLength(1);
@@ -976,20 +976,20 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     expect(BS.answerFor(s, { before: null, after: null }, { block: true })).toEqual({ note: expect.stringMatching(/nothing checked/) });
   });
 
-  it('bundle-size run: committed sizes from git cat-file on branch and base, "-" refs refused', async () => {
+  it('bundle-size run: committed sizes from git ls-tree on branch and base, "-" refs refused', async () => {
     const BS = await import(`${EX}/bundle-size.mjs`);
     const { root } = project();
     const env = { BUNDLE_PATH: 'dist/app.js', BUNDLE_MAX_KB: '100', BUNDLE_MAX_GROWTH_PCT: '10' };
     const calls: string[][] = [];
-    const sizes: Record<string, string> = { 'queue/A-1:dist/app.js': '61440\n', 'main:dist/app.js': '51200\n' };
+    const sizes: Record<string, string> = { 'queue/A-1': '61440', main: '51200' };
     const git = (args: string[]) => {
       calls.push(args);
-      if (!(args[2] in sizes)) throw new Error('missing');
-      return sizes[args[2]];
+      if (!(args[5] in sizes)) throw new Error('missing');
+      return `100644 blob abc ${sizes[args[5]]}\t${args[7]}\0`;
     };
     const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: root, baseBranch: base, task: { branch } });
     expect(BS.run({ input: payload('queue/A-1'), block: true, env, git }).block).toMatch(/grew 20.0%/);
-    expect(calls).toEqual([['cat-file', '-s', 'queue/A-1:dist/app.js'], ['cat-file', '-s', 'main:dist/app.js']]);
+    expect(calls).toEqual(['queue/A-1', 'main'].map((rev) => ['ls-tree', '-r', '-l', '-z', '--full-tree', rev, '--', 'dist/app.js']));
     calls.length = 0; // a bundle that is not committed: localSamples.test.ts
     expect(BS.run({ input: payload('-b'), block: true, env, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
     expect(calls).toEqual([]);

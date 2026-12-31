@@ -56,44 +56,35 @@ const SAMPLES = Object.freeze(
   [
     {
       name: 'diff-hygiene',
+      version: '1.1.0',
       title: 'Leftovers in the diff',
       category: 'checks',
       event: 'before.merge',
       file: 'diff-hygiene.mjs',
-      purpose: 'notes added DO NOT MERGE, debugger, focused tests (.only) and console.log outside tests, with file:line',
+      purpose: 'notes added DO NOT MERGE, conflict marks, focused tests (.only) and debug lines in JavaScript, Python, PHP and Ruby, with file:line',
       blockable: true,
+      env: [maybe('DIFF_HYGIENE_IGNORE', 'files and folders to leave out, with commas between, such as docs/git.md,**/fixtures/**')],
     },
     {
       name: 'migration-safety',
-      version: '1.1.0',
+      version: '1.2.0',
       title: 'Destructive migration check',
       category: 'checks',
       event: 'before.merge',
       file: 'migration-safety.mjs',
-      purpose: 'notes added lines in SQL, Knex, Rails, Alembic and Django migrations that drop a table or a column, and TRUNCATE and DELETE without WHERE',
+      purpose: 'notes added lines in SQL, Knex, Rails, Alembic, Django and Laravel migrations that drop a table or a column, and TRUNCATE and DELETE without WHERE',
       blockable: true,
     },
     {
       name: 'bootstrap-codegen',
-      version: '1.1.0',
+      version: '1.2.0',
       title: 'Code generation in new worktrees',
       category: 'setup',
       event: 'worktree.created',
       file: 'bootstrap-codegen.mjs',
-      purpose: 'runs prisma, graphql-codegen or an openapi script in a new worktree when the project uses it',
+      purpose: 'runs prisma generate, graphql-codegen and an openapi, codegen or generate script made only of known generators in a new worktree, when the project has them',
       blockable: false,
       timeoutSec: 300,
-    },
-    {
-      name: 'ntfy-owner-needed',
-      version: '1.1.0',
-      title: 'Phone ping when you are needed',
-      category: 'notify',
-      event: 'owner.needed',
-      file: 'ntfy-owner-needed.mjs',
-      purpose: 'a phone ping through ntfy when owner questions wait (the topic from NTFY_TOPIC)',
-      blockable: false,
-      env: [need('NTFY_TOPIC', 'an ntfy topic name, or the https URL of a topic on your own server')],
     },
     {
       name: 'slack-queue-idle',
@@ -113,7 +104,7 @@ const SAMPLES = Object.freeze(
       category: 'checks',
       event: 'before.merge',
       file: 'auto-approve-rules.mjs',
-      purpose: 'approves small class K tasks that change only docs or tests (needs "may": ["approve"], which you add yourself)',
+      purpose: 'approves small class K tasks that change only docs or tests (needs the power approve, which you give when you turn it on)',
       blockable: false,
       wants: ['approve'],
     },
@@ -129,7 +120,7 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'notify-sound',
-      title: 'Sound when you are needed',
+      version: '1.1.0', title: 'Sound when you are needed',
       category: 'notify',
       event: 'owner.needed',
       events: ['owner.needed', 'queue.idle'],
@@ -151,6 +142,7 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'direnv-allow',
+      version: '1.1.0',
       title: 'Allow direnv in new worktrees',
       category: 'setup',
       event: 'worktree.created',
@@ -170,6 +162,7 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'commitlint',
+      version: '1.1.0',
       title: 'Commit message check',
       category: 'checks',
       event: 'before.merge',
@@ -180,21 +173,22 @@ const SAMPLES = Object.freeze(
     {
       name: 'bundle-size',
       version: '1.1.0',
-      title: 'Bundle size limit',
+      title: 'Bundle size limit', ...{ version: '1.2.0', timeoutSec: 600 },
       category: 'checks',
       event: 'before.merge',
       file: 'bundle-size.mjs',
-      purpose: "notes when the bundle built in the task's worktree, or committed, is over its size limit (BUNDLE_PATH, BUNDLE_MAX_KB) or grew past BUNDLE_MAX_GROWTH_PCT",
+      purpose: "notes when the bundle built in the task's worktree, or committed, is over its size limit (BUNDLE_PATH, BUNDLE_MAX_KB) or grew past BUNDLE_MAX_GROWTH_PCT; builds it only when BUNDLE_BUILD is set",
       blockable: true,
       env: [
-        maybe('BUNDLE_PATH', 'the bundle file (default dist/index.js)'),
+        maybe('BUNDLE_PATH', 'the bundle: a file, a folder or a pattern such as dist/**/*.js (default dist/index.js)'),
         maybe('BUNDLE_MAX_KB', 'the size limit in KB (default 250)'),
         maybe('BUNDLE_MAX_GROWTH_PCT', 'the growth limit in percent (default 10)'),
+        maybe('BUNDLE_BUILD', 'the command that builds the bundle, such as npm run build (not set: nothing is built)'),
       ],
     },
     {
       name: 'linear-sync',
-      version: '1.2.0',
+      version: '1.3.0',
       title: 'Linear issue per task',
       category: 'issues',
       event: 'task.added',
@@ -206,7 +200,7 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'jira-sync',
-      version: '1.2.0',
+      version: '1.3.0',
       title: 'Jira issue per task',
       category: 'issues',
       event: 'task.added',
@@ -224,11 +218,11 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'playwright-check',
-      title: 'Playwright tests before the merge',
+      version: '1.1.0', title: 'Playwright tests before the merge',
       category: 'checks',
       event: 'before.merge',
       file: 'playwright-check.mjs',
-      purpose: "runs the project's own Playwright tests in the task's worktree and notes the failed ones; the merge waits for the run",
+      purpose: "runs the project's own Playwright tests in the task's worktree and notes the failed ones with the first line of each error; the merge waits for the run",
       blockable: true,
       timeoutSec: 600,
       env: [
@@ -238,11 +232,11 @@ const SAMPLES = Object.freeze(
     },
     {
       name: 'page-shots',
-      title: 'Before and after pictures of your pages',
+      version: '1.1.0', title: 'Before and after pictures of your pages',
       category: 'checks',
       event: 'before.merge',
       file: 'page-shots.mjs',
-      purpose: "takes a picture of the pages you name before and after a task that changed UI files, and puts them in the task's report folder; the merge waits for the run",
+      purpose: "takes a picture of the pages you name before and after a task that changed UI files, and puts them side by side on one page in the task's report folder; the merge waits for the run",
       blockable: false,
       timeoutSec: 600,
       env: [
@@ -266,6 +260,32 @@ const SAMPLES = Object.freeze(
   ),
 );
 
+/**
+ * Samples that no longer ship, with the plugin that took over (`use`). Not in the catalog, but still known by name: a copy in
+ * a project runs on, is listed and can be turned off.
+ */
+const RETIRED = Object.freeze([
+  Object.freeze({
+    name: 'ntfy-owner-needed',
+    use: 'ntfy',
+    version: '1.1.0',
+    title: 'Phone ping when you are needed',
+    category: 'notify',
+    event: 'owner.needed',
+    events: Object.freeze(['owner.needed']),
+    file: 'ntfy-owner-needed.mjs',
+    purpose: 'a phone ping through ntfy when owner questions wait (the topic from NTFY_TOPIC)',
+    blockable: false,
+    timeoutSec: null,
+    env: Object.freeze([Object.freeze(need('NTFY_TOPIC', 'an ntfy topic name, or the https URL of a topic on your own server'))]),
+    wants: Object.freeze([]),
+  }),
+]);
+
+/** The line about a retired sample: what to use instead, and that a copy goes on. */
+const retiredLine = (s) =>
+  `${s.name} no longer ships with Ravenseat: ${s.use} does the same and more. Turn that on with: ravenseat plugins enable ${s.use}. A copy of ${s.name} that is on goes on working until you turn it off with: ravenseat plugins disable ${s.name}`;
+
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** The names in hooks a plugin gets an entry under: its events, or NO_EVENT when its file names none at all. */
@@ -277,9 +297,9 @@ const eventsText = (p) => p.events.join(', ') || 'no event';
 /** How to try a plugin that no event runs, as a sentence. */
 const tryText = (p) => (p.commands.length ? `Try it with: ravenseat ${p.name} ${p.commands[0].name}` : p.types && !p.panels.length && !p.pages.length ? 'Its task types are in: ravenseat types' : 'Its panels and pages are on the board');
 
-/** The sample by name, or null. */
+/** The sample by name, also a retired one, or null. */
 function sampleFor(name) {
-  return SAMPLES.find((s) => s.name === name) ?? null;
+  return [...SAMPLES, ...RETIRED].find((s) => s.name === name) ?? null;
 }
 
 /** The plugin that ships as the folder <sampleDir>/<name>/, as checkManifest gives it, or null. */
@@ -369,11 +389,12 @@ function scriptRel(name) {
 }
 
 /**
- * The line about a copied sample that is older than the one that ships, by the version in its first line, or null.
+ * The line about a copied sample that is retired, or older than the one that ships by the version in its first line, or null.
  * @param {string|null} text the copy's text
  * @param {boolean} block is it turned on with --block (enable without it would take that away)
  */
 function olderCopy(s, text, block) {
+  if (s.use) return retiredLine(s);
   if (text === null) return null;
   const have = /^\uFEFF?\/\/ [a-z-]+ (\d+\.\d+\.\d+):/.exec(text)?.[1] ?? FIRST_VERSION;
   if (have.localeCompare(s.version, 'en', { numeric: true }) >= 0) return null;
@@ -515,7 +536,7 @@ function powersOn(hooks, runs) {
 
 /** The plugin folders of a project; a sample's name is taken. */
 function readPlugins(root) {
-  return PM.readPlugins(root, { taken: SAMPLES.map((s) => s.name) });
+  return PM.readPlugins(root, { taken: [...SAMPLES, ...RETIRED].map((s) => s.name) });
 }
 
 /**
@@ -541,7 +562,7 @@ function installedPlugins({ root, hooks = {}, records = {}, env = process.env, s
     const p = row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', runs);
     return { ...p, older: olderCopy(s, copyOf(root, s.name), p.on.some((ev) => hooks[ev].some((e) => runs(e) && e.cmd.includes('--block')))) };
   };
-  const samples = SAMPLES.map(sampleRow).filter(
+  const samples = [...SAMPLES, ...RETIRED].map(sampleRow).filter(
     (p) => p.on.length || fs.existsSync(path.join(root, ...scriptRel(p.name).split('/'))),
   );
   return { plugins: [...read.plugins.map((p) => row(p, 'folder', runsPlugin(root, p.name))), ...samples], problems: read.problems };
@@ -628,11 +649,10 @@ function stopLines(p) {
  * Ravenseat.
  */
 function noticeLines(p) {
-  const { MAY_WORDS, hasPower } = require('./userHookPowers.js');
+  const { MAY_WORDS } = require('./userHookPowers.js');
   const newer = [...p.unknownNeeds, ...p.laterEvents.map((e) => `event ${e}`), ...p.wants.filter((w) => !MAY_WORDS.includes(w.power)).map((w) => `power ${w.power}`)];
   if (p.boardParts) newer.push('board parts');
   const [has, stored] = [p.may ?? [], p.stored ?? []];
-  const asks = p.wants.filter((w) => !hasPower([...has, ...stored], w.power)).map((w) => (w.why ? `${w.power} (${w.why})` : w.power));
   const lines = p.source === 'sample' ? [] : stopLines(p);
   const watches = p.on?.some(isWatch) ?? true;
   if (p.paused) lines.push(`Paused, ${watches ? 'gets no events' : 'its commands are refused'}: ${p.paused}. Start it again with: ravenseat plugins enable ${p.name}`);
@@ -644,10 +664,24 @@ function noticeLines(p) {
   for (const r of p.reviewers ?? []) lines.push(`Brings the reviewer ${r.name}, which runs only when you have approved it. See ravenseat helpers; when it is not there: ravenseat helpers add ${HOOK_DIR}/${p.name}/${r.file}, then ravenseat helpers approve ${r.name}`);
   if (p.older) lines.push(p.older);
   lines.push(...clashLines(p.name, p.clash), ...unsetLines(p.missingEnv));
-  if (has.length) lines.push(`Has these powers, from you: ${has.join(', ')}.`);
-  if (stored.length) lines.push(`Gets these powers back when you turn it on, if its files are as they were added: ${stored.join(', ')}.`);
-  if (asks.length) lines.push(`Asks for: ${asks.join(', ')}. The plugin cannot turn that on; only you can, with "may" on its entry in queue.config.json.`);
+  lines.push(...powerNotes({ ...p, may: has, stored }));
   if (newer.length) lines.push(`Needs a newer Ravenseat (not used by this one): ${newer.join(', ')}`);
+  return lines;
+}
+
+/** The powers a plugin has, gets back, and asks for without having them, with the command that gives those. */
+function powerNotes({ name, wants, may = [], stored = [] }) {
+  const { MAY_WORDS, hasPower } = require('./userHookPowers.js');
+  const asks = wants.filter((w) => MAY_WORDS.includes(w.power) && !hasPower([...may, ...stored], w.power));
+  const lines = [];
+  if (may.length) lines.push(`Has these powers, from you: ${may.join(', ')}.`);
+  if (stored.length) lines.push(`Gets these powers back when you turn it on, if its files are as they were added: ${stored.join(', ')}.`);
+  if (asks.length) {
+    const words = [...new Set(asks.map((w) => w.power))].join(',');
+    // The push guard's own reading of that command: the powers Claude has to ask the owner about.
+    const owners = require('./approval/calls.js').pluginPowerOf(['plugins', 'enable', name, '--may', words])?.powers ?? [];
+    lines.push(`Asks for: ${asks.map((w) => (w.why ? `${w.power} (${w.why})` : w.power)).join(', ')}. The plugin cannot turn that on. To give it: ravenseat plugins enable ${name} --may ${words}${owners.length ? ` (only you can give ${owners.join(', ')})` : ''}`);
+  }
   return lines;
 }
 
@@ -693,10 +727,11 @@ const SV = () => require('./settingsView.js');
  * @param {{ configFile: string, write: Function, events: ReadonlyArray<string>, cmd: string[], rel: string, runs: (entry: unknown) => boolean,
  *   id?: { plugin?: string }, timeoutSec?: number|null }} o runs: does an entry already run this hook; id: the plugin's name on
  *   its entry (its entries on an event no longer in `events` are taken away); timeoutSec: set on a new entry only (the
- *   user's own number stays)
+ *   user's own number stays); more: `write` has something to add, so it is called also when no entry changes
  * @returns {{ code: number, lines: string[] }}
  */
-function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeoutSec = null }) {
+function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeoutSec = null, more = false }) {
+  const same = more ? '' : ' (queue.config.json not changed)';
   // One the user wrote by hand stays, also after enable put the plugin's name on it (the exception: writtenByEnable).
   const stale = (e) => runs(e) && Boolean(id.plugin) && writtenByEnable(e, id.plugin);
   const lines = [];
@@ -712,8 +747,8 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
       if (at < 0) next = [...list, { ...id, cmd, ...(timeoutSec === null ? {} : { timeoutSec }), required: false }];
       else if (JSON.stringify(list[at].cmd) !== JSON.stringify(cmd) || (id.plugin && list[at].plugin !== id.plugin))
         next = list.map((e, i) => (i === at ? { ...e, ...id, cmd } : e));
-      if (next === list && ev === NO_EVENT) lines.push(`${id.plugin} is on already (queue.config.json not changed).`);
-      else if (next === list) lines.push(`hooks.${ev} already runs ${rel}${cmd.includes('--block') ? ' with --block' : ''} (queue.config.json not changed).`);
+      if (next === list && ev === NO_EVENT) lines.push(`${id.plugin} is on already${same}.`);
+      else if (next === list) lines.push(`hooks.${ev} already runs ${rel}${cmd.includes('--block') ? ' with --block' : ''}${same}.`);
       else {
         text = SV().setJsonText(text, ['hooks', ev], next);
         changed.push(ev);
@@ -723,7 +758,7 @@ function wire(cfg, { configFile, write, events, cmd, rel, runs, id = {}, timeout
       const next = hooks[ev].filter((e) => !stale(e));
       text = next.length ? SV().setJsonText(text, ['hooks', ev], next) : SV().removeJsonText(text, ['hooks', ev]);
     }
-    if (changed.length || dropped.length) write(configFile, text);
+    if (changed.length || dropped.length || more) write(configFile, text);
   } catch (e) {
     return { code: 1, lines: [...lines, `hooks enable: could not write ${configFile} (${e.message}).`] };
   }
@@ -767,6 +802,15 @@ function enableFolder(p, sampleDir, o) {
   return { ...r, lines: [...lines, ...r.lines] };
 }
 
+/** What `enable <name>` would turn on: the sample, the plugin's folder here, or the one that ships. Null when there is none. */
+function toEnable(name, root, sampleDir = SAMPLE_DIR) {
+  const s = sampleFor(name);
+  if (s) return PM.checkManifest(sampleManifest(s)).plugin;
+  const shipped = folderSample(name, sampleDir);
+  if (shipped && folderCopy(root, name, sampleDir) === 'none') return shipped;
+  return readPlugins(root).plugins.find((p) => p.name === name) ?? null;
+}
+
 /** The answer to a name that is no sample and no plugin folder. near: findName's. */
 function unknownName(name, plugins, near = null) {
   const own = plugins.length ? [`Your plugins: ${plugins.map((p) => p.name).join(', ')}`] : [];
@@ -783,7 +827,7 @@ function powersNow(configFile, before, runs) {
 }
 
 /** `enable` for a plugin folder: wires its script on its events. Nothing is copied and nothing runs. */
-function enablePlugin(name, { root, configFile, block, write, after, env }) {
+function enablePlugin(name, { root, configFile, block, write, after, env, more }) {
   const { plugins, problems } = readPlugins(root);
   const p = plugins.find((x) => x.name === name);
   if (!p) {
@@ -803,7 +847,7 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
   const cmd = [p.run[0], p.rel, ...p.run.slice(2), ...(block ? ['--block'] : [])];
   const runs = runsPlugin(root, name);
   const watches = p.events.some(isWatch);
-  const r = wire(cfg, { configFile, write, events: names, cmd, rel: p.rel, runs, id: { plugin: name }, timeoutSec: p.timeoutSec });
+  const r = wire(cfg, { configFile, write, events: names, cmd, rel: p.rel, runs, id: { plugin: name }, timeoutSec: p.timeoutSec, more });
   if (r.code !== 0) return r;
   // After the config: a write that failed leaves the position and the pause as they were (after: see enableSample).
   after(() => {
@@ -831,18 +875,19 @@ function enablePlugin(name, { root, configFile, block, write, after, env }) {
  * `ravenseat hooks enable <name> [--block]`: copies the sample (a file or a folder) and wires it, or wires a plugin folder. Nothing runs.
  * @param {string} name a catalog name or a plugin folder's name
  * @param {{ root: string, configFile: string, block?: boolean, sampleDir?: string, write?: (file: string, text: string) => void,
- *   after?: (fn: () => void) => void, env?: object }} o env: where the required keys are looked for (only their names are
- *   shown); after: gets what must wait for the config write (where a plugin that watches
+ *   after?: (fn: () => void) => void, env?: object, more?: boolean }} o env: where the required keys are looked for (only their
+ *   names are shown); more: see wire; after: gets what must wait for the config write (where a plugin that watches
  *   starts). A caller whose `write` only takes the text runs it when its own write is done (lib/pluginFetch.js saveConfig)
  * @returns {{ code: number, lines: string[] }} code 0 done (or nothing to do), 1 a file problem, 2 a usage error
  */
-function enableSample(name, { root, configFile, block = false, sampleDir = SAMPLE_DIR, write = writeAtomic, after = atOnce, env = process.env }) {
+function enableSample(name, { root, configFile, block = false, sampleDir = SAMPLE_DIR, write = writeAtomic, after = atOnce, env = process.env, more = false }) {
   const s = sampleFor(name);
   if (!s) {
-    const o = { root, configFile, block, write, after, env };
+    const o = { root, configFile, block, write, after, env, more };
     const shipped = folderSample(name, sampleDir);
     return shipped ? enableFolder(shipped, sampleDir, o) : enablePlugin(name, o);
   }
+  if (s.use) return { code: 1, lines: [retiredLine(s)] };
   if (block && !s.blockable) return { code: 2, lines: [`${name} never blocks, so --block does not apply (it runs on ${s.event}).`] };
   const source = path.join(sampleDir, s.file);
   let sample;
@@ -874,9 +919,11 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
   else lines.push(olderCopy(s, own, block) ?? `${rel} differs from the sample: your copy is kept (never overwritten).`);
 
   const cmd = ['node', rel, ...(block ? ['--block'] : [])];
-  const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs: runsSample(root, name), timeoutSec: s.timeoutSec });
+  const runs = runsSample(root, name);
+  const r = wire(cfg, { configFile, write, events: s.events, cmd, rel, runs, timeoutSec: s.timeoutSec, more });
   lines.push(...r.lines);
   if (r.code !== 0) return { code: r.code, lines };
+  lines.push(...powerNotes({ ...PM.checkManifest(sampleManifest(s)).plugin, may: powersNow(configFile, cfg.obj, runs) }));
   lines.push(`The file: ${dest} (read it before you run it).`, ...clashLines(name, clashOf(root, name, cfg.obj.hooks)), ...unsetLines(missingEnv(s, env)));
   lines.push(`Nothing ran. Try it with: ravenseat hooks test ${s.event}`);
   return { code: 0, lines };
@@ -906,13 +953,19 @@ function disableSample(name, { root, configFile, write = writeAtomic, after = at
   const runs = s ? runsSample(root, name) : runsPlugin(root, name);
   const on = eventsOn(cfg.obj.hooks, runs);
   const removed = s ? s.events.filter((ev) => on.includes(ev)) : on;
-  if (!removed.length) return { code: 0, lines: [`${name} is not enabled (no ${s ? `hooks.${s.events.join('/')}` : 'hooks'} entry runs ${rel}).`] };
+  // The place enable gives (lib/pluginDecide.js): it says nothing for a plugin that is off, and comes back only on a yes.
+  const PD = require('./pluginDecide.js');
+  const places = s ? [] : PD.QUEUE_POINTS.filter((point) => PD.pickOf(cfg.obj, point) === name);
+  const placeLines = places.map((point) => `${name} no longer decides the ${PD.WHAT[point]} (pluginDecides.${point} taken out of queue.config.json).`);
+  const notOn = `${name} is not enabled (no ${s ? `hooks.${s.events.join('/')}` : 'hooks'} entry runs ${rel}).`;
+  if (!removed.length && !places.length) return { code: 0, lines: [notOn] };
   let text = cfg.text;
   try {
     for (const ev of removed) {
       const next = cfg.obj.hooks[ev].filter((e) => !runs(e));
       text = next.length ? SV().setJsonText(text, ['hooks', ev], next) : SV().removeJsonText(text, ['hooks', ev]);
     }
+    for (const point of places) text = SV().removeJsonText(text, ['pluginDecides', point]);
     write(configFile, text);
   } catch (e) {
     return { code: 1, lines: [`hooks disable: could not write ${configFile} (${e.message}).`] };
@@ -922,9 +975,10 @@ function disableSample(name, { root, configFile, write = writeAtomic, after = at
   return {
     code: 0,
     lines: [
-      `Removed ${rel} from ${removed.map((ev) => `hooks.${ev}`).join(' and ')} (queue.config.json updated).${kept ? ` The ${s ? 'file' : 'folder'} ${rel} is kept.` : ''}`,
+      removed.length ? `Removed ${rel} from ${removed.map((ev) => `hooks.${ev}`).join(' and ')} (queue.config.json updated).${kept ? ` The ${s ? 'file' : 'folder'} ${rel} is kept.` : ''}` : notOn,
+      ...placeLines,
     ],
   };
 }
 
-module.exports = { SAMPLES, SAMPLE_DIR, HOOK_DIR, sampleFor, folderSample, folderSamples, folderCopy, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, entryNames, tryText, findName, enableSample, disableSample };
+module.exports = { SAMPLES, RETIRED, SAMPLE_DIR, HOOK_DIR, sampleFor, folderSample, folderSamples, folderCopy, sampleManifest, scriptRel, catalogLines, installedPlugins, noticeLines, runsSample, runsPlugin, writtenByEnable, entryNames, tryText, findName, toEnable, enableSample, disableSample };

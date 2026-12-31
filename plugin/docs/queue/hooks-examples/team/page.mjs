@@ -118,6 +118,8 @@ function rowsOf(s, now, max) {
   const tasks = listOf(s.tasks)
     .filter((t) => t && typeof t === 'object' && t.status !== 'dropped' && !isPast(t, now))
     .sort((a, b) => rank(a) - rank(b));
+  // The page may not get all the rows, so the numbers go with the people and the first row.
+  const count = (who) => String(tasks.filter((t) => t.state === 'ok' && (t.responsible ?? null) === who).length);
   const rows = [
     ...listOf(s.waitingOnMe).map((w) => {
       // Status names their task, the one that waits. Which task of mine it waits for is in that task's own record.
@@ -136,10 +138,10 @@ function rowsOf(s, now, max) {
         touches({ files: o?.files, db: o?.db }, max[5]),
       ),
     ),
-    ...people.map((p) => row(max, 'person', '', p.name, facts([['me', p.name === s.me ? 'yes' : ''], ['record', p.state === 'ok' ? '' : cut(p.state, 20)], ['old', yes(p.old)], ['updated', time(p.updatedAt)]], max[3]))),
+    ...people.map((p) => row(max, 'person', '', p.name, facts([['me', p.name === s.me ? 'yes' : ''], ['record', p.state === 'ok' ? '' : cut(p.state, 20)], ['old', yes(p.old)], ['updated', time(p.updatedAt)], ['tasks', count(p.name)]], max[3]))),
     ...tasks.map((t) => taskRow(t, max)),
   ];
-  const team = facts([['joined', s.joined === true ? 'yes' : 'no'], ['rows', String(rows.length + 1)], ['exchange', time(s.lastExchange)]], max[3]);
+  const team = facts([['joined', s.joined === true ? 'yes' : 'no'], ['rows', String(rows.length + 1)], ['exchange', time(s.lastExchange)], ['nobody', count(null)]], max[3]);
   return [row(max, 'team', '', s.me, team, s.lastFault), ...rows];
 }
 

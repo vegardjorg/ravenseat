@@ -417,6 +417,28 @@ describe('join and leave', () => {
     expect((await w.computer('kari').run(['join', URL_, '--name', 'kari'])).err).toContain('the list of another project');
   });
 
+  it('a repo with other branches and no list is refused, and nothing is written to it', async () => {
+    const w = world();
+    const pc = w.computer('kari');
+    w.remote.heads = ['main', 'dev'];
+    const r = await pc.run(['join', URL_, '--name', 'kari']);
+    expect(r).toMatchObject({ code: 1, err: expect.stringMatching(/has branches \(main, dev\) but no team list.*Use an empty one/) });
+    expect([w.remote.sends, w.remote.tip]).toEqual([0, null]);
+    expect((await pc.run(['status'])).out).toContain('You have not joined');
+    w.remote.heads = ['ravenseat-team-folders']; // what the team left there itself
+    expect((await pc.run(['join', URL_, '--name', 'kari'])).code).toBe(0);
+    w.remote.heads = ['main'];
+    expect((await w.computer('ola').run(['join', URL_, '--name', 'ola'])).code).toBe(0);
+  });
+
+  it('a first join that fails says to check the address', async () => {
+    const w = world();
+    w.remote.down = "fatal: unable to access 'x': Could not resolve host: git.example";
+    const { err } = await w.computer('kari').run(['join', URL_, '--name', 'kari']);
+    expect(err).toContain('Check the address');
+    expect(err).not.toContain('The change was not sent');
+  });
+
   it('two who join an empty repo at the same time are both in', async () => {
     const w = world();
     const got = await Promise.all(['kari', 'ola'].map((n) => w.computer(n).run(['join', URL_, '--name', n])));
@@ -445,14 +467,52 @@ describe('join and leave', () => {
     expect(w.files()).not.toHaveProperty('people/kari.json');
   });
 
-  it('leave without contact keeps everything and names the folder', async () => {
+  it.each([
+    ['is not there', (w: Awaited<ReturnType<typeof team>>) => void (w.remote.tip = null), "the team's list is not in the repo any more"],
+    ["is another project's now", (w: Awaited<ReturnType<typeof team>>) => w.put({ 'team.json': JSON.stringify({ format: 1, project: 'other' }) }), 'the repo is the list of another project now'],
+  ])('leave when the list %s removes the copy here and says so, also with a started task', async (_, change, why) => {
     const w = await team();
-    w.kari.down = true;
+    await taking(w.kari, 'kari', w.id);
+    change(w);
+    const [before, sends] = [w.files(), w.remote.sends];
+    const { dir } = await w.kari.open();
+    const r = await w.kari.run(['leave']);
+    expect(r).toMatchObject({ code: 0, err: '' });
+    expect(r.out).toContain(`${why}, so only the copy on this computer was removed`);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect([w.files(), w.remote.sends]).toEqual([before, sends]);
+  });
+
+  it.each([
+    ['contact', (w: Awaited<ReturnType<typeof team>>) => void (w.kari.down = true)],
+    ['access', (w: Awaited<ReturnType<typeof team>>) => void (w.remote.down = 'remote: Repository not found.')],
+  ])('leave without %s keeps everything and names the folder', async (_, lose) => {
+    const w = await team();
+    lose(w);
     const { dir } = await w.kari.open();
     const r = await w.kari.run(['leave']);
     expect(r.code).toBe(1);
     expect(r.err).toContain(`delete the folder ${dir}`);
     expect(fs.existsSync(dir)).toBe(true);
+  });
+});
+
+describe('team status', () => {
+  it('shows what a colleague added at once, and without contact the saved list with its age, until it works again', async () => {
+    const w = await team();
+    await w.ola.run(['add', 'Search']);
+    expect((await w.kari.run(['status'])).out).toContain('Search (open)');
+    await w.ola.run(['add', 'Export']);
+    w.kari.down = true;
+    const r = await w.kari.run(['status'], { now: () => Date.now() + 3 * 60 * 60_000 });
+    expect(r).toMatchObject({ code: 0, err: '' });
+    expect(r.out).toMatch(/This is the saved list, 3 hours old: no answer from the team's repo/);
+    expect(r.out).toContain('Search (open)');
+    expect(r.out).not.toContain('Export');
+    w.kari.down = false;
+    const { out } = await w.kari.run(['status']);
+    expect(out).toContain('Export (open)');
+    expect(out).not.toMatch(/saved list|Fault|no answer/);
   });
 });
 
@@ -462,7 +522,8 @@ describe('what the other parts read', () => {
     const without = (o: Obj, ...keys: string[]) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
     const { me, joined, lastExchange, lastFault } = fixture;
     const picture = { me, joined, lastExchange, lastFault, people: fixture.people.map((p: Obj) => without(p, 'old')), tasks: fixture.tasks.map((t: Obj) => without(t, 'mine', 'old')) };
-    expect(T.statusOf(picture as never, Date.parse('2026-12-30T10:30:00.000Z'))).toEqual(fixture);
+    const seen = { ola: { updatedAt: '2026-12-28T09:00:00.000Z', at: '2026-12-28T09:01:00.000Z' } };
+    expect(T.statusOf(picture as never, Date.parse('2026-12-30T10:30:00.000Z'), { stops: {}, late: {}, lines: {}, ids: {}, lost: {}, seen } as never)).toEqual(fixture);
     for (const t of fixture.tasks) expect(Object.keys(t)).toEqual([...FIELDS, 'state', 'mine', 'old']);
     for (const t of fixture.tasks.filter((x: Obj) => x.state === 'ok')) expect(S.recordOf(t)).toEqual(without(t, 'state', 'mine', 'old'));
   });

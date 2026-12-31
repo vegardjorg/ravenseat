@@ -95,6 +95,7 @@ function explain({ where, make, host, every }) {
     `backup on copies the queue's data to ${where}${make ? ' (a new repo, made there)' : ''}, ${hours(every)}, by itself while a session leads the queue or the board is open.`,
     'What goes in: the queue and its archive, the plans, the missions, the follow up reports, your answers to the queue, the accepted choices, the ids, ' +
       'the findings, the suggestions and the handover notes; also queue.config.json and the documents the plans name, when git leaves them out.',
+    `Also ${B.ISSUES_TOO}.`,
     folders.length
       ? `Also the folders you have chosen: ${folders.map(chosenText).join(', ')}.`
       : `Other folders git leaves out go in only when you choose them: ${CLI} backup folders.`,
@@ -139,6 +140,8 @@ async function on() {
 }
 
 async function now({ first = false } = {}) {
+  // Before the upload, so it is said even when that takes long.
+  for (const l of B.newInside({ folder: FOLDER, cli: CLI })) console.log(l);
   const r = await B.runBackup({ ...here(), force: true });
   const s = B.status({ folder: FOLDER });
   if (r.result === 'off') die(`${s.problem ?? 'The backup is off'}. To turn it on: ${CLI} backup on <repo or path>`);

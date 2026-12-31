@@ -81,7 +81,7 @@ export function sampleEnv(source) {
 
 /**
  * The one mask for every text of a plugin that the board sends (a note, a log row, why it is paused): the env values that any
- * installed plugin or any sample reads, and every secret by its name. With the name a log row was written under (`hook`), a
+ * installed plugin or any sample reads (also one that no longer ships), and every secret by its name. With the name a log row was written under (`hook`), a
  * row of a plugin that is gone or cannot be read hides every env value: nothing says any more which ones it read. A hook set
  * up by hand (`hooks`, the configuration's) never named any, so its rows stay as they are. A row from before an installed
  * plugin's manifest was last written (`time`, the row's) hides every env value too: the manifest may have named others then.
@@ -89,7 +89,7 @@ export function sampleEnv(source) {
  */
 function logMask({ root, env, hooks = {}, sampleDir = HC.SAMPLE_DIR }) {
   const { plugins } = HC.installedPlugins({ root, env });
-  const names = plugins.flatMap((p) => p.env.map((e) => e.name));
+  const names = [...plugins, ...HC.RETIRED].flatMap((p) => p.env.map((e) => e.name));
   const mask = PC.masker([...names, ...HC.SAMPLES.flatMap((s) => sampleEnv(readText(path.join(sampleDir, s.file))))], env);
   const byHand = Object.values(isObject(hooks) ? hooks : {}).flat().filter((e) => isObject(e) && Array.isArray(e.cmd) && e.cmd.length && e.plugin === undefined);
   const known = new Set([...HC.SAMPLES.map((s) => loggedName(s.name)), ...byHand.map((e) => UH.hookName(e.cmd.map(String)))]);
@@ -279,7 +279,7 @@ export function hooksToggle(b, { root, configFile, write, sampleDir = HC.SAMPLE_
   if (block && !s.blockable) return no(`${name} never blocks`);
   const opts = { root, configFile, sampleDir, ...(write ? { write } : {}) };
   const r = b.on ? HC.enableSample(name, { ...opts, block }) : HC.disableSample(name, opts);
-  const message = r.lines.join('\n');
+  const message = [...r.lines, ...(b.on && r.code === 0 ? PF.placeLines(name, { root, configFile }) : [])].join('\n');
   return r.code === 0
     ? { status: 200, answer: { ok: true, message } }
     : { status: r.code === 2 ? 400 : 409, answer: { ok: false, message } };
@@ -545,7 +545,8 @@ function switchPlugin(b, on, { root, configFile }) {
   if (b.block != null && typeof b.block !== 'boolean') return bad('block must be true or false');
   const { write, notes } = PF.switchWriter(b.name, on, { root, configFile });
   const r = on ? HC.enableSample(b.name, { root, configFile, write, block: b.block === true }) : HC.disableSample(b.name, { root, configFile, write });
-  const message = [...r.lines, ...(r.code === 0 ? notes : [])].join('\n');
+  // The board asks about no place, so its answer names the command that gives one.
+  const message = [...r.lines, ...(r.code === 0 ? notes : []), ...(on && r.code === 0 ? PF.placeLines(b.name, { root, configFile }) : [])].join('\n');
   return { status: r.code === 0 ? 200 : r.code === 2 ? 400 : 409, answer: { ok: r.code === 0, message } };
 }
 

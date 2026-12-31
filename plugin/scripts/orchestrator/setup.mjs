@@ -12,6 +12,8 @@
 //   ravenseat setup --push [owner|threshold|per-merge] [--by owner --owner-said "<line>"] [--dry] [--target <dir>]
 //      no mode: the question "how do you push?" with a suggestion from the local reflog (pushQuestionFor); a new project
 //      gets it from a plain setup too. With a mode: writes it (pushRun)
+//   ravenseat setup --undo [--apply] [--target <dir>]
+//      takes Claude Code's setup away again; only a list without --apply (lib/setupUndo.js)
 //   ravenseat setup --client codex|antigravity [--apply | --undo <id> [--apply]]
 //      another client as the orchestrator, also with no Claude Code on the machine (clientSetup); it writes nothing without
 //      --apply. The command itself is put on PATH by `node scripts/install.mjs --user` in the Ravenseat repo
@@ -528,13 +530,15 @@ export function setupProject(o) {
       text = setJsonValue(text, 'dataFolder', dataFolder);
       filled.notes.push(`queue.config.json: dataFolder ${dataFolder} (--data-folder; the time log is in it)`);
     }
-    write(configTo, schemaStep(text, true).text);
+    text = schemaStep(text, true).text;
+    write(configTo, text);
+    if (!o.dry) require('./lib/setupUndo.js').recordOwn(data, rel(configTo), text);
     log.notes.push(...filled.notes);
   } else {
     // A config copied by hand from the example (IN-2b): the fields still on the example's values get the project's own.
     const filled = fillExampleFields(fs.readFileSync(configTo, 'utf8'), exampleText, t);
     const s = schemaStep(filled.text, false);
-    if (filled.fields.length || s.added) write(configTo, s.text);
+    if ((filled.fields.length || s.added) && !o.dry) writeOwn(t, configTo, s.text);
     log.notes.push(...filled.notes);
   }
   // The configuration the later steps use: with --dry the new config is not on disk, so the data folder is laid over.
@@ -578,6 +582,7 @@ export function setupProject(o) {
     // CLAUDE file is left as the owner chose (AGENTS.md was not loading before setup); doctor's agents-md row names it.
     const ag = agentsImport(t);
     const agents = ag.agents && !ag.present.length ? `${AGENTS_IMPORT}\n` : '';
+    if (!o.dry && name === 'CLAUDE.md' && fs.existsSync(claudeMd)) require('./lib/setupUndo.js').keepBefore(data, name, old, { again: true });
     write(claudeMd, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${old ? '\n' : ''}${agents}${importLine}\n`);
     log.notes.push(
       `${name}: added ${agents ? `${AGENTS_IMPORT} (so AGENTS.md keeps loading) and ` : ''}${importLine}`,
@@ -917,11 +922,10 @@ export function writeCiTemplate(target, o = {}) {
   const KK = require('./lib/queueConfig.js');
   const base = KK.config({ root: target }).baseBranch || 'main';
   if (!o.dry) {
-    fs.mkdirSync(path.dirname(to), { recursive: true });
     const configFile = o.configFile ?? require('./lib/projectRoot.js').configHome(target).configFile;
     const rel = path.relative(target, configFile).split(path.sep).join('/');
     const text = fs.readFileSync(from, 'utf8').split('__BASE_BRANCH__').join(base).split('__CONFIG_FILE__').join(rel);
-    fs.writeFileSync(to, text);
+    writeOwn(target, to, text);
   }
   const others = (() => {
     try {
@@ -963,8 +967,7 @@ export function writeCiProof(target, o = {}) {
     if (!fs.existsSync(from)) return [`${CI_FULL_WORKFLOW}: not written (no template in this install: ${from})`];
     if (!o.dry) {
       const rel = path.relative(target, configFile).split(path.sep).join('/');
-      fs.mkdirSync(path.dirname(to), { recursive: true });
-      fs.writeFileSync(to, fs.readFileSync(from, 'utf8').split('__CONFIG_FILE__').join(rel));
+      writeOwn(target, to, fs.readFileSync(from, 'utf8').split('__CONFIG_FILE__').join(rel));
     }
     notes.push(`${CI_FULL_WORKFLOW}: written (runs gates.full on a push to batch/**; add your runtime setup step)`);
   }
@@ -986,7 +989,7 @@ export function writeCiProof(target, o = {}) {
     // An empty list is replaced in place (setJsonText writes the whole file out again for a list); a missing key is added.
     const inPlace = setJsonValue(text, segs[1], [CI_FULL_NAME]);
     const same = JSON.stringify(KK.parseConfigText(inPlace)) === wanted;
-    fs.writeFileSync(configFile, same ? inPlace : require('./lib/settingsView.js').setJsonText(text, segs, [CI_FULL_NAME]));
+    writeOwn(target, configFile, same ? inPlace : require('./lib/settingsView.js').setJsonText(text, segs, [CI_FULL_NAME]));
   }
   return [...notes, `push.ciProofWorkflows: set to ["${CI_FULL_NAME}"] (it was empty)`, next];
 }
@@ -996,6 +999,28 @@ export function setupRecordFile(target, dataFolder) {
   const KK = require('./lib/queueConfig.js');
   const folder = process.env.QUEUE_FOLDER ?? path.join(target, dataFolder ?? KK.config({ root: target }).dataFolder);
   return path.join(folder, 'setup.json');
+}
+
+/**
+ * Runs `fn`, which may write the project file `to`, and records the new text as setup's own (for --undo), but only when the
+ * file was not there or was still as setup wrote it: a file the user changed stays theirs.
+ */
+function asOwn(target, to, fn) {
+  const SU = require('./lib/setupUndo.js');
+  const data = path.dirname(setupRecordFile(target));
+  const name = path.relative(target, to).split(path.sep).join('/');
+  const ours = !fs.existsSync(to) || SU.isOwn(target, data, name);
+  const out = fn();
+  if (ours && fs.existsSync(to)) SU.recordOwn(data, name, fs.readFileSync(to, 'utf8'));
+  return out;
+}
+
+/** Writes one project file of setup's own (asOwn), with its folder. */
+function writeOwn(target, to, text) {
+  asOwn(target, to, () => {
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.writeFileSync(to, text);
+  });
 }
 
 /** The setup record as an object, or {} when it is missing or unreadable. */
@@ -1040,15 +1065,17 @@ export function settingsChoice(target) {
 
 /**
  * Keeps in the setup record which plain settings setup wrote (`written`: per settings file, 'local' or 'shared', names such
- * as autoCompactWindow and env.X), so an upgrade can tell one the user removed from a new one (mergeSettings). Returns a
- * note when it could not be written, else null.
+ * as autoCompactWindow and env.X), so an upgrade can tell one the user removed from a new one (mergeSettings), and in
+ * `added` the ones that were not there before, with the value, which --undo may take away. Returns a note when it could
+ * not be written, else null.
  */
-function recordWritten(target, which, names) {
+function recordWritten(target, which, names, added) {
   const file = setupRecordFile(target);
   try {
     const was = readSetupRecordObject(target);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ ...was, written: { ...was.written, [which]: names } }, null, 2) + '\n');
+    const all = { ...was.added, [which]: { ...was.added?.[which], ...added } };
+    fs.writeFileSync(file, JSON.stringify({ ...was, written: { ...was.written, [which]: names }, added: all }, null, 2) + '\n');
     return null;
   } catch (e) {
     return `setup record: could not write ${path.basename(file)} (${e.message}), so a setting you remove may come back at the next upgrade`;
@@ -1056,7 +1083,7 @@ function recordWritten(target, which, names) {
 }
 
 /**
- * Writes { pluginVersion, at, settings?, written? } to setupRecordFile(target); `written` (recordWritten) is kept.
+ * Writes { pluginVersion, at, settings?, written?, added? } to setupRecordFile(target); the last two (recordWritten) are kept.
  * Only when the plugin manifest exists (a plugin install). `o.settings` ('local' | 'shared') is the settings file this setup used; without it (`--record`, a plain
  * setup) the earlier value is kept. `o.dataFolder`: the data folder of a new config, which --dry has not written yet.
  * Returns a note for the log, or null.
@@ -1075,7 +1102,7 @@ export function recordSetupVersion(target, o = {}) {
     try {
       const was = readSetupRecordObject(target);
       const settings = o.settings ?? was.settings;
-      const rec = { pluginVersion: version, at: new Date().toISOString(), ...(settings === 'local' || settings === 'shared' ? { settings } : {}), ...(was.written ? { written: was.written } : {}) };
+      const rec = { pluginVersion: version, at: new Date().toISOString(), ...(settings === 'local' || settings === 'shared' ? { settings } : {}), ...(was.written ? { written: was.written } : {}), ...(was.added ? { added: was.added } : {}) };
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, JSON.stringify(rec, null, 2) + '\n');
     } catch (e) {
@@ -1299,6 +1326,7 @@ export function mergeSettings(target, o = {}) {
   const wrote = new Set(Array.isArray(recordedNow) ? recordedNow : []);
   const known = wrote.size;
   const fileThere = fs.existsSync(settingsPath);
+  const added = {}; // what this run puts in, with its value (recordWritten)
   const removed = [];
   const isRemoved = (name) => fileThere && wrote.has(name) && removed.push(name) > 0;
   const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -1312,7 +1340,7 @@ export function mergeSettings(target, o = {}) {
         if (existing[key]?.[k] === undefined && sharedFile[key]?.[k] === undefined) {
           if (isRemoved(name)) continue;
           wanted.push(`${name}=${JSON.stringify(v)}`);
-          if (o.keys) (existing[key] ??= {})[k] = v;
+          if (o.keys) (existing[key] ??= {})[k] = added[name] = v;
         }
         // The shipped value in this file counts as written by setup, also from before the record had this list.
         if (existing[key]?.[k] === v) wrote.add(name);
@@ -1320,7 +1348,7 @@ export function mergeSettings(target, o = {}) {
     } else if (set === undefined) {
       if (isRemoved(key)) continue;
       wanted.push(`${key}=${JSON.stringify(val)}`);
-      if (o.keys) existing[key] = val;
+      if (o.keys) existing[key] = added[key] = val;
     }
     if (!plain(val) && existing[key] === val) wrote.add(key);
   }
@@ -1417,11 +1445,13 @@ export function mergeSettings(target, o = {}) {
     // then call it modified. A real change keeps the file's line endings.
     const next = JSON.stringify(existing, null, 2) + '\n';
     const before = fs.existsSync(settingsPath) ? fs.readFileSync(settingsPath, 'utf8') : null;
-    if (before == null || before.replace(/\r\n/g, '\n') !== next)
+    if (before == null || before.replace(/\r\n/g, '\n') !== next) {
+      if (before != null && !inLocal) require('./lib/setupUndo.js').keepBefore(path.dirname(setupRecordFile(target)), fileName, before);
       fs.writeFileSync(settingsPath, before?.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
+    }
   }
-  if (o.keys && !o.hooks && !o.dry && wrote.size > known) {
-    const note = recordWritten(target, inLocal ? 'local' : 'shared', [...wrote]);
+  if (o.keys && !o.hooks && !o.dry && (wrote.size > known || Object.keys(added).length)) {
+    const note = recordWritten(target, inLocal ? 'local' : 'shared', [...wrote], added);
     if (note) changes.push(note);
   }
   return [`${fileName}: ${changes.length ? changes.join('; ') : 'nothing to add'}`];
@@ -1769,6 +1799,9 @@ function antigravitySetup({ args, out, err, ...o }) {
   }
 }
 
+/** `setup --undo` without --client: Claude Code's setup taken away again (lib/setupUndo.js cli). Returns the exit code. */
+export const undoSetup = (o) => require('./lib/setupUndo.js').cli({ pluginRoot: PLUGIN_ROOT, setupRecordFile, copyPairs, extra: [CI_WORKFLOW, CI_FULL_WORKFLOW], ...o });
+
 /**
  * The project `--target` names, as the owner check asks about its recorded host ({ folder, cwd }), or null without one. A
  * --target with no folder is a usage error further on.
@@ -1805,6 +1838,7 @@ if (require('./lib/projectRoot.js').startedAs(import.meta.url)) {
     const QC = require('./lib/queueConfig.js');
     process.exit(clientSetup({ args, pluginRoot: PLUGIN_ROOT, projectRoot, dataFolder: QC.dataFolder(), git: gitIn }));
   }
+  if (flags.has('--undo')) process.exit(undoSetup({ args, track: linkedWorktree() }));
   // PUSH-AUTO-SETUP-1: the push question, or its answer; nothing else of setup runs with it.
   if (flags.has('--push')) {
     const p = pushArgs(args);
@@ -1813,14 +1847,14 @@ if (require('./lib/projectRoot.js').startedAs(import.meta.url)) {
       process.exit(2);
     }
     const dir = p.target ?? require('./lib/projectRoot.js').roots().main;
-    const out = p.mode ? pushRun(dir, { ...p, track: linkedWorktree() }) : { lines: pushQuestionFor(dir, { always: true }), failed: 0 };
+    const out = p.mode ? asOwn(dir, require('./lib/projectRoot.js').configHome(dir).configFile, () => pushRun(dir, { ...p, track: linkedWorktree() })) : { lines: pushQuestionFor(dir, { always: true }), failed: 0 };
     for (const l of out.lines) (out.failed ? console.error : console.log)(l);
     process.exit(out.failed ? 1 : 0);
   }
   const known = ['--dry', '--overwrite', '--update', '--claude-md', '--settings', '--adopt-permissions', '--ci', '--target', '--data-folder', '--root', '--record', '--upgrade', '--preset', '--i-understand', '--by'];
   const unknown = [...flags].filter((f) => !known.includes(f));
   if (unknown.length) {
-    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record, or ravenseat setup --upgrade [--dry] [--target <dir>], or ravenseat setup --preset <solo|team|unattended> [--dry], or ravenseat setup --push [owner|threshold|per-merge], or ravenseat setup --client codex|antigravity [--apply]`);
+    console.error(`setup: unknown option ${unknown.join(' ')}. Use: ravenseat setup [--dry] [--update | --overwrite] [--claude-md [local]] [--settings [local] [--adopt-permissions]] [--ci] [--data-folder <dir>] [--root .ravenseat] [--target <dir>], or ravenseat setup --record, or ravenseat setup --upgrade [--dry] [--target <dir>], or ravenseat setup --preset <solo|team|unattended> [--dry], or ravenseat setup --push [owner|threshold|per-merge], or ravenseat setup --undo [--apply], or ravenseat setup --client codex|antigravity [--apply]`);
     process.exit(2);
   }
   // --adopt-permissions (PERM-5, owner answer Q3): takes the old `Bash(ravenseat <sub>:*)` hand rules under the
@@ -1836,7 +1870,9 @@ if (require('./lib/projectRoot.js').startedAs(import.meta.url)) {
       console.error(p.error);
       process.exit(2);
     }
-    const out = presetRun(p.target ?? require('./lib/projectRoot.js').roots().main, p);
+    const PRp = require('./lib/projectRoot.js');
+    const dir = p.target ?? PRp.roots().main;
+    const out = asOwn(dir, PRp.configHome(dir).configFile, () => presetRun(dir, p));
     for (const l of out.lines) console.log(l);
     process.exit(presetExit(out));
   }

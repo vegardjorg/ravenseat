@@ -11,14 +11,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
-import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
+import { actionRoutes, inTurn } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
 // @ts-expect-error: a plain .mjs module without types
-import { backupReader, startDueBackup } from '../../../../plugin/scripts/orchestrator/queue-board/data/backup.mjs';
+import { writeTools } from '../../../../plugin/scripts/orchestrator/queue-board/api/writeTools.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { backupReader, startDueBackup, teamAnswer, teamIsOn } from '../../../../plugin/scripts/orchestrator/queue-board/data/backup.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { openFolders } from '../../../../plugin/docs/queue/hooks-examples/team/folders.mjs';
 import { CLIENT } from './boardClient';
 
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 const B = require('../../../../plugin/scripts/orchestrator/lib/backup.js') as any;
 const DEMO = require('../../../../plugin/scripts/orchestrator/lib/demoMode.js') as any;
+const PA = require('../../../../plugin/scripts/orchestrator/lib/pluginActions.js') as any;
+const HO = require('../../../../plugin/scripts/orchestrator/lib/approval/hostOwner.js') as any;
 
 const HOUR = 3_600_000;
 const T0 = Date.parse('2026-12-27T12:00:00.000Z');
@@ -43,7 +49,17 @@ function place({ choice = null as object | string | null, state = null as object
 const ON = { on: true, remote: 'https://github.com/acme/queue-backup.git', everyHours: 6, project: 'p', machine: 'm', confirmedHost: null };
 const SAVED = { result: 'saved', lastTry: iso(T0), lastSuccess: iso(T0), failure: null, failures: 0, leftOut: [], masked: [{ file: 'a.md', count: 2 }], files: 12, sizeBytes: 3 * 2 ** 20 };
 const FAILED = { ...SAVED, result: 'failed', lastTry: iso(T0 + 7 * HOUR), failure: { kind: 'network', text: 'the host did not answer' }, failures: 2 };
-const read = (o: Parameters<typeof place>[0] = {}, more: object = {}) => backupReader({ hasGh: () => false })({ folder: place(o).folder, demo: false, ...more });
+const read = (o: Parameters<typeof place>[0] = {}, more: object = {}) => backupReader({ hasGh: () => false, hooks: () => ({}) })({ folder: place(o).folder, demo: false, ...more });
+
+/** What `ravenseat team folders --json` prints, from the plugin's own status() on what it remembers here. */
+function teamJson(remembered: object = {}) {
+  process.env.RAVENSEAT_CLI ??= path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/queue.mjs');
+  const side = { read: () => ({ format: 1, ...remembered }) };
+  return JSON.stringify({ me: 'ola', ...openFolders({ share: { root: '' }, side, folder: '' }).status() });
+}
+const NOT_JOINED = 'team: you have not joined a team in this project. Start with: ravenseat team join <repo url> --name <your name>';
+const TEAM_ENTRY = { cmd: ['node', '.ravenseat/hooks/team/index.mjs'], plugin: 'team' };
+const TEAM_ON = { 'task.status-changed': [TEAM_ENTRY] };
 
 describe('the server: the state of the backup', () => {
   it('says on or off, where to, how often, the last result and the size in words', () => {
@@ -66,6 +82,55 @@ describe('the server: the state of the backup', () => {
     expect(looks).toBe(1);
     expect(now({ folder, demo: true, now: T0 + HOUR })).toMatchObject({ on: false, remote: null, gh: false });
     expect(looks).toBe(1);
+  });
+
+  it('a joined team is asked for in the background and seldom, and never without the plugin or in demo mode', async () => {
+    let [asked, hooks, answer] = [0, {} as object, { ok: true, text: teamJson() }];
+    const now = backupReader({ hasGh: () => false, hooks: () => hooks, ask: async () => ((asked += 1), answer) });
+    const { folder } = place();
+    const team = async (at: number, demo = false) => {
+      now({ folder, demo, now: at });
+      await new Promise((r) => setTimeout(r, 0));
+      return now({ folder, demo, now: at }).team;
+    };
+    expect([await team(T0), asked]).toEqual([false, 0]);
+    hooks = TEAM_ON;
+    expect([await team(T0, true), asked]).toEqual([false, 0]);
+    expect([await team(T0), await team(T0 + 15_000), asked]).toEqual([true, true, 1]);
+    answer = { ok: false, text: NOT_JOINED };
+    expect([await team(T0 + HOUR), asked]).toEqual([false, 2]);
+  });
+
+  it('failure path: an answer that says nothing of a team keeps what was known, and is never a team by itself', async () => {
+    let answer = { ok: false, text: 'Command failed: node queue.mjs team folders --json' };
+    const now = backupReader({ hasGh: () => false, hooks: () => TEAM_ON, ask: async () => answer });
+    const { folder } = place();
+    const seen: boolean[] = [];
+    const unknown = answer;
+    for (const [i, a] of [unknown, { ok: true, text: teamJson() }, unknown, { ok: true, text: 'no JSON' }, { ok: false, text: NOT_JOINED }, unknown].entries()) {
+      answer = a;
+      now({ folder, demo: false, now: T0 + i * HOUR });
+      await new Promise((r) => setTimeout(r, 0));
+      seen.push(now({ folder, demo: false, now: T0 + i * HOUR }).team);
+    }
+    expect(seen).toEqual([false, true, true, true, false, false]);
+  });
+});
+
+describe('the server: what the team shares, from the answer of the command', () => {
+  it('no team is null, a fault is a problem and never reads as no team, and names from colleagues are cleaned', () => {
+    for (const text of [NOT_JOINED, 'team is a plugin that is off, so it has no commands. Turn it on: ravenseat plugins enable team']) expect(teamAnswer({ ok: false, text })).toBeNull();
+    expect(teamAnswer({ ok: false, text: 'team: joined.json is damaged.\nmore' })).toEqual({ problem: 'team: joined.json is damaged.' });
+    for (const text of ['', 'no JSON', '{"format":1}', '{"format":2}']) expect(teamAnswer({ ok: true, text }), text).toEqual({ problem: expect.any(String) });
+    // Built here, so no hidden character stands in this file: one that turns the text around.
+    const turned = `plans${String.fromCodePoint(0x202e)}dm`;
+    const s = teamAnswer({ ok: true, text: teamJson({ offers: [{ name: 'kari', computer: 'c', path: turned, dir: true, files: 2, bytes: 2048 }], leftOut: [{ path: 'notes/a', why: 'over\n1 MB' }] }) });
+    expect(s.offered).toEqual([{ path: turned, name: 'plans dm', dir: true, files: 2, size: B.sizeText(2048), by: ['kari'] }]);
+    expect(s.leftOut).toEqual([{ path: 'notes/a', why: 'over 1 MB' }]);
+  });
+
+  it('the plugin is seen on an event and on a watched one', () => {
+    expect([teamIsOn(undefined), teamIsOn({}), teamIsOn(TEAM_ON), teamIsOn({ 'before.merge': [TEAM_ENTRY] })]).toEqual([false, false, true, true]);
   });
 });
 
@@ -116,14 +181,15 @@ describe('the server: the board starts a due backup', () => {
 
 describe('the server: the actions run the terminal\'s own command', () => {
   /** POST /api/action with what was run; `fails`: what the command prints when it ends with an error. */
-  async function post(body: object, { out = '', fails = null as string | null } = {}) {
+  async function post(body: object, { out = '', fails = null as string | null, team = null as string | null } = {}) {
     const ran: string[][] = [];
     const run = async (args: string[]) => {
       ran.push(args);
+      if (args.join(' ') === 'team folders --json') return team?.startsWith('{') ? { status: 200, answer: { ok: true, message: team } } : { status: 409, answer: { ok: false, message: team } };
       return fails == null ? { status: 200, answer: { ok: true, message: out, info: [] } } : { status: 409, answer: { ok: false, message: fails } };
     };
     const no = (message: string) => ({ status: 400, answer: { ok: false, message } });
-    return { ...(await actionRoutes({}).action(body, { no, queueNow: () => ({ tasks: [] }), run })), ran };
+    return { ...(await actionRoutes({ teamOn: () => team !== null }).action(body, { no, queueNow: () => ({ tasks: [] }), run })), ran };
   }
   const TAIL = 'Nothing was changed. To turn it on: ravenseat backup on D:/copy --every 6 --yes';
 
@@ -182,8 +248,57 @@ describe('the server: the actions run the terminal\'s own command', () => {
     expect(slow.answer.message).toMatch(/^Reading the folders took longer/);
   });
 
+  it('the list has what the team shares, and asks for it only while the plugin team is on', async () => {
+    const list = { type: 'backup-folders', do: 'list' };
+    const out = JSON.stringify({ problem: null, folders: [] });
+    expect(await post(list, { out })).toMatchObject({ ran: [['backup', 'folders', '--json']], answer: { team: null } });
+    expect(await post(list, { out, team: NOT_JOINED })).toMatchObject({ status: 200, answer: { ok: true, team: null } });
+    const joined = await post(list, { out, team: teamJson({ folders: [{ path: 'notes', dir: true, from: 'mine' }] }) });
+    expect(joined).toMatchObject({ ran: [['backup', 'folders', '--json'], ['team', 'folders', '--json']], answer: { team: { problem: null, folders: [{ path: 'notes', files: 0 }] } } });
+    expect((await post(list, { out, team: 'team: it is damaged' })).answer).toMatchObject({ ok: true, folders: [], team: { problem: 'team: it is damaged' } });
+  });
+
+  it('acceptance 2: a tick for the team runs the command of the terminal, and its refusal comes back as it is', async () => {
+    const tick = { type: 'team-folders', do: 'add', path: 'my notes' };
+    const added = await post(tick, { out: 'my notes is shared with the team: 1 text file.', team: teamJson({ folders: [{ path: 'my notes', dir: true, from: 'mine' }], lastFault: 'no contact with the team' }) });
+    expect(added).toMatchObject({ status: 200, ran: [['team', 'folders', 'add', 'my notes'], ['team', 'folders', '--json']], answer: { ok: true, team: { lastFault: 'no contact with the team', folders: [{ path: 'my notes' }] } } });
+    expect((await post({ ...tick, do: 'remove' }, { team: teamJson() })).ran[0]).toEqual(['team', 'folders', 'remove', 'my notes']);
+    const refused = 'team: my notes cannot be shared: a private path';
+    expect(await post(tick, { fails: refused, team: teamJson() })).toMatchObject({ status: 409, ran: [['team', 'folders', 'add', 'my notes']], answer: { ok: false, message: refused } });
+    for (const more of [{ do: 'list' }, { do: 'add', path: '--json' }, { do: 'add', path: ' ' }, { do: 'add', path: 7 }, { do: 'add', path: 'x'.repeat(1001) }]) expect(await post({ type: 'team-folders', path: undefined, ...more }), JSON.stringify(more)).toMatchObject({ status: 400, ran: [] });
+    const slow = await post(tick, { fails: 'The board stopped waiting after 200 seconds. The change may or may not be saved: look at the task before you try again.' });
+    expect(slow.answer.message).toMatch(/^The exchange with the team took longer .*press Look again/);
+  });
+
+  it.each([['team-folders', ['approve']], ['backup-now', ['approve']], ['issues-fetch', ['approve']], ['pause', []]])('while %s runs, the other writes that get through are %j', async (type, through) => {
+    const { oneAtATime } = writeTools({});
+    const saved: string[] = [];
+    let end = () => {};
+    const write = async (_: string, b: { type: string }) => {
+      if (b.type === type) await new Promise<void>((r) => (end = r));
+      saved.push(b.type);
+    };
+    const both = [type, 'approve'].map((t) => inTurn('/api/action', { type: t }, { oneAtATime, write }));
+    await new Promise((r) => setTimeout(r, 0));
+    const meanwhile = [...saved];
+    end();
+    await Promise.all(both);
+    expect(meanwhile).toEqual(through);
+    expect(saved).toHaveLength(2);
+  });
+
+  it.each(['add', 'remove'])('only the owner: what the tick runs for %s is refused for a plugin, a track, a helper and an agent under another client', async (sub) => {
+    const [args] = (await post({ type: 'team-folders', do: sub, path: 'notes' }, { team: teamJson() })).ran;
+    const { root, folder } = place();
+    const hooks = { 'after.merge': [{ cmd: ['node', 'x.mjs'], plugin: 'bot', may: ['all'] }] };
+    expect(PA.admit({ args, name: 'bot', cwd: root, root, main: root, folder, hooks, counted: true }).refuse).toMatch(/always recorded as you/);
+    expect(HO.ownerCallOf({ name: args[0], args: args.slice(1) })).toBe('team folders');
+    // The command asks this before it changes anything (the plugin's blocked).
+    for (const [env, who] of [[{ RAVENSEAT_TASK_ID: 'A-1' }, 'task'], [{ QUEUE_HOOK: '1' }, 'hook']] as const) expect(B.blockedHere({ env, cwd: root })).toBe(who);
+  });
+
   it('acceptance 6: demo mode refuses every one of them as a setting', () => {
-    for (const type of ['backup-on', 'backup-hours', 'backup-now', 'backup-off'])
+    for (const type of ['backup-on', 'backup-hours', 'backup-now', 'backup-off', 'backup-folders', 'team-folders'])
       expect(DEMO.refusal('POST', '/api/action', { type }), type).toMatchObject({ status: 409, answer: { refused: 'settings' } });
   });
 });
@@ -541,6 +656,117 @@ describe('the page: the section Backup', () => {
       await flush();
       expect(byId('backup-folder-0').checked).toBe(true);
       expect(byId('backup-folders').textContent).toContain('Not in the next backup: it is not there any more.');
+    });
+
+    describe('Share with the team', () => {
+      const team = (remembered: object = {}) => teamAnswer({ ok: true, text: teamJson(remembered) });
+      const offer = (p: string, more: object = {}) => ({ name: 'kari', computer: 'c2', path: p, dir: true, files: 3, bytes: 2 ** 20, ...more });
+      const NOTES = { path: 'notes', dir: true, from: 'mine' };
+      /** The list with this team. */
+      async function withTeam(answer: object | null, o: Parameters<typeof place>[0] = { choice: ON, state: SAVED }, more: object = { team: true }) {
+        open(o, more);
+        answers = [() => ({ ok: true, folders: ROWS, team: answer })];
+        byId('backup-folders-show').click();
+        await flush();
+        posts.length = 0;
+      }
+      const html = (n: El): unknown => [n.tag, [...n.attrs], n.childNodes.map((c) => (typeof c === 'string' ? c : html(c)))];
+
+      it('acceptance 1: each row has the tick with a team, and without one the page is what it was', async () => {
+        await shown();
+        const before = html(byId('backup-folders'));
+        await withTeam(null, undefined, { team: false });
+        expect(html(byId('backup-folders'))).toEqual(before);
+        expect(byId('backup-folders').textContent).not.toMatch(/team/i);
+        open({}, { team: false });
+        expect(byId('backup-folders')).toBeUndefined();
+
+        await withTeam(team());
+        for (const id of ['backup-folder-0', 'backup-folder-1']) expect([label(id), label(`${id}-share`), byId(`${id}-share`).checked]).toEqual(['In the backup', 'Share with the team', false]);
+        expect(byId('backup-folder-0-name').textContent).toBe('notes/: 12 text files, 1.2 MB');
+        // Without a backup the list is there for the team alone.
+        await withTeam(team(), {});
+        expect([byId('backup-folder-0'), label('backup-folder-0-share')]).toEqual([undefined, 'Share with the team']);
+      });
+
+      it('acceptance 4: the form says who can read it and that the history stays, before the tick and at the row after it', async () => {
+        await withTeam(team());
+        const facts = /Everyone who can read the team's repo can read the files, and they stay in its history, also after you untick/;
+        expect(byId('backup-team-facts').textContent).toMatch(facts);
+        expect(byId('backup-folder-0-share').attrs.get('aria-describedby')).toContain('backup-team-facts');
+        expect(byId('backup-folder-0-notes').textContent).not.toMatch(facts);
+        answers = [() => ({ ok: true, message: 'notes is shared with the team: 12 text files.\nmore', team: team({ folders: [NOTES] }) })];
+        byId('backup-folder-0-share').focus();
+        space('backup-folder-0-share');
+        expect(byId('backup-folder-0-notes').textContent).toMatch(facts);
+        await flush();
+        expect(byId('backup-folder-0-notes').textContent).toMatch(facts);
+      });
+
+      it('acceptance 2: a tick is sent with the keyboard alone and the focus stays; a refusal puts it back with the reason at its row', async () => {
+        await withTeam(team());
+        byId('backup-folder-0-share').focus();
+        answers = [() => ({ ok: true, message: 'notes is shared with the team: 12 text files.\nmore', team: team({ folders: [NOTES] }) }), () => { throw new Error('team: todo.txt cannot be shared: a private path'); }];
+        space('backup-folder-0-share');
+        await flush();
+        expect(posts).toEqual([['/api/action', { type: 'team-folders', do: 'add', path: 'notes' }]]);
+        expect(byId('backup-said').textContent).toBe('notes is shared with the team: 12 text files.');
+        expect([page.activeElement, page.activeElement.checked, byId('backup-folder-0').checked]).toEqual([byId('backup-folder-0-share'), true, false]);
+
+        byId('backup-folder-1-share').focus();
+        space('backup-folder-1-share');
+        await flush();
+        expect(byId('backup-folder-1-share').checked).toBe(false);
+        expect(byId('backup-folder-1-share-error')).toBeUndefined();
+        expect(byId('backup-folder-1-error').textContent).toBe('team: todo.txt cannot be shared: a private path');
+        expect(byId('backup-folder-1-share').attrs.get('aria-describedby')).toContain('backup-folder-1-error');
+        expect(alerts()).toHaveLength(1);
+      });
+
+      it('failure path: an exchange that did not go through keeps the tick and says so at its row; one tick at a time', async () => {
+        await withTeam(team());
+        answers = [() => ({ ok: true, message: 'x', team: team({ folders: [NOTES], lastFault: 'no contact with the team' }) })];
+        byId('backup-folder-0-share').focus();
+        space('backup-folder-0-share');
+        byId('backup-folder-1-share').focus();
+        space('backup-folder-1-share');
+        await flush();
+        expect([posts.length, byId('backup-folder-0-share').checked, byId('backup-folder-1-share').checked]).toEqual([1, true, false]);
+        expect(byId('backup-folder-0-error').textContent).toBe('Your choice is saved, but the exchange did not go through: no contact with the team. It is tried again by itself.');
+      });
+
+      it('acceptance 3: what a colleague offers shows with name and size, and is ticked to receive in the same place', async () => {
+        await withTeam(team({ offers: [offer('plans'), offer('Notes', { name: 'per', files: 1 })] }));
+        expect(byId('backup-team-0-name').textContent).toBe(`plans/: 3 files, ${B.sizeText(2 ** 20)}, from kari`);
+        expect(byId('backup-team-1-name')).toBeUndefined(); // Notes is this computer's notes
+        expect(byId('backup-folder-0-notes').textContent).toMatch(/^per offers it too \(1 file, /);
+        expect(label('backup-team-0-share')).toBe('Receive it, and share your changes');
+        byId('backup-team-0-share').focus();
+        answers = [() => ({ ok: true, message: 'plans is received here.', team: team({ folders: [{ path: 'plans', dir: true, from: 'offered' }], offers: [offer('plans')] }) })];
+        space('backup-team-0-share');
+        await flush();
+        expect(posts[0][1]).toEqual({ type: 'team-folders', do: 'add', path: 'plans' });
+        expect([page.activeElement.id, page.activeElement.checked]).toEqual(['backup-team-0-share', true]);
+      });
+
+      it('a shared row says the last exchange, the files with two versions and what is not shared, and a folder the backup refuses is still there', async () => {
+        const at = iso(T0);
+        const folders = [NOTES, { path: 'node_modules', dir: true, from: 'mine' }];
+        const files = [{ path: 'notes/a.md', base: 'x', waiting: { copy: 'notes/a.kari.md', by: 'kari' } }];
+        await withTeam(team({ folders, files, offers: [offer('notes')], leftOut: [{ path: 'notes/b.png', why: 'it is no text' }, { path: 'notes2/c', why: 'no' }], lastExchange: at }));
+        const text = byId('backup-folder-0-notes').textContent;
+        expect(text).toMatch(/Shared with kari, last exchange 2026-12-27 \d\d:\d\d\./);
+        expect(text).toContain('Two versions: notes/a.md is yours, notes/a.kari.md is from kari.');
+        expect(text).toContain('Not shared: notes/b.png (it is no text).');
+        expect(byId('backup-folder-2-share').checked).toBe(true);
+      });
+
+      it('failure path: what is shared could not be read, so that is said and no tick stands there as off', async () => {
+        await withTeam({ problem: 'team: joined.json is damaged' });
+        expect(byId('backup-folders').textContent).toContain('What the team shares could not be read: joined.json is damaged.');
+        expect(byId('backup-folder-0-share')).toBeUndefined();
+        expect(byId('backup-folder-0')).toBeDefined();
+      });
     });
   });
 

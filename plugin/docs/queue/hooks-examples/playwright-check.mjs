@@ -1,15 +1,16 @@
-// playwright-check: a sample user hook for before.merge (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
+// playwright-check 1.1.0: a sample user hook for before.merge (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
 //
 // Runs your project's own Playwright tests in the task's worktree before the merge, when Playwright and a
 // playwright.config file are there. It installs nothing: when something is missing, the note says what, and the merge goes on.
-// By default it answers { "note": ... } with the names of the failed tests, and the merge goes on. With the argument --block
+// By default it answers { "note": ... } with the failed tests and the first line of each error, and the merge goes on.
+// Playwright's JSON report is saved as playwright-report.json in the task's report folder. With the argument --block
 // (ravenseat hooks enable playwright-check --block) a failed run answers { "block": ... }, which stops the merge. What was
 // not tested (something is missing, no tests, the time limit) is a note in both cases.
 // The tests run on the files in the worktree, and the merge takes the commit: the answer says when there are uncommitted changes.
 //   PLAYWRIGHT_CHECK_SEC   the time limit in seconds (default 300, at most 570). The merge waits this long, so keep the
 //                          run short, and keep "timeoutSec" in the hook's entry above it (enable sets 600).
 //   PLAYWRIGHT_CHECK_ENV   names of variables your tests need although they look like secrets, with commas between, such as
-//                          TEST_USER_PASSWORD,STRIPE_TEST_KEY.
+//                          TEST_USER_PASSWORD,STRIPE_TEST_KEY. Their values show as *** in the note and the saved report.
 //
 // THE TESTS GET A CLEANED ENVIRONMENT. They are code the task wrote, so what is dropped for a gate command is dropped here:
 // variables whose NAME looks like a secret (GITHUB_TOKEN, DB_PASSWORD, AWS_...), and what points to the queue's data. A secret
@@ -18,9 +19,10 @@
 // CI=1 is set for the run unless you have set CI, so the usual `reuseExistingServer: !process.env.CI` starts a server of its
 // own and never tests a server you have running from another folder.
 //
-// NOTHING IS LEFT RUNNING. Playwright runs under a small guard (this file with --guard). The guard ends Playwright and
+// A STOPPED RUN IS ENDED WHOLE. Playwright runs under a small guard (this file with --guard). The guard ends Playwright and
 // everything it started, browsers and the dev server too, at the time limit and also when this hook itself is stopped: it
-// notices that by its stdin closing, which happens however the hook ends. Plain Node, no imports from Ravenseat: edit it freely.
+// notices that by its stdin closing, which happens however the hook ends. After a run that ended by itself it looks for nothing:
+// Playwright closes its own. Plain Node, no imports from Ravenseat: edit it freely.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,7 +33,10 @@ const ENV_LIMIT = 'PLAYWRIGHT_CHECK_SEC';
 const ENV_KEEP = 'PLAYWRIGHT_CHECK_ENV';
 const DEFAULT_SEC = 300;
 const MAX_SEC = 570;
-const SHOWN = 4;
+const SHOWN = 5;
+const NOTE_MAX = 300; // Ravenseat cuts an answer here, so the errors share what the path of the report leaves
+const SHARE_MIN = 36; // with less than this for each failed test, fewer are named
+const REPORT = 'playwright-report.json';
 const TAIL_CHARS = 4000;
 const WINDOWS = process.platform === 'win32';
 const CLIS = ['node_modules/@playwright/test/cli.js', 'node_modules/playwright/cli.js'];
@@ -118,12 +123,26 @@ function dataFolder(env, root) {
   }
 }
 
+/** The names in ENV_KEEP, in upper case. */
+const namesKept = (env) => new Set(String(env[ENV_KEEP] ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean));
+
+/**
+ * A function that puts *** for the values of the variables in ENV_KEEP, also as they stand in an address: a test can print one, and
+ * the config can hold one. A value under 4 characters stays, since it would hide parts of other words. Base64 output is not read.
+ */
+function masker(env) {
+  const names = namesKept(env);
+  const values = Object.entries(env).filter(([name, value]) => names.has(name.toUpperCase()) && String(value ?? '').length >= 4).map(([, value]) => String(value));
+  const hidden = [...new Set(values.flatMap((v) => [v, encodeURIComponent(v)]))].sort((a, b) => b.length - a.length); // one can hold another
+  return (text) => hidden.reduce((t, v) => t.replaceAll(v, '***'), text);
+}
+
 /**
  * The environment the tests get: the one of a gate command. ENV_KEEP brings back what looks like a secret, never what points
  * to the queue. root: the project's.
  */
 export function testEnv(env, root) {
-  const keep = new Set(String(env[ENV_KEEP] ?? '').toUpperCase().split(/[\s,]+/));
+  const keep = namesKept(env);
   const stores = [env.QUEUE_FOLDER, dataFolder(env, root), '.queue'].filter(Boolean).map((p) => path.resolve(root, p)).filter((p) => p !== path.resolve(root));
   const stays = ([name, value]) => {
     const why = value === undefined ? 'unset' : dropReason(name, value, { storePaths: stores, windows: WINDOWS });
@@ -147,29 +166,39 @@ export function worktreeOf(listing, branch) {
   return null;
 }
 
-/** One short line: no colour codes, control characters as spaces. */
+/** Addresses in a text without what can hold a secret: the user name and password, the query and the hash (as page-shots does it). */
+const bareAddresses = (text) => text.replace(/(https?:\/\/)[^\s/?#"]*@/gi, '$1').replace(/(https?:\/\/[^\s?#"]*)[?#][^\s"]*/gi, '$1');
+
+/** One short line: no colour codes, control characters as spaces, addresses without their query. */
 const line = (text, max = 160) =>
-  [...String(text ?? '').replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), '')]
+  [...bareAddresses(String(text ?? '').replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), ''))]
     .map((c) => (c.codePointAt(0) < 32 || c.codePointAt(0) === 127 ? ' ' : c))
     .join('')
     .replace(/ +/g, ' ')
     .trim()
     .slice(0, max);
 
-/** The text of one error in the report; a thrown value that is no Error has `value`. */
-const errorText = (e) => line([e?.message, e?.value, e].find((t) => typeof t === 'string') ?? 'an error without a text', 2000);
+/** The text of one error in the report as it stands there; a thrown value that is no Error has `value`. */
+const rawError = (e) => [e?.message, e?.value, e].find((t) => typeof t === 'string') ?? 'an error without a text';
+const errorText = (e) => line(rawError(e), 2000);
 
-/** What Playwright's JSON report says: { failed: [{ name, errors }], errors, passed, skipped }. */
+/** The first line with text in an error, without the word "Error:" that nearly all of them start with. */
+const firstLine = (e) => rawError(e).split(/\r?\n/).map((l) => line(l, NOTE_MAX).replace(/^Error: (?=.)/, '')).find(Boolean) ?? 'an error without a text';
+
+/** What Playwright's JSON report says: { failed: [{ name, first, errors }], errors, passed, skipped }. first: of its first error. */
 export function readReport(report) {
   const failed = [];
   const walk = (suite) => {
     for (const spec of suite.specs ?? [])
       for (const t of spec.tests ?? [])
-        if (t.status === 'unexpected')
+        if (t.status === 'unexpected') {
+          const errors = (t.results ?? []).flatMap((r) => [r.error, ...(r.errors ?? [])]).filter(Boolean);
           failed.push({
             name: `${spec.file}:${spec.line} ${spec.title}${t.projectName ? ` (${t.projectName})` : ''}`,
-            errors: (t.results ?? []).flatMap((r) => [r.error, ...(r.errors ?? [])]).filter(Boolean).map(errorText),
+            first: errors.length ? firstLine(errors[0]) : 'no error in the report',
+            errors: errors.map(errorText),
           });
+        }
     for (const s of suite.suites ?? []) walk(s);
   };
   for (const s of report?.suites ?? []) walk(s);
@@ -177,13 +206,31 @@ export function readReport(report) {
   return { failed, errors: (report?.errors ?? []).map(errorText), passed: count('expected') + count('flaky'), skipped: count('skipped') };
 }
 
+/** The failed tests with the first line of each error, in at most `room` characters: SHOWN of them, or as many as have SHARE_MIN each. */
+function failedText(failed, room) {
+  const more = (n) => (failed.length > n ? ` and ${failed.length - n} more` : '');
+  const forAll = (n) => room - more(n).length - 2 * (n - 1);
+  let shown = Math.min(SHOWN, failed.length);
+  while (shown > 1 && forAll(shown) / shown < SHARE_MIN) shown -= 1;
+  let left = forAll(shown);
+  const one = ({ name, first }, i) => {
+    const max = Math.max(Math.floor(left / (shown - i)), SHARE_MIN); // what a short one leaves goes to those after it
+    const who = line(name, Math.max(Math.floor(max / 2), max - first.length - 2)); // the name starts with file:line
+    const text = `${who}: ${first.slice(0, max - who.length - 2)}`;
+    left -= text.length;
+    return text;
+  };
+  return `${failed.slice(0, shown).map(one).join('; ')}${more(shown)}`;
+}
+
 /**
  * The answer for a finished run: { note }, or { block } with block true when the run failed.
- * @param {{ code: number|null, timedOut?: boolean, alive?: number|null, error?: string, tail?: string, report: object|null, limitSec: number, changes?: string }} r
- *   changes: what to say first about uncommitted changes (uncommitted), '' for none
+ * @param {{ code: number|null, timedOut?: boolean, alive?: number|null, error?: string, tail?: string, report: object|null, limitSec: number, changes?: string, saved?: string }} r
+ *   changes: what to say first about uncommitted changes (uncommitted), '' for none. saved: where the report is (saveReport), '' for nowhere
  */
 export function answerFor(r, { block = false } = {}) {
-  const say = (text) => `playwright-check: ${r.changes ?? ''}${text}`;
+  const say = (text) => `playwright-check: ${r.changes ?? ''}${text}${r.saved ? `. ${r.saved}` : ''}`;
+  const room = (text) => NOTE_MAX - say(text).length;
   const note = (text) => ({ note: say(text) });
   const bad = (text) => (block ? { block: say(text) } : note(text));
   if (r.alive) return note(`the run could not be stopped: end process ${r.alive} yourself`);
@@ -195,12 +242,14 @@ export function answerFor(r, { block = false } = {}) {
   const browserless = failed.filter((f) => every(f.errors, NO_BROWSER)).length;
   if (browserless === failed.length && every([...failed.flatMap((f) => f.errors), ...errors], NO_BROWSER)) return note('nothing tested: the browsers of Playwright are not installed. Run: npx playwright install');
   if (failed.length) {
-    const more = failed.length > SHOWN ? ` and ${failed.length - SHOWN} more` : '';
-    const why = browserless ? ` (${browserless} for lack of a browser)` : '';
-    return bad(`${failed.length} failed${why}: ${failed.slice(0, SHOWN).map((f) => line(f.name, 55)).join('; ')}${more}`);
+    const count = `${failed.length} failed${browserless ? ` (${browserless} for lack of a browser)` : ''}: `;
+    return bad(`${count}${failedText(failed, room(count))}`);
   }
   if (every(errors, NO_TESTS)) return note('nothing tested: Playwright found no tests');
-  if (r.code !== 0) return bad(`the run failed (exit ${r.code}): ${line(r.report ? errors.join(' ') : r.tail) || 'no reason given'}`);
+  if (r.code !== 0) {
+    const count = `the run failed (exit ${r.code}): `;
+    return bad(`${count}${line(r.report ? errors.join(' ') : r.tail, Math.max(SHARE_MIN, Math.min(160, room(count)))) || 'no reason given'}`);
+  }
   if (!r.report) return note('the run ended without a report, so the tests have no result');
   return note(passed ? `${passed} passed${skipped ? `, ${skipped} skipped` : ''}` : `nothing tested: ${skipped} skipped`);
 }
@@ -264,12 +313,15 @@ function guard({ cwd, args, limitMs, temp }) {
   process.stdin.resume();
 }
 
-/** Starts the guard, detached so that it outlives this hook, and gives its answer. */
+/**
+ * Starts the guard and gives its answer. It is started by a process that ends at once (--start), and detached: a stopped hook can be
+ * ended with every process below it (taskkill /T), and the guard must live on then to clean up. It ends by itself right after.
+ */
 function runGuarded(job, env) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--guard', JSON.stringify(job)], { env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--start', JSON.stringify(job)], { env, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore', 'pipe'] });
     let out = '';
-    child.stdin.on('error', () => {}); // the guard ended first; its answer, or none, is read below
+    child.stdio[3].on('error', () => {}); // the guard's stdin, closed when this hook ends. Not child.stdin: Node closes that when the starter ends
     child.stdout.on('data', (d) => (out += d));
     child.on('error', (e) => resolve({ code: null, error: e.message }));
     child.on('close', () => {
@@ -293,6 +345,52 @@ function uncommitted(git, folder, env) {
     return git(['-c', 'core.fsmonitor=false', '--no-optional-locks', 'status', '--porcelain'], folder, env).trim() ? 'the worktree has uncommitted changes, not in the merge. ' : '';
   } catch {
     return 'git could not say if the worktree has uncommitted changes. ';
+  }
+}
+
+/**
+ * The task's report folder, or null when the queue does not know one: the round (<id> or <id>-r<N>) with the newest report, else
+ * <id>, in the scratchpad the queue saved on the task (as page-shots finds it).
+ */
+function reportFolder(env, root, id) {
+  if (!/^[\w.-]+$/.test(id) || /^\.+$/.test(id)) return null;
+  let task;
+  try {
+    task = JSON.parse(fs.readFileSync(path.join(path.resolve(root, env.QUEUE_FOLDER || dataFolder(env, root)), 'queue.json'), 'utf8')).tasks.find((t) => t?.id === id);
+  } catch {
+    return null; // no queue here
+  }
+  const scratch = task?.scratchpad || env.QUEUE_SCRATCHPAD;
+  if (typeof scratch !== 'string' || !scratch) return null;
+  const top = path.resolve(root, scratch);
+  let best = { folder: path.join(top, id), at: 0 };
+  for (const name of fs.existsSync(top) ? fs.readdirSync(top) : []) {
+    if (name !== id && !(name.startsWith(`${id}-r`) && /^\d+$/.test(name.slice(id.length + 2)))) continue;
+    const at = fs.statSync(path.join(top, name, 'track-result.md'), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    if (at > best.at) best = { folder: path.join(top, name), at };
+  }
+  return best.folder;
+}
+
+/**
+ * Saves the report in the task's report folder and gives the sentence about it, '' when there is none to save. Without a report
+ * the one of an earlier run is removed: it would pass for this run's. Its "env" is left out: the config of a web server can
+ * hold a secret there that no variable names. The values masker knows are out of the report already.
+ */
+function saveReport(report, env, root, id) {
+  try {
+    const folder = reportFolder(env, root, id);
+    if (!folder) return '';
+    const file = path.join(folder, REPORT);
+    if (!report) {
+      fs.rmSync(file, { force: true });
+      return '';
+    }
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(report, (key, value) => (key === 'env' ? undefined : value), 2));
+    return `Report: ${file}`;
+  } catch {
+    return report ? 'The report could not be saved' : '';
   }
 }
 
@@ -333,14 +431,16 @@ export async function run({ input, block = false, env = process.env, git = gitTe
     const args = [cli, 'test', '--reporter=json', `--output=${path.join(temp, 'results')}`];
     const changes = uncommitted(git, folder, runEnv); // before the run: the tests can write files
     const r = await exec({ cwd: folder, args, limitMs: limitSec * 1000, temp }, runEnv);
+    const mask = masker(env);
     let report = null;
     try {
-      report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+      report = JSON.parse(fs.readFileSync(reportFile, 'utf8'), (key, value) => (typeof value === 'string' ? mask(value) : value));
       readReport(report); // throws on JSON of another shape, which is no report either
     } catch {
       report = null; // answerFor says that there is none
     }
-    return answerFor({ ...r, report, limitSec, changes }, { block });
+    const saved = saveReport(report, env, e.projectRoot || cwd, String(e.task.id ?? ''));
+    return answerFor({ ...r, tail: mask(String(r.tail ?? '')), report, limitSec, changes, saved }, { block });
   } catch (err) {
     return note(`could not run: ${line(err?.message ?? err)}`);
   } finally {
@@ -354,6 +454,7 @@ export async function run({ input, block = false, env = process.env, git = gitTe
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   if (process.argv[2] === '--guard') guard(JSON.parse(process.argv[3]));
+  else if (process.argv[2] === '--start') spawn(process.execPath, [fileURLToPath(import.meta.url), '--guard', process.argv[3]], { detached: true, windowsHide: true, stdio: [3, 'inherit', 'ignore'] }).unref();
   else {
     let input = '';
     process.stdin.on('data', (c) => (input += c));

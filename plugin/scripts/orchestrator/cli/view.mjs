@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  a, branchFor, branchInfo, CE, CLI, commitsText, CONFIG, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, read, readCursor, readPlans, require,
+  a, branchFor, branchInfo, CE, CLI, commitsText, CONFIG, cut, D, die, FOLDER, FX, L, MAIN_TREE, positional, queueBranchId, read, readCursor, readPlans, require,
   saysFocusEnd, TIME_LOG, TK, uncommittedPaths, val, WIDTH,
 } from './context.mjs';
 import { activityFor, costEstimateState, dailyUsageFor, findSilent, findSpinning, findWithoutAgent, measureLoad, nextCostUsd, timeLogOnce } from './tracks.mjs';
@@ -103,6 +103,13 @@ function refuseJson() {
   if (a.includes('--json')) die('show has no --json. Use ravenseat state for JSON, or ravenseat info <id> --json for one task.');
 }
 
+/** From a track's worktree: its time used against the estimate (lib/trackClock.js); elsewhere nothing. */
+function sayTrackTime(queue) {
+  const id = queueBranchId();
+  const line = id && require('./lib/trackClock.js').timeLine(queue.tasks.find((o) => o.id === id));
+  if (line) console.log(line);
+}
+
 /**
  * `ravenseat show` without --full/--all/--grouped/--project: the short view (the usage is at the top of queue.mjs).
  * `log`: the time log the stuck sweep of this show read (cli/pulse/act.mjs stuckPiggybackReport), or null.
@@ -115,6 +122,7 @@ export function cmdShowSummary({ log: swept = null } = {}) {
   // The owner's drain (IN-18), first of all: one line, so nobody starts new tracks while it is on.
   const drain = L.drainLine(queue, CLI);
   if (drain) console.log(drain);
+  sayTrackTime(queue);
   // The checks below and the budget share one read of the time log.
   const log = swept ?? timeLogOnce(queue);
   // First, so it survives when the after-compact hook trims the show output.
@@ -176,6 +184,7 @@ export function cmdShow({ log: swept = null } = {}) {
   const queue = read();
   const drain = L.drainLine(queue, CLI); // IN-18: the owner's drain, one line first (as in the short view)
   if (drain) console.log(drain);
+  sayTrackTime(queue);
   const all = a.includes('--all');
   const register = queue.projects ?? {};
   const pid = val('--project');

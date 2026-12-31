@@ -3,8 +3,9 @@
 //
 // Why: sharedLinks links dependency folders only. A real project also needs its gitignored .env.test or .env.local in
 // each worktree, or the first track fails with "Missing DATABASE_URL". prepare-track copies the files listed in
-// worktree.copyFiles (repo-relative paths) from the main tree into the new worktree. A setup step such as prisma
-// generate is the worktree.created user hook (HOOKS-2, lib/userHooks.js), which runs after the copies.
+// worktree.copyFiles (repo-relative paths) from the main tree into the new worktree. A setup step such as
+// generating code is the worktree.created user hook (HOOKS-2, lib/userHooks.js), which runs after the copies. Not a plain
+// prisma generate: node_modules is shared, so its client is too, unless each generator has an output folder in the project.
 //
 // Secret-safe by design (the files are secrets by nature):
 //   - only a file git ignores in the worktree (git check-ignore) and does not track, so a commit never takes it;
@@ -40,7 +41,7 @@ const PENDING_ROWS = Object.freeze([
     'Gitignored local files (repo-relative paths, e.g. .env.test) copied from the main tree into each new agent worktree. ' +
       'Only files git ignores and does not track, inside the repo, no symlinks, at most 1 MB each; their contents are ' +
       'never printed, and the merge guard refuses a branch that changes one. A setup step such as prisma generate goes in ' +
-      'the worktree.created user hook (hooks in this file).',
+      'the worktree.created user hook (hooks in this file); worktrees share node_modules, so first give each Prisma generator its own output folder.',
     { protects: 'Keeps the copied local secret files out of commits, the review package and reports.' },
   ),
 ]);

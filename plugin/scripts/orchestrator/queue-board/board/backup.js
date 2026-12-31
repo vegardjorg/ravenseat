@@ -1,9 +1,9 @@
 // =============================================================
 // backup.js: the section Backup in Settings (Git & Push): on or off, where to, how often, how the last one went, Back up
-// now, and the command that brings it back on a new computer.
+// now, and the command that brings it back on a new computer. Its folder list also has the tick Share with the team.
 //
 // Everything shown comes with the state (t.data.backup, queue-board/data/backup.mjs). Every button runs the terminal's own
-// `ravenseat backup` command, which holds the rules and says why it refuses. Turning it on or moving it is two presses: the
+// `ravenseat backup` or `ravenseat team folders` command, which holds the rules and says why it refuses. Turning it on or moving it is two presses: the
 // first gives the command's explanation, the second is the yes to exactly that.
 //
 // One of the board's classic scripts in queue-board/board/ (see docs/board.md). They load in order with defer and
@@ -23,7 +23,13 @@ const BACKUP_WAIT = {
   hours: 'Saving the hours.',
   folders: 'Looking through the folders. This can take a minute in a large project.',
   folder: 'Saving the choice.',
+  share: 'Sharing it, and exchanging with the team. This can take a minute.',
+  unshare: 'Stopping the sharing, and telling the team. This can take a minute.',
 };
+const BACKUP_TEAM_READ = "Everyone who can read the team's repo can read the files, and they stay in its history, also after you untick the folder.";
+const BACKUP_TEAM_FACTS =
+  `Share with the team sends the text files in a folder to the team's own private repo, and takes in what your colleagues change. ${BACKUP_TEAM_READ} ` +
+  'Scripts and test files come in too, so keep a shared folder out of what your test runner looks in.';
 /** How many files left out are named. */
 const BACKUP_LEFT_MAX = 5;
 
@@ -31,9 +37,11 @@ const BACKUP_LEFT_MAX = 5;
  * What the owner has typed and been told, kept here so a poll or a redraw of Settings never takes it away. address and
  * hours: null until typed. pending: { address, create, explain }, what a yes is a yes to. error: { at, text }, `at` the
  * field or buttons it stands in. folders: the counted list, null until asked for. tick: the choice that is being saved,
- * { path, chosen, all }, so its box shows what was pressed meanwhile; else a box shows what is saved.
+ * { path, chosen, all }, so its box shows what was pressed meanwhile; else a box shows what is saved. team: what is shared
+ * with the team, as teamAnswer in data/backup.mjs gives it, null without one. teamTick: as tick, { path, shared }. told: the
+ * folder ticked last for the team, whose row says who can read it.
  */
-const backupUi = { address: null, hours: null, create: false, pending: null, error: null, said: '', busy: false, folders: null, tick: null };
+const backupUi = { address: null, hours: null, create: false, pending: null, error: null, said: '', busy: false, folders: null, tick: null, team: null, teamTick: null, told: null };
 /** What the body was last drawn from, so a poll without news draws nothing. Not what is typed: the fields hold that already. */
 let backupDrawn = '';
 const backupKey = () => JSON.stringify([t.data.backup, { ...backupUi, address: null, hours: null, create: null }, demoOn()]);
@@ -100,7 +108,7 @@ function backupBody() {
     'div',
     { id: 'backup-body' },
     v.problem ? el('p', { class: 'setting-error', text: backupSentence(v.problem) }) : null,
-    v.on ? null : el('p', { class: 'setting-explanation', text: 'What goes in: the queue and its archive, the plans, the missions, your answers and the choices you accepted.' }),
+    v.on ? null : el('p', { class: 'setting-explanation', text: 'What goes in: the queue and its archive, the plans, the missions, your answers and the choices you accepted. Also the fetched issues with their texts (written by others), the log of what was posted to GitHub, the approved project direction and the false alarms of the secret scan (as hashes, with their salt).' }),
     backupFacts(v),
     v.on
       ? el(
@@ -117,7 +125,7 @@ function backupBody() {
       )
       : null,
     v.on ? backupOften(v) : null,
-    v.on || v.remote ? backupFolderField(v) : null,
+    v.on || v.remote || backupTeamHere(v) ? backupFolderField(v) : null,
     backupTarget(v),
     backupRestore(v),
   );
@@ -156,23 +164,98 @@ function backupOften(v) {
 /** The folders git leaves out of the project, to tick. They are counted when the owner asks, not with every state. */
 function backupFolderField(v) {
   const rows = backupUi.folders;
-  const never = (rows ?? []).filter((r) => r.why && !backupChoice(r.path).chosen);
+  const withTeam = backupTeamHere(v);
+  const never = (rows ?? []).filter((r) => r.why && !backupChoice(r.path).chosen && !(withTeam && backupShared(r.path)));
   const chosen = v.folders.map((f) => `${f.path} (${f.all ? 'all files' : 'text files only'})`).join(', ');
   return el(
     'div',
     { id: 'backup-folders', class: 'setting-field', role: 'group', 'aria-labelledby': 'backup-folders-title', 'aria-describedby': 'backup-folders-help' },
-    el('p', { id: 'backup-folders-title', class: 'registry-title', text: 'Other folders in the backup' }),
+    el('p', { id: 'backup-folders-title', class: 'registry-title', text: withTeam ? 'Folders git leaves out, for the backup and the team' : 'Other folders in the backup' }),
     el('p', {
       id: 'backup-folders-help', class: 'setting-explanation',
-      text: 'Folders and files git leaves out of the project, such as notes. None goes in until you tick it. Key files, private paths, links and other git repos in them never go in. A folder you untick stays in the older copies.',
+      text: withTeam
+        ? 'Such as notes. None goes in the backup or to the team until you tick it. Key files, private paths, links and other git repos in them never go. A folder you untick stays in the older copies of the backup.'
+        : 'Folders and files git leaves out of the project, such as notes. None goes in until you tick it. Key files, private paths, links and other git repos in them never go in. A folder you untick stays in the older copies.',
     }),
-    rows ? null : el('p', { class: 'setting-explanation', text: chosen ? `Chosen: ${chosen}.` : 'None is chosen.' }),
+    withTeam ? el('p', { id: 'backup-team-facts', class: 'setting-explanation', text: BACKUP_TEAM_FACTS }) : null,
+    rows || !(v.on || v.remote) ? null : el('p', { class: 'setting-explanation', text: chosen ? `${withTeam ? 'In the backup' : 'Chosen'}: ${chosen}.` : withTeam ? 'None is in the backup.' : 'None is chosen.' }),
     rows?.filter((r) => !never.includes(r)).map((r) => backupFolderRow(r, rows.indexOf(r))),
     rows && never.length === rows.length ? el('p', { class: 'setting-explanation', text: 'There is no folder to choose in this project.' }) : null,
     never.length ? el('p', { class: 'setting-explanation backup-never', text: `Cannot be chosen: ${never.map((r) => `${r.path} (${r.why})`).join(', ')}.` }) : null,
+    withTeam && rows ? backupFromTeam(rows) : null,
     backupError('folders'),
     el('div', { class: 'setting-control' }, backupButton('backup-folders-show', rows ? 'Look again' : 'Show the folders', 'button-outline', backupShowFolders)),
   );
+}
+
+// ---- The tick Share with the team ----
+/** Has the project joined a team? As the state says, or the last look at the folders, which is newer than the state can be. */
+const backupTeamHere = (v) => !demoOn() && (v.team === true || !!backupUi.team);
+/** Two spellings of one folder on Windows or a Mac are one folder for the team (the plugin's keyOf). */
+const backupTeamKey = (path) => path.normalize('NFC').toLowerCase();
+const backupSame = (path) => (f) => backupTeamKey(f.path) === backupTeamKey(path);
+/** Is it shared: as it is being saved right now, else as the last look said. */
+function backupShared(path) {
+  if (backupUi.teamTick && backupSame(path)(backupUi.teamTick)) return backupUi.teamTick.shared;
+  return !!backupUi.team?.folders?.some(backupSame(path));
+}
+
+/** What the team shares that is no row of this computer's list, and the line when that could not be read. */
+function backupFromTeam(rows) {
+  const team = backupUi.team;
+  if (!team || team.problem) return el('p', { class: 'setting-error', text: team ? `What the team shares could not be read: ${backupSentence(team.problem.replace(/^team: /, ''))}` : 'What the team shares was not found. Press Look again.' });
+  // In one order by path, so a tick that makes an offered folder a shared one leaves its box where it was.
+  const more = [...team.folders, ...team.offered].filter((f) => !rows.some(backupSame(f.path))).sort((a, b) => (a.path < b.path ? -1 : 1));
+  return [
+    el('p', { class: 'setting-explanation', text: team.lastExchange ? `Last exchange with the team: ${localTime(team.lastExchange)}.` : 'No exchange with the team yet.' }),
+    team.lastFault ? el('p', { class: 'setting-error', text: `The last exchange with the team did not go through: ${backupSentence(team.lastFault)}` }) : null,
+    more.length ? el('p', { class: 'registry-title', text: 'From the team, not in the list above' }) : null,
+    more.map((f, i) => {
+      const id = `backup-team-${i}`;
+      const what = f.size ? `${backupFileCount(f.files)}, ${f.size}, from ${f.by.join(', ')}` : backupFileCount(f.files);
+      return el(
+        'div',
+        { class: 'backup-folder', role: 'group', 'aria-labelledby': `${id}-name` },
+        el('p', { id: `${id}-name`, class: 'registry-title', text: `${f.name}${f.dir ? '/' : ''}: ${what}` }),
+        backupTeamTickBox(f.path, id, 'Receive it, and share your changes'),
+      );
+    }),
+  ];
+}
+
+const backupFileCount = (n) => `${n} ${n === 1 ? 'file' : 'files'}`;
+
+/** The tick for the team with its notes and its error; nothing when it is not known what is shared. */
+function backupTeamTickBox(path, id, text = 'Share with the team') {
+  const team = backupUi.team;
+  if (!team || team.problem) return null;
+  const mine = team.folders.find(backupSame(path));
+  const offer = team.offered.find(backupSame(path));
+  const inside = (x) => backupTeamKey(x.path).startsWith(`${backupTeamKey(path)}/`) || backupSame(path)(x);
+  const left = mine ? team.leftOut.filter((x) => inside(x) && !(mine.problem && backupSame(path)(x))) : [];
+  const notes = [
+    backupUi.told === backupTeamKey(path) && backupShared(path) ? BACKUP_TEAM_READ : null,
+    offer?.by.length && text === 'Share with the team' ? `${offer.by.join(', ')} ${offer.by.length === 1 ? 'offers' : 'offer'} it too (${backupFileCount(offer.files)}, ${offer.size}). With the tick you also receive theirs.` : null,
+    mine ? (mine.with.length ? `Shared with ${mine.with.join(', ')}${team.lastExchange ? `, last exchange ${localTime(team.lastExchange)}` : ''}.` : 'Nobody else has it yet.') : null,
+    mine?.problem ? `Not exchanged: ${backupSentence(mine.problem)}` : null,
+    ...(mine ? team.twoVersions.filter(inside).map((x) => `Two versions: ${x.path} is yours, ${x.copy} is from ${x.by}. Take what you want into yours and delete ${x.copy}: then yours is sent.`) : []),
+    left.length ? `Not shared: ${left.slice(0, BACKUP_LEFT_MAX).map((x) => `${x.path} (${x.why})`).join(', ')}${left.length > BACKUP_LEFT_MAX ? ` and ${left.length - BACKUP_LEFT_MAX} more` : ''}.` : null,
+  ].filter(Boolean);
+  const wrong = backupUi.error?.at === `team:${backupTeamKey(path)}` ? backupUi.error.text : null;
+  return [
+    el(
+      'div',
+      { class: 'registry-head backup-create' },
+      el('input', {
+        id: `${id}-share`, type: 'checkbox', checked: backupShared(path), disabled: demoOn(),
+        'aria-describedby': `backup-team-facts ${id}-notes${wrong ? ` ${id}-error` : ''}`,
+        onchange: (e) => backupTeamPress(e.target, path),
+      }),
+      el('label', { for: `${id}-share`, text }),
+    ),
+    el('p', { id: `${id}-notes`, class: 'setting-explanation', text: notes.join(' ') }),
+    wrong ? el('p', { id: `${id}-error`, class: 'setting-error', role: 'alert', text: wrong }) : null,
+  ];
 }
 
 /** What is chosen of a path: as it is being saved right now, else as the state says it is saved. */
@@ -182,9 +265,14 @@ function backupChoice(path) {
   return { path, chosen: !!saved, all: saved?.all === true };
 }
 
-/** One folder: its tick with the size, and once ticked the second one for the files that are no text. */
+/**
+ * One folder: its tick with the size, and once ticked the second one for the files that are no text. With a team the size is a
+ * line above the ticks, and the tick for the backup is there only once a backup has been set up.
+ */
 function backupFolderRow(r, i) {
+  const v = t.data.backup;
   const { chosen, all } = backupChoice(r.path);
+  const name = `${r.path}${r.dir ? '/' : ''}${r.why ? '' : `: ${r.text.words}`}`;
   const box = (id, on, text, sent) =>
     el(
       'div',
@@ -198,14 +286,20 @@ function backupFolderRow(r, i) {
     r.big?.length ? `Over 95 MB, so left out: ${r.big.join(', ')}.` : null,
     r.inside?.length ? `Never goes in: ${r.inside.map((x) => `${x.path} (${x.why})`).join(', ')}${r.insideMore ? ` and ${r.insideMore} more` : ''}.` : null,
   ].filter(Boolean);
-  return el(
-    'div',
-    { class: 'backup-folder' },
-    box(`backup-folder-${i}`, chosen, `${r.path}${r.dir ? '/' : ''}${r.why ? '' : `: ${r.text.words}`}`, (on) => ({ chosen: on, all: false })),
+  const forBackup = (label) => [
+    box(`backup-folder-${i}`, chosen, label, (on) => ({ chosen: on, all: false })),
     chosen && !r.why && (r.other.files || r.more || all)
       ? box(`backup-folder-${i}-all`, all, `Also pictures and other files: ${r.other.words}. They cannot be checked for keys.`, (on) => ({ chosen: true, all: on }))
       : null,
     el('p', { id: `backup-folder-${i}-more`, class: 'setting-explanation', text: more.join(' ') }),
+  ];
+  if (!backupTeamHere(v)) return el('div', { class: 'backup-folder' }, forBackup(name));
+  return el(
+    'div',
+    { class: 'backup-folder', role: 'group', 'aria-labelledby': `backup-folder-${i}-name` },
+    el('p', { id: `backup-folder-${i}-name`, class: 'registry-title', text: name }),
+    v.on || v.remote ? forBackup('In the backup') : null,
+    backupTeamTickBox(r.path, `backup-folder-${i}`),
   );
 }
 
@@ -353,7 +447,7 @@ function backupOff() {
 
 function backupShowFolders() {
   return backupSend('folders', BACKUP_WAIT.folders, { type: 'backup-folders', do: 'list' }, (answer) => {
-    backupUi.folders = answer.folders ?? [];
+    Object.assign(backupUi, { folders: answer.folders ?? [], team: answer.team ?? null });
     const n = backupUi.folders.filter((r) => !r.why).length;
     backupUi.said = `${n} ${n === 1 ? 'folder or file' : 'folders and files'} to choose from.`;
   });
@@ -371,6 +465,28 @@ async function backupTick(box, tick) {
     backupUi.said = String(answer.message ?? '').split('\n')[0].replace(/^backup: /, '');
   });
   backupUi.tick = null;
+  drawBackup();
+}
+
+/**
+ * A tick for the team is saved at once and exchanged. A refusal puts it back and says why at the row. An exchange that did not
+ * go through is said there too, with the tick kept, as the command keeps it.
+ */
+async function backupTeamPress(box, path) {
+  if (backupUi.busy) {
+    box.checked = !box.checked;
+    return;
+  }
+  const shared = box.checked;
+  const key = backupTeamKey(path);
+  Object.assign(backupUi, { teamTick: { path, shared }, told: shared ? key : null });
+  await backupSend(`team:${key}`, shared ? BACKUP_WAIT.share : BACKUP_WAIT.unshare, { type: 'team-folders', do: shared ? 'add' : 'remove', path }, (answer) => {
+    backupUi.team = answer.team ?? null;
+    backupUi.said = String(answer.message ?? '').split('\n')[0];
+    const fault = answer.team?.lastFault;
+    if (fault) backupUi.error = { at: `team:${key}`, text: `Your choice is saved, but the exchange did not go through: ${backupSentence(fault)} It is tried again by itself.` };
+  });
+  backupUi.teamTick = null;
   drawBackup();
 }
 

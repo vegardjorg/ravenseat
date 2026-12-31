@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The check of an issue uses Claude Code's structured answer, so a judged issue no longer stays unchecked because of the form; a task from an issue gets files only when the check says the problem is real, and a title that changed while it was read is marked as changed.
 - A task whose merge waits on a "Merge it / Change it" question is merged automatically only after a clear yes; after "Change it" or any other answer it waits for a fix round with a new commit, or for "Merge it" as the answer.
 - `ravenseat cost` and `ravenseat schedule` answer much sooner on a large queue, with the same numbers.
+- The plugin `team` holds up when things go wrong. A colleague's wrong clock no longer turns off the overlap stop, started tasks come back after the shared list was set back, `team leave` works when the list is gone, `team join` refuses a repo that is used for something else, and `team status` gets the newest list first. When someone has been silent for a day, the others can drop or reassign what they had started. A task you start in your own queue now goes into the shared repo with its description as well as its title, with known secrets masked, and both stay in the repo's history.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.
@@ -65,12 +66,21 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - A task made from a Jira or Linear label has the issue's address, as a link on its card; the plugin `jira` lists your project's open issues on the Issues page; and `ravenseat jira check` and `ravenseat linear check` say if your setup works
 - Add task and Edit on the board take the files a task may change and what it waits on, Edit takes the title too, and the card on an empty board has the Add task button first.
 - People on one project can share folders that git leaves out, such as notes, both ways through the team's private repo: `ravenseat team folders`. When two change the same file, both versions are kept.
+- Take Ravenseat's setup out of a project again with `ravenseat setup --undo`: it lists what goes, `--apply` does it, and your queue and everything you changed stay.
+- A track sees its minutes used against the estimate ("Time: 42 of about 90 min") in its own precheck, heavy, show and prepare-track calls.
+- `ravenseat plugins enable` asks about the powers a plugin wants and does not have, and lets `fair-share` and `team` decide the number of tracks or the task order, so you no longer edit `queue.config.json` by hand. Without a terminal, `--may` and `--decides` do the same, and `plugins pair` offers the missing power.
+- The queue backup also holds the fetched issues with your marks and checks, the log of what was posted to GitHub, the approved project direction and the false alarms of the secret scan, so a restore knows them; a backup that is on already says so once, and an issue source you had trusted without a check is checked again until you choose it again.
+- The folder list under Backup on the board has a tick, Share with the team, once the project has joined a team. Folders your colleagues offer are listed there too, to receive with a tick.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
 - When an unfinished delivery comes in again, reviewers read only what is new since their last review, with the findings that are still open.
 - An edit, a cancel or a decline on the board shows at once with a "Saving …" mark and is saved in the background; a refused save puts the old value back, says why and keeps what you wrote.
 - The ntfy plugin pings your phone soon after each new question, not once an hour, and once when the queue is idle; without the text setting it still sends only counts
+- The page-shots plugin puts before and after side by side on one page, bundle-size adds up a folder or a pattern and builds both sides when you set `BUNDLE_BUILD`, playwright-check gives the first line of each error and saves the report, and notify-sound says when it played nothing.
+- The small plugins say more. `jira-sync` and `linear-sync` give the service's own reason for a refusal, `diff-hygiene` finds conflict marks and debug lines in Python, PHP and Ruby and leaves out the paths in `DIFF_HYGIENE_IGNORE`, `migration-safety` reads Laravel, `commitlint --block` names the commits, `bootstrap-codegen` also runs `codegen` and `generate` scripts, runs a script (`openapi` too) only when it is made of generators it knows, and no longer lets two tasks overwrite each other's Prisma client, and the example task type picks a task by its paths.
+- The `ntfy-owner-needed` sample no longer ships, since the `ntfy` plugin does the same and more. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over
+- Tracks and reviewers ask for fewer tests: an existing test, a command or a lint is proof enough, a low finding that only asks for a test closes by itself, and removing or joining tests can close a test finding.
 
 ### Hardened
 - When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).

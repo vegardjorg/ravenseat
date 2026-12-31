@@ -579,6 +579,7 @@ describe('SEARCH-WORD-1: fullyRead and a definition word in the pattern of a pla
       `rg "${DEF}" a.js > a.txt; ./a.txt`,
       `rg --pre=x "${DEF}" a.js`,
       `git grep -Ox "${DEF}"`,
+      `git grep -5Ox "${DEF}"`,
       `rg "${DEF}" a.js | sort --compress-program=x`,
       `rg "${DEF} $(ls)" a.js`,
       `rg "${DEF} \`ls\`" a.js`,

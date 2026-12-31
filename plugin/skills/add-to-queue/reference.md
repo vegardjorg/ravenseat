@@ -34,7 +34,7 @@ step 0b for more than a few things, then step 7.
    about 60; keep K and D apart. 10 min or less: not in the queue: "Fix it now" above, and only when a
    point does not hold ASK "fix now (recommended) or batch queue?". Unsure value: ASK with a recommended value. Weights, batching, `own_track`, `content_min`: details step 1.
 2. **One self-contained mission per track** in `<dataFolder>/mission/<id>.md` ("Read also" with exact paths, no globs
-   or folders; tests red first; "Do NOT touch"). Details step 2.
+   or folders; "Do NOT touch"). Details step 2.
 3. **Map ownership with Grep/Glob, do not guess:** `owned_files`, `owner_db`, `shared_patch`, `migr_tens`, `reads` (a
    file in `owned_files` is never also in `reads`). Never leave `owned_files` empty for K, D or D+; never write "find
    the files and list them; ravenseat edit adds them"; never restate ownership in the mission. Details step 3.

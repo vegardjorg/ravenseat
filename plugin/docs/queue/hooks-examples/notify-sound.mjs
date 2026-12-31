@@ -1,7 +1,7 @@
-// notify-sound: a sample user hook for owner.needed and queue.idle (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
+// notify-sound 1.1.0: a sample user hook for owner.needed and queue.idle (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
 //
 // Plays a short sound on this machine when questions wait on you or the queue has nothing left to do. No network.
-//   Windows: a console beep through PowerShell   macOS: afplay with a system sound   Linux: paplay, else the terminal bell
+//   Windows: a console beep through PowerShell   macOS: afplay with a system sound   Linux: paplay
 // `ravenseat hooks enable notify-sound` wires it on both events. It stops the sound after 5 s and always exits 0: a
 // machine without sound is one note in hooks.log. Plain Node, no imports from Ravenseat: edit it freely (another
 // sound file, or a different beep per event).
@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 
 const EVENTS = ['owner.needed', 'queue.idle'];
 
-/** The command that plays the sound on this platform: [cmd, ...args], or null (then the terminal bell). */
+/** The command that plays the sound on this platform: [cmd, ...args], or null when there is none. */
 export function commandFor(platform, event = 'owner.needed') {
   const high = event === 'owner.needed'; // a higher tone when you are needed
   if (platform === 'win32')
@@ -28,7 +28,8 @@ function play(cmd) {
 }
 
 /**
- * Reads the payload, plays at most one sound, prints one JSON note line. Always returns 0.
+ * Reads the payload, plays at most one sound, prints one JSON note line. Always returns 0. bell: the terminal bell, tried when
+ * nothing played. Only a terminal can ring it, and a hook in the background has none, so the note never counts it as a sound.
  * @param {{ input: string, platform?: string, run?: (cmd: string[]) => boolean, bell?: () => void, out?: (line: string) => void }} o
  */
 export function main({
@@ -38,25 +39,25 @@ export function main({
   bell = () => process.stderr.write('\u0007'),
   out = (l) => process.stdout.write(`${l}\n`),
 }) {
-  const note = (text) => out(JSON.stringify({ note: text }));
+  const note = (text) => out(JSON.stringify({ note: `notify-sound: ${text}` }));
   let e;
   try {
     e = JSON.parse(input);
   } catch {
-    note('notify-sound: stdin was not one JSON object, no sound');
+    note('no sound played: stdin was not one JSON object');
     return 0;
   }
   if (!EVENTS.includes(e?.event)) {
-    note(`notify-sound: runs on ${EVENTS.join(' and ')}, not ${String(e?.event).slice(0, 40)}; no sound`);
+    note(`no sound played: it runs on ${EVENTS.join(' and ')}, not ${String(e?.event).slice(0, 40)}`);
     return 0;
   }
   const cmd = commandFor(platform, e.event);
   if (cmd && run(cmd)) {
-    note(`notify-sound: played (${e.event})`);
+    note(`played (${e.event})`);
     return 0;
   }
   bell();
-  note(`notify-sound: ${cmd ? `${cmd[0]} did not play` : 'no sound command here'}, rang the terminal bell instead`);
+  note(`no sound played: ${cmd ? `${cmd[0]} is missing or failed` : `there is no sound command for ${platform}`}`);
   return 0;
 }
 

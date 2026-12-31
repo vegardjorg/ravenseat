@@ -450,12 +450,30 @@ the period (some Opus 4.8 and Fable 5.1 in September), all priced at Opus 5.5 ra
 
 **How much of that is context size.** The cost line predicts about 2.0 times for the main chat (464k against 190k), so
 context size accounts for most of the main-chat gain. The main chat also moved from mostly high or xhigh effort to
-medium around the same time (28 September to 5 October), so its gain is not from context alone. For subagents it predicts only about 1.45 times (215k against
-120k) against the 1.9 measured; the rest fits the 1-hour subagent cache and the lower effort per agent type, which
-cannot be split from each other. The changes landed close together: the 1-hour subagent cache and effort per agent type
-(before, every track and reviewer ran at the highest effort) on 1 October, target task sizes on 6 October, the track
+medium around the same time (28 September to 5 October), so its gain is not from context alone. For subagents it
+predicts only about 1.45 times (215k against 120k) against the 1.9 measured. The rest fits the 1-hour subagent cache
+better than effort: subagents at the same effort level fell just as much (below). The changes landed close together: the 1-hour subagent cache and effort per agent type
+(before, subagents ran at high or xhigh) on 1 October, target task sizes on 6 October, the track
 context guard on 7 October, the 300k window on 8 October, and the short handover note on 30 October. **Read the table
 as the combined effect of the setup, not of the setting alone.**
+
+### The same effort level, before and after
+
+The transcripts record the effort level of each turn, so the table above can be split by it (recounted 31 December
+2026, same project, periods and prices).
+
+| | Before | After |
+|---|---|---|
+| Subagents at high effort: cost per turn | 0.113 USD (n 31,420) | 0.056 USD (n 153,234) |
+| Subagents at high effort: median context | 212k | 125k |
+| Main chat, all levels: cost of the model's own output per turn | 0.021 USD | 0.011 USD |
+| Main chat, all levels: cost of reading and writing the cache per turn | 0.136 USD | 0.055 USD |
+
+- **Subagents:** at the same effort level a turn cost 50 % less, about the same fall as for all subagents together (49 %).
+  Caching and task sizes changed too, and one session holds 94 % of the before turns.
+- **Main chat:** it has no like-for-like pair, because nearly all turns before were at high or xhigh and all turns after
+  at medium. Lower effort shows most directly in shorter output, and output is about a tenth of the saving. The other
+  nine tenths is the cache: the conversation sent again each turn.
 
 The largest subagent context fell from 907k to under 275k, which matches the window applying to subagents in practice
 (a track compacts at about 267k, `hook-track-context.mjs`; on 9 October, 21 track compactions at 267k to 275k all

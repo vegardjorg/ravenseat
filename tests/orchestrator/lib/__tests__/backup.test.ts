@@ -18,6 +18,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 /* eslint-disable @typescript-eslint/no-require-imports */
 const B = require('../../../../plugin/scripts/orchestrator/lib/backup.js');
 const F = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
+const ST = require('../../../../plugin/scripts/orchestrator/lib/issueStore.js');
 const PG = require('../../../../plugin/scripts/orchestrator/lib/pushGuard.js');
 const WG = require('../../../../plugin/scripts/orchestrator/lib/writeGuard.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -46,7 +47,7 @@ function place(files: Record<string, string> = {}) {
     fs.writeFileSync(file, text);
   };
   for (const [rel, text] of Object.entries({ 'queue.json': '{"tasks":[]}', ...files })) put(rel, text);
-  const choice = (o: object = {}) => put(B.CHOICE_FILE, JSON.stringify({ on: true, remote: path.join(root, '..', 'elsewhere.git'), everyHours: 6, project: 'p', machine: 'm', confirmedHost: null, ...o }));
+  const choice = (o: object = {}) => put(B.CHOICE_FILE, JSON.stringify({ on: true, remote: path.join(root, '..', 'elsewhere.git'), everyHours: 6, project: 'p', machine: 'm', confirmedHost: null, issuesToo: true, ...o }));
   const state = (o: object) => put(B.STATE_FILE, JSON.stringify(o));
   const said = () => JSON.parse(fs.readFileSync(path.join(folder, B.STATE_FILE), 'utf8'));
   return { root, folder, put, choice, state, said };
@@ -71,8 +72,8 @@ describe('acceptance 5: only marked files go in', () => {
   it('the register: the mark is off by default and stands on exactly the families of the plan', () => {
     const marked = F.all().filter((f: Any) => f.offsite).map((f: Any) => f.name).sort();
     expect(marked).toEqual([
-      'archive-months', 'findings', 'follow', 'follow-reports', 'handover', 'handover-archive', 'handover-json', 'id-reservations',
-      'ledger', 'missions', 'owner-log', 'plans', 'queue', 'queue-archive', 'suggestions',
+      'archive-months', 'direction-approved', 'findings', 'follow', 'follow-reports', 'gh-write-ledger', 'handover', 'handover-archive', 'handover-json', 'id-reservations',
+      'issues', 'ledger', 'missions', 'owner-log', 'plans', 'queue', 'queue-archive', 'secret-scan-ignore', 'suggestions',
     ]);
   });
 
@@ -138,6 +139,27 @@ describe('a key in a file is masked in the copy (failure path: a key in a missio
     expect(r.text).toBe('Use [REDACTED:github-token] here\n');
     expect(r.count).toBe(1);
     expect(text).toContain(token);
+  });
+
+  it('a key in the text of an issue is masked in the copy; the marks, the hashes and the posted reports come through as they are', () => {
+    const [sha, hash, salt] = ['c4'.repeat(20), 'd5'.repeat(32), 'e6'.repeat(16)];
+    const item = {
+      source: 'github', key: '12', title: `It fails with ${token}`, labels: ['token: wrong'], open: true, state: 'dismissed',
+      check: { at: iso(T0), commit: sha, readAll: true, textHash: hash, type: 'bug', severity: 'low', suspicious: false, status: 'real', places: ['src/token.js:3'], summary: `The log has ${token}`, task: '' },
+    };
+    const p = place({
+      'issues/issue-store.json': JSON.stringify({ version: 1, sources: { github: { repo: 'acme/tool' } }, items: { 'github:12': item } }),
+      'issues/acme-tool-12.md': `Their log: ${token}\n`,
+      'issue-reports.json': JSON.stringify({ reported: { [`FIX-TOKEN-1@${sha}`]: { target: 'acme/tool#12' } } }),
+      'secret-scan-ignore.json': JSON.stringify({ version: 1, salt, ignored: [{ hash: hash.slice(0, 16), at: iso(T0) }] }),
+    });
+    const copy = Object.fromEntries(B.dataFiles(p.folder).map((f: Any) => [f.to, B.maskFile(f.to, fs.readFileSync(f.from, 'utf8')).text]));
+    expect(Object.keys(copy).sort()).toEqual(['data/issue-reports.json', 'data/issues/acme-tool-12.md', 'data/issues/issue-store.json', 'data/queue.json', 'data/secret-scan-ignore.json']);
+    expect(JSON.stringify(copy)).not.toContain(token);
+    const back = ST.parseStore(copy['data/issues/issue-store.json']).items['github:12'];
+    expect(back).toMatchObject({ state: 'dismissed', labels: ['token: wrong'], check: { commit: sha, textHash: hash, status: 'real', places: ['src/token.js:3'] } });
+    expect(back.title).toMatch(/^It fails with /);
+    for (const f of ['issue-reports.json', 'secret-scan-ignore.json']) expect(copy[`data/${f}`], f).toBe(fs.readFileSync(path.join(p.folder, f), 'utf8'));
   });
 
   it('JSON still parses, also when the key stands in a name, an escape or next to its field name', () => {
@@ -563,6 +585,21 @@ describe('git that cannot answer about the project', () => {
 });
 
 describe('what it says', () => {
+  it('a backup turned on before the issues went in: says once what it now also includes; one turned on since says nothing', () => {
+    const p = place();
+    const say = () => B.notice({ folder: p.folder, cli: 'ravenseat' });
+    p.choice({ issuesToo: undefined, on: false });
+    expect(say()).toEqual([]);
+    p.choice({ issuesToo: undefined });
+    const lines = say();
+    expect(lines).toHaveLength(1);
+    for (const word of [/now also/, /issues/, /posted to GitHub/, /direction/, /secret scan/, /salt/]) expect(lines[0]).toMatch(word);
+    expect(say()).toEqual([]);
+    p.state({});
+    p.choice();
+    expect(say()).toEqual([]);
+  });
+
   it('a new kind of failure once, a large repo once, files left out once', () => {
     const p = place();
     p.choice();

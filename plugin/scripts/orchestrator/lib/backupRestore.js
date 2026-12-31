@@ -16,8 +16,11 @@
 // changed nothing; one that ends after it is finished by the next command that takes the queue lock. The config goes first:
 // it says where the data folder is, and so where the journal is looked for.
 //
-// TWO QUEUES ARE NEVER MIXED: a file of the queue here that the backup does not have is taken away in the same step. All of
-// them are copied to before-restore/<time>/ first.
+// TWO QUEUES ARE NEVER MIXED: a file of the queue here that the backup does not have is taken away in the same step, but for
+// the families older backups did not hold (EXTRA), when the backup has none of that family. All of them are copied to
+// before-restore/<time>/ first. The log of GitHub posts alone is joined and never taken away (joinPosts).
+//
+// TRUST DOES NOT COME FROM THE REPO: an issue source the owner lets in without a check is chosen again here (dropTrust).
 //
 // WHAT THE OLD COMPUTER KNEW IS NOT TRUE HERE: a running task has no agent, a delivered one may have no branch, and saved
 // paths lead nowhere. fitQueue() sends such tasks back to waiting and drops the paths.
@@ -48,6 +51,19 @@ const PLANS = `data/${FAM.family('plans').file}`;
 const CONFIG = 'project/queue.config.json';
 /** The backup's config beside the one that is here: queue.config.from-backup.json, in the project and not in the data folder. */
 const besideOf = (configFile) => `${configFile.replace(/\.json$/i, '')}.from-backup.json`;
+/** The log of GitHub posts (cli/ghWrite.mjs). */
+const POSTS = 'gh-write-ledger';
+/**
+ * Families the first backups did not hold, with what a broken file of one means. Such a file is left out and named, where a
+ * broken queue or plan register stops the restore. Of one the backup has no file of, what is here stays.
+ */
+const EXTRA = new Map([
+  ['issues', 'the issues start empty'],
+  [POSTS, 'a report posted from the other computer can be offered again'],
+  ['direction-approved', 'no project direction is approved'],
+  ['secret-scan-ignore', 'the false alarms of the secret scan show again'],
+]);
+const TRUSTED = ['issues', 'check', 'trusted'];
 const KEPT = FAM.family('before-restore').dir;
 const FETCH_MS = 15 * 60_000;
 
@@ -161,6 +177,41 @@ function notListed(rel, inFolder) {
   return parts[0] === 'project' && B.DOC.test(rel) ? null : 'no file a backup holds';
 }
 
+/** The family of a file of the backup (`data/...`), or null for one of the project. */
+const familyOf = (rel) => {
+  const [top, name, ...rest] = rel.split('/');
+  return top === 'data' ? (FAM.classify(name, rest.length > 0)?.name ?? null) : null;
+};
+
+/** Why a file of an EXTRA family is left out, or null: its own reader must take it (a check list it stops on ends every check). */
+function brokenExtra(rel, bytes) {
+  const family = familyOf(rel);
+  if (!EXTRA.has(family) || !/\.json$/i.test(rel)) return null;
+  const text = textOf(bytes);
+  let v = null;
+  try {
+    v = parseJson(text);
+  } catch {
+    // error-ignored: v stays null, which is said below
+  }
+  const name = path.posix.basename(rel).toLowerCase();
+  const ST = require('./issueStore.js');
+  if (family === 'issues' && name === require('./issueCheck.js').RUNS_FILE) return isObj(v) && Array.isArray(v.runs) ? null : 'it cannot be read, so the checks of the last day are not counted';
+  const ok = family === 'issues' && name === ST.STORE_FILE ? ST.parseStore(text) !== null : isObj(v);
+  return ok ? null : `it cannot be read, so ${EXTRA.get(family)}`;
+}
+
+/**
+ * Takes the issue sources trusted without a check out of the config that comes back, in place, and returns them: only the
+ * owner gives that trust, here and not through the repo. Nothing is taken out of a config that is here already, byte for byte.
+ */
+function dropTrust(files, config, configFile) {
+  const bytes = files.get(CONFIG);
+  if (!bytes || config?.issues?.check?.trusted === undefined || bytesAt(configFile)?.equals(bytes)) return [];
+  files.set(CONFIG, Buffer.from(require('./settingsView.js').removeJsonText(textOf(bytes), TRUSTED), 'utf8'));
+  return require('./issueStore.js').trustedSources(config);
+}
+
 /** Stops when a state file does not parse. A mission, a report or a file of a chosen folder is the owner's own, kept as it was. */
 function mustParse(rel, bytes) {
   const parts = rel.split('/');
@@ -225,6 +276,12 @@ async function look({ root, folder, configFile, address,project = null, machine 
     }
     const got = await blobs(c, take.map((r) => r.oid));
     const files = new Map(take.map((r) => [r.rel, got.get(r.oid)]));
+    for (const [rel, bytes] of files) {
+      const why = brokenExtra(rel, bytes);
+      if (!why) continue;
+      files.delete(rel);
+      skipped.push({ file: rel, why });
+    }
     const parsed = new Map([...files].map(([rel, bytes]) => [rel, mustParse(rel, bytes)]));
 
     const queue = parsed.get(QUEUE);
@@ -237,6 +294,9 @@ async function look({ root, folder, configFile, address,project = null, machine 
     }
     const config = parsed.get(CONFIG) ?? null;
     if (config !== null && !isObj(config)) stop('files', `${CONFIG} in the backup holds no settings`);
+    const untrusted = dropTrust(files, config, configFile);
+    const has = new Set(own.map((r) => familyOf(r.rel)));
+    const stays = [...EXTRA.keys()].filter((name) => !has.has(name));
     const place = placeFor({ found: { config, files }, folder, root, configFile, cfg, env });
     keepNamedDocs(files, parsed.get(PLANS), { root, cfg, config, folders: [folder, place], folderOf }, skipped);
     const chosen = new Map([...files.keys()].filter((rel) => rel !== CONFIG && folderOf(rel)).map((rel) => [rel, folderOf(rel)]));
@@ -251,7 +311,7 @@ async function look({ root, folder, configFile, address,project = null, machine 
     return {
       remote, project: it.project, machine: it.machine, time: isoOf(it), foundBy, others,
       complete: it.m.complete === true && !gone.length, leftOut: [...listOf(it.m.leftOut), ...gone.map((file) => ({ file, why: 'named in the backup, but not there' }))],
-      masked: listOf(it.m.masked), counts: countsOf(queue, parsed), back: fit, skipped, files, config, chosen, open,
+      masked: listOf(it.m.masked), counts: countsOf(queue, parsed), back: fit, skipped, files, config, chosen, open, untrusted, stays,
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -510,6 +570,25 @@ function keepOld(folder, files, now) {
   return to;
 }
 
+/**
+ * The backup's log of GitHub posts with the rows of the one here added, or its own bytes when there is nothing to add. A row
+ * says what was posted already, whichever computer did it, so none may be lost: it would be offered again.
+ */
+function joinPosts(bytes, here) {
+  const rows = (b) => {
+    try {
+      const v = parseJson(textOf(b));
+      return isObj(v?.reported) ? v : { reported: {} };
+    } catch {
+      return { reported: {} }; // error-ignored: read as empty, as cli/ghWrite.mjs does; the file is kept in before-restore/
+    }
+  };
+  const mine = here ? rows(here) : { reported: {} };
+  if (!Object.keys(mine.reported).length) return bytes;
+  const theirs = rows(bytes);
+  return Buffer.from(`${JSON.stringify({ ...theirs, ...mine, reported: { ...theirs.reported, ...mine.reported } }, null, 2)}\n`, 'utf8');
+}
+
 /** What is to be written and taken away: { puts: [{ family, path, bytes }], removes: [{ family, path }], config, docsKept }. */
 function changes({ found, folder, root, configFile, old }) {
   const puts = [];
@@ -525,8 +604,11 @@ function changes({ found, folder, root, configFile, old }) {
   }
   for (const [rel, b] of found.files) {
     const [top, ...rest] = rel.split('/');
-    if (top === 'data') puts.push({ family: FAM.classify(rest[0], rest.length > 1).name, base: folder, path: path.join(folder, ...rest), bytes: b });
-    else if (rel !== CONFIG) {
+    if (top === 'data') {
+      const at = path.join(folder, ...rest);
+      const family = familyOf(rel);
+      puts.push({ family, base: folder, path: at, bytes: family === POSTS ? joinPosts(b, bytesAt(at)) : b });
+    } else if (rel !== CONFIG) {
       const at = path.join(root, ...rest);
       if (found.chosen.has(rel) && taken(root, rest.join('/')) === 'other') {
         docsKept.push(rest.join('/'));
@@ -545,7 +627,8 @@ function changes({ found, folder, root, configFile, old }) {
     if (places.has(key)) stop('path', `the backup holds two files for the same place here, ${path.basename(p.path)}`);
     places.add(key);
   }
-  const removes = old.filter((f) => !places.has(PK.key(f.from))).map((f) => ({ family: FAM.classify(f.to.split('/')[1], f.to.split('/').length > 2).name, base: folder, path: f.from }));
+  const stays = [...found.stays, POSTS];
+  const removes = old.filter((f) => !places.has(PK.key(f.from)) && !stays.includes(familyOf(f.to))).map((f) => ({ family: familyOf(f.to), base: folder, path: f.from }));
   return { puts, removes, config, docsKept };
 }
 

@@ -41,23 +41,19 @@ Your prompt points to `rev-<ID>/reviewer-reviewer-tests.md` and the review packa
    the failing assertion or error line from that run; a red claim without that line is not shown.
    A red that comes only from a missing import or an unknown name shows that the change is needed, not that the test is
    sharp: name one plausible wrong version of the code that the test would reject.
-3. **What needs a test.** A fault that would lose work, merge or push the wrong thing, leave wrong state, leak a secret
-   or stop the queue, and one test for each real bug that happened. Nothing for wording, docs, layout, source code read
-   as text, a retired setting, or advice that stops nothing (one test that it appears is enough). Ask for a test only
-   when you can name the real caller or user action that reaches the fault; otherwise it is LOW and closes without a
-   test. Places to look: boundary values, malformed or missing input from outside, error paths and partial failure (is
-   an error swallowed?), state and order (the second call, concurrent writes, a stale cache), time zones, encodings and
-   line endings on Windows and POSIX.
-4. **The right level.** One level per behavior: variants in one unit table, one flow test per command, end-to-end only
-   for whole flows per client. Unit where the logic is pure, an integration test where the rule lives in a boundary (a
+3. **What needs a test.** Only what the track's protocol says under "When to write a test" (`docs/mission-template.md`
+   in the plugin): a harmful fault with a real caller or user action you can name, or a real bug that happened. A failure
+   path handled in code, or a criterion proved by a command, a lint or another test, needs no test of its own. Places to
+   look: boundary values, malformed or missing input from outside, partial failure (is an error swallowed?), state and
+   order (the second call, concurrent writes, a stale cache), time zones, encodings and line endings.
+4. **The right level.** Unit where the logic is pure, an integration test where the rule lives in a boundary (a
    database, a file, a process). A process or end-to-end test (a CLI run, a child process, a server) for logic that
    belongs in a unit test, or a spawn added to a pure unit file, is MEDIUM with mark `mechanical` (the orchestrator
    moves it, no fix round).
-5. **Tests to remove or join (LOW).** You may name tests in the diff, or old ones for the same behavior, that point 3
-   does not ask for, that repeat another test, or that pin implementation details; say which test stays. A fix round
-   that adds more test lines than product lines says why in one line, or names the tests it replaces.
+5. **Tests to remove or join (LOW).** Asking for less is a normal finding: name tests in the diff, or old ones for the
+   same behavior, that point 3 does not ask for, that repeat another test, or that pin implementation details. Write
+   "remove" or "join", and say which test stays.
 
-Ask for a missing test as a row in an existing table before a new test, and a new test before a new file.
 A new test in an E2E file over 100 s has an e2e-ok reason (a // e2e-ok: <reason> comment on the line above) or belongs in a unit test; receive prints one E2E-GROWTH line for each one without a reason.
 
 Do not ask for tests of theoretical inputs no caller passes; drop those and say why in one line if they are tempting.
@@ -95,7 +91,7 @@ Could not read the change at all? Then the first line is `REVIEW BLOCKED: <why>`
 The place is the code under test; the sentence gives the missing or weak test, the caller or trigger that makes it
 real, and the test to add, remove or join. HIGH means the bug fix, or central behavior that point 3 asks a test for, has
 no test that would fail if it broke; MEDIUM is another fault from point 3 with a named real caller or user action and
-no test, or a test at the wrong level (point 4, mark `mechanical`); LOW is a missing test with no such caller (closes
-without a test), a weak test that will mislead the next developer, or a test to remove or join.
+no test, or a test at the wrong level (point 4, mark `mechanical`); LOW is a weak test that will mislead the next
+developer, or a test to remove or join. A LOW that only asks for a test closes by itself: leave it out.
 
 Adapted from testdouble/han (MIT).

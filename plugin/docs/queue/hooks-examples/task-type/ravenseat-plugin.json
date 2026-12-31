@@ -1,9 +1,9 @@
 {
   "format": 1,
   "name": "task-type",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "title": "An example: a task type and its reviewer",
-  "description": "brings the task type payments and the reviewer money-reviewer, which looks only at sums, currency and rounding; copy it to share types of your own",
+  "description": "brings the task type payments and the reviewer money-reviewer, which looks only at sums, currency and rounding. A new task with a file in a payments or billing folder gets the type; change match.paths to choose other files. Copy it to share types of your own",
   "category": "other",
   "run": ["node", "index.mjs"],
   "events": [],
@@ -13,7 +13,8 @@
       "base": "D+",
       "label": "Payments",
       "mission": "Keep amounts in whole minor units (cents), and test the rounding of every new calculation.",
-      "reviews": [{ "role": "reviewer" }, { "role": "reviewer-security" }, { "role": "money-reviewer" }]
+      "reviews": [{ "role": "reviewer" }, { "role": "reviewer-security" }, { "role": "money-reviewer" }],
+      "match": { "paths": ["**/payments/**", "**/billing/**"] }
     }
   },
   "reviewers": ["agents/money-reviewer.md"]

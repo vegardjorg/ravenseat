@@ -74,6 +74,7 @@ describe('ravenseat backup on, off, now, status', () => {
     expect(ask.code).toBe(1);
     expect(ask.out).toMatch(/every 6 hours/);
     expect(ask.out).toMatch(/Nothing was changed/);
+    for (const word of [/issues.*written by others/, /posted to GitHub/, /project direction/, /secret scan.*salt/]) expect(ask.out).toMatch(word);
     // Making the GitHub repo is explained the same way, before gh is asked for anything; elsewhere it is refused.
     const make = p.run('backup', 'on', 'acme/queue-backup', '--create-private');
     expect(make.code).toBe(1);
@@ -84,7 +85,8 @@ describe('ravenseat backup on, off, now, status', () => {
 
     const r = p.run('backup', 'on', p.bare, '--yes');
     expect(r.code, r.out).toBe(0);
-    expect(p.choice()).toMatchObject({ on: true, everyHours: 6, confirmedHost: null });
+    expect(p.choice()).toMatchObject({ on: true, everyHours: 6, confirmedHost: null, issuesToo: true });
+    expect(r.out).not.toMatch(/now also/);
     expect(p.commits()).toBe(1);
     expect(p.git('config', '--local', 'gc.auto')).toBe('256');
     const own = `projects/${p.choice().project}/${p.choice().machine}`;
@@ -94,9 +96,12 @@ describe('ravenseat backup on, off, now, status', () => {
     expect(man.version).toMatch(/^\d+\./);
     expect(p.files()).toContain(`${own}/data/queue.json`);
 
-    // Acceptance 7: nothing changed, nothing committed.
+    // Acceptance 7: nothing changed, nothing committed. As one turned on by an older version, it says what is new, once.
+    p.set(B.CHOICE_FILE, { ...p.choice(), issuesToo: undefined });
     const now = p.run('backup', 'now');
     expect(now.code, now.out).toBe(0);
+    expect(now.out).toMatch(/now also/);
+    expect(p.run('backup', 'now').out).not.toMatch(/now also/);
     expect(now.out).toMatch(/nothing (has )?changed/i);
     expect(p.commits()).toBe(1);
 

@@ -3455,6 +3455,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `${R} plugins update notes --yes --may "queue, all"`,
     `${R} plugins enable notes --may push-force`,
     `${R} hooks enable notes --may=push-override`,
+    `${R} plugins enable telegram --may push --may owner-answer`,
     `npx ${R} plugins add ${LINK} --yes --may all`,
     `node plugin/scripts/orchestrator/queue.mjs --owner-said "x" plugins add ${LINK} --yes --may all`,
     `${R} heavy -- ${R} plugins add ${LINK} --yes --may all`,
@@ -3463,6 +3464,11 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `P=all; ${R} plugins add ${LINK} --yes --may $P`,
     `X="slack --may push-force"; ${R} plugins add $X --yes`,
     `F="--may all"; ${R} plugins add ${LINK} --yes $F`,
+    `${R} plugins enable telegram $(cat may.txt)`,
+    `${R} plugins enable $(cat may.txt)`,
+    `${R} plugins $(cat may.txt)`,
+    `X=$(cat may.txt); ${R} plugins enable $X`,
+    `${R} plugins enable \`cat may.txt\``,
     `N=slack; ${R} plugins update $N --yes`,
     `C=plugins; ${R} $C add ${LINK} --yes --may all`,
     `X="add ${LINK} --yes --may all"; ${R} plugins $X`,
@@ -3489,6 +3495,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `${R} plugins update notes --yes`,
     `${R} plugins update gone --yes`,
     `${R} plugins enable slack`,
+    `${R} plugins enable team --may queue --decides order --yes`,
     `${R} plugins disable slack`,
     `${R} plugins remove slack`,
     `${R} plugins test slack`,
@@ -3498,6 +3505,8 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `${R} show Q-1`,
     `git commit -m "docs: ${R} plugins add x --yes --may push-force"`,
     `X=$(${R} plugins add ${LINK} --yes --may approve); echo "$X"`,
+    `${R} plugins enable slack | head -5`,
+    `git commit -m "docs: how ${R} plugins enable works (short)"`,
   ])('asks nothing: %s', (command) => {
     expect(find(command), command).toBeNull();
     expect(find(command, { ask: true }), command).toBeNull();
@@ -3506,6 +3515,11 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
   it.each([
     `echo slack | xargs ${R} plugins update --yes`,
     `echo all | xargs ${R} plugins add ${LINK} --yes --may`,
+    `cat may.txt | xargs ${R} plugins enable telegram`,
+    `${R} plugins enable telegram (gc may.txt)`,
+    `${R} plugins 'enable' telegram(gc may.txt)`,
+    `${R} plugins (gc may.txt)`,
+    `echo "it's"; ${R} plugins enable telegram (gc may.txt); echo "it's"`,
     `printf 'plugins\\nupdate\\nslack\\n--yes' | xargs ${R}`,
     `echo "${R} plugins update slack --yes" | sh`,
     `alias r='${R} plugins'; r update slack --yes`,
@@ -3527,6 +3541,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
 
   it.each([
     `${R} finding "start the plugins update dialog with --may in the text"`,
+    `${R} finding "the owner's plugins (slack) fail"`,
     `git commit -m "docs(${R}): source of the plugins update text, exec and --may"`,
     `eval "${R} plugins list"`,
     `eval "$(cat x)"; ${R} show Q-1`,
@@ -3616,7 +3631,9 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `tmux send-keys "${R} plugins add ${LINK}" Enter`,
     `expect -c 'spawn ${R} plugins add ${LINK}; send "\\ra\\r"'`,
     `python3 -c "import pty; pty.spawn(['${R}','plugins','add','${LINK}'])"`,
-  ])('an add or update that gets a terminal asks also without --yes: %s', (command) => {
+    `printf '+1\\n' | script -qc "${R} plugins enable telegram" /dev/null`,
+    `winpty ${R} hooks enable telegram`,
+  ])('an add, update or enable that gets a terminal asks also without --yes: %s', (command) => {
     expect(find(command), command).toMatchObject(ASKS);
   });
 
@@ -3837,7 +3854,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
       return decideShell(p, { k, git: () => null, dataFolder: () => root, configFile: () => join(root, 'queue.config.json'), env: {}, logSecretRead: () => undefined });
     };
 
-    it.each([`${ADD}`, `${R} plugins --owner-said "x" update slack --yes`, `echo "plugins update slack --yes" | xargs ${R}`,`printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`, `${R} plug"ins" add ${LINK} --yes --m"ay" all`, `${R} plugins update slack --yes`, `${R} plugins update resting --yes`])('asks: %s', async (command) => {
+    it.each([`${ADD}`, `${R} plugins --owner-said "x" update slack --yes`, `echo "plugins update slack --yes" | xargs ${R}`,`printf '\\na\\n' | script -qc "${R} plugins add ${LINK}" /dev/null`, `printf '+1\\n' | script -qc "${R} plugins enable telegram" /dev/null`, `${R} plugins enable telegram --may owner-answer`, `${R} plug"ins" add ${LINK} --yes --m"ay" all`, `${R} plugins update slack --yes`, `${R} plugins update resting --yes`])('asks: %s', async (command) => {
       expect(await decide(command)).toMatchObject({ decision: 'ask', rule: 'plugin-power' });
     });
     it.each([`${R} plugins add ${LINK} --yes`, `${R} plugins add ${LINK} --yes --may push,queue`, `${R} plugins update notes --yes`, `${R} plugins update slack`])('no answer: %s', async (command) => {

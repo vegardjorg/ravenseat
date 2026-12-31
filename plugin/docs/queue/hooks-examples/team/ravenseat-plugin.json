@@ -21,11 +21,11 @@
   "timeoutSec": 120,
   "commands": [
     { "name": "join", "run": ["node", "index.mjs", "join"], "help": "<repo url> --name <your name>: joins the team's list in a private git repo, or makes it in an empty one" },
-    { "name": "status", "run": ["node", "index.mjs", "status"], "help": "[--json]: the shared tasks, who is responsible, and the last exchange" },
+    { "name": "status", "run": ["node", "index.mjs", "status"], "help": "[--json]: gets the newest list and shows the shared tasks and who is responsible; --json gives the saved list" },
     { "name": "folders", "run": ["node", "index.mjs", "folders"], "help": "[--json] | add <path> | remove <path>: the folders git leaves out that you share with the team, both ways" },
     { "name": "add", "run": ["node", "index.mjs", "add"], "help": "\"<title>\" [--description \"...\"] [--responsible <name>] [--link <url>]: adds a shared task" },
-    { "name": "assign", "run": ["node", "index.mjs", "assign"], "help": "<id> <name|none>: sets who is responsible, until someone has started it" },
-    { "name": "drop", "run": ["node", "index.mjs", "drop"], "help": "<id>: takes away a shared task nobody has started, or your own" },
+    { "name": "assign", "run": ["node", "index.mjs", "assign"], "help": "<id> <name|none>: sets who is responsible, until someone has started it; also after, when that person has been silent for a day" },
+    { "name": "drop", "run": ["node", "index.mjs", "drop"], "help": "<id>: takes away a shared task nobody has started, your own, or one whose person has been silent for a day" },
     { "name": "allow", "run": ["node", "index.mjs", "allow"], "help": "<id>: starts a stopped task of yours anyway; with a shared id, takes that task into your queue as a proposal" },
     { "name": "leave", "run": ["node", "index.mjs", "leave"], "help": "Hands back your open tasks and removes the list from this computer" }
   ]

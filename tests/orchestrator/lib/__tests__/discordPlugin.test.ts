@@ -2,15 +2,13 @@
 // discordPlugin.test.ts: the shipped plugin folder hooks-examples/discord (PLUGIN-DISCORD-1): owner questions as Discord direct
 // messages, answered with a reply to the message.
 //
-// The whole way is run in memory, as in slackPlugin.test.ts: the real background reader (lib/pluginPump.js) with the test's clock, the
-// real inbox (lib/pluginInbox.js), the plugin's own run(), and a fake Discord. The queue commands are recorded and done on a queue in
-// memory. No request leaves this machine.
+// The whole way is run in memory (chatPluginProject.ts) with a fake Discord. No request leaves this machine.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { chatProject, idleEvent as idle, memoryFiles, MIN, newsCases } from './chatPluginProject';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -18,7 +16,6 @@ const PP = require(`${LIB}/pluginPump.js`);
 const IB = require(`${LIB}/pluginInbox.js`);
 const PM = require(`${LIB}/pluginManifest.js`);
 const HC = require(`${LIB}/hookCatalog.js`);
-const UH = require(`${LIB}/userHooks.js`);
 const DC = await import('../../../../plugin/docs/queue/hooks-examples/discord/index.mjs');
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -27,8 +24,6 @@ afterAll(() => {
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-const START = Date.parse('2026-12-25T10:00:00.000Z');
-const MIN = 60_000;
 const TOKEN = 'fake-discord-token.for.tests';
 const OWNER = '111111111111111111';
 const OTHER = '222222222222222222';
@@ -102,70 +97,9 @@ function fakeDiscord(clock: { now: number }) {
 }
 
 /** A project with the plugin on, a queue in memory and a paired owner. */
-async function project({ paired = true, tasks = [{ id: 'A-1', status: 'running', title: 'One' }] as Any[], log = [] as Any[] } = {}) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-discord-')));
-  temps.push(root);
-  const folder = path.join(root, 'q');
-  fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, 'times.jsonl'), log.map((r) => `${JSON.stringify(r)}\n`).join(''));
-  const dir = path.join(root, '.ravenseat', 'hooks', 'discord');
-  fs.cpSync(path.join(HC.SAMPLE_DIR, 'discord'), dir, { recursive: true });
-  const may = ['owner-answer'];
-  const entry = { plugin: 'discord', cmd: ['node', '.ravenseat/hooks/discord/index.mjs'], timeoutSec: 45, required: false, may };
-  const hooks = Object.fromEntries(manifest.events.map((e: string) => [e, [entry]]));
-  const p: Any = { root, folder, dir, now: START, env: { DISCORD_BOT_TOKEN: TOKEN, DISCORD_USER_ID: OWNER }, ran: [], outs: [], errs: [], batches: [], queue: { tasks, question: {}, resolved: [], resolutions: {} } };
-  const discord = fakeDiscord(p);
-  p.discord = discord;
-  /** The queue command of a message, done on the queue in memory. */
-  const command = (args: string[]) => {
-    p.ran.push(args);
-    if (p.commandFails) return { status: 1 };
-    const [, id, how, value] = args;
-    p.answer(id, how === '--choice' ? (p.queue.question[id].choices[Number(value) - 1] ?? p.queue.question[id].recommendation) : value.trim());
-    return { status: 0 };
-  };
-  p.ask = (id: string, more: Any = {}) => (p.queue.question[id] = { text: `The text of ${id}?`, choices: ['Blue', 'Red'], recommendation: 'Red', track: 'A-1', ...more });
-  p.answer = (id: string, answer: string) => {
-    p.queue.resolved.push(id);
-    p.queue.resolutions[id] = { answer, by: 'owner' };
-  };
-  const readQueue = () => ({ queue: structuredClone(p.queue), plans: null, mark: crypto.createHash('sha1').update(JSON.stringify(p.queue)).digest('hex') });
-  p.apply = (out: Any) => IB.apply({ name: 'discord', plugin: 'discord', may }, { list: out.inbox, cursor: out.cursor }, { root, folder, now: () => p.now, queueOf: () => p.queue, runOne: command, log: (r: Any) => UH.appendLog(folder, r) });
-  p.plugin = (batch: Any, more: Any = {}) => DC.run(batch, { env: p.env, dir, send: discord.send, now: () => p.now, sleep: async (ms: number) => void (p.now += ms), ...more });
-  /** The plugin's run, as the reader starts it: with its answer taken by the inbox. */
-  p.run = async (batch: Any) => {
-    const r = await p.plugin(batch);
-    p.batches.push({ at: p.now, n: batch.events.length, code: r.code });
-    if (r.out) p.outs.push(r.out);
-    if (r.err) p.errs.push(r.err);
-    if (r.out && !p.lose) p.apply(r.out);
-    return { exit: r.code, timedOut: false, durationSec: 0, tail: r.err ? [r.err] : [], refused: null, stdout: '' };
-  };
-  p.makePump = () => PP.makePump({ root, folder, log: path.join(folder, 'times.jsonl'), hooks: () => hooks, now: () => p.now, readQueue, runOne: (_w: Any, batch: Any) => p.run(batch) });
-  p.pump = p.makePump();
-  /** Looks as the reader does, for `ms`. A longer time goes in longer steps, at most one poll, so the test is quick. */
-  p.look = async (ms = MIN) => {
-    const step = ms > 2 * MIN ? 15_000 : ms >= MIN ? 5_000 : PP.LOOK_MS;
-    for (const end = p.now + ms; p.now < end; ) {
-      p.now += step;
-      expect(p.pump.tick()).toBeNull();
-      await p.pump.settle();
-    }
-  };
-  p.rows = () => (fs.existsSync(path.join(folder, UH.LOG_FILE)) ? fs.readFileSync(path.join(folder, UH.LOG_FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  p.said = () => p.rows().filter((r: Any) => r.event === 'events' && r.stderr).map((r: Any) => r.stderr);
-  p.stateFile = path.join(root, '.ravenseat', 'discord', 'state.json');
-  p.state = () => JSON.parse(fs.readFileSync(p.stateFile, 'utf8'));
-  p.put = (more: Any) => fs.writeFileSync(p.stateFile, JSON.stringify({ ...p.state(), ...more }));
-  p.pair = async (user = OWNER) => {
-    const { code } = IB.pair(folder, 'discord', { now: p.now });
-    discord.write(code, { user });
-    await p.look();
-  };
-  await p.look(30_000);
-  if (paired) await p.pair();
-  return p;
-}
+memoryFiles();
+const project = (o?: Any) =>
+  chatProject({ name: 'discord', plugin: DC, service: (p) => (p.discord = fakeDiscord(p)), env: { DISCORD_BOT_TOKEN: TOKEN, DISCORD_USER_ID: OWNER }, owner: OWNER, say: (p, code, user) => p.discord.write(code, { user }) }, o);
 
 describe('acceptance 1: a reply from the paired id answers the question once; another id is refused and changes nothing', () => {
   it('a number is the choice; the bot says so, and a second reply changes nothing', async () => {
@@ -891,7 +825,6 @@ describe('the failure paths', () => {
 });
 
 describe('acceptance 4: the idle message, and notify-discord beside it', () => {
-  const idle = (n: number) => ({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: { waitingOnOwner: n } });
 
   it('the real entry sends counts only, also before anyone is paired, and touches no state; a failure is one note', async () => {
     const p = await project({ paired: false });
@@ -959,106 +892,16 @@ describe('acceptance 4: the idle message, and notify-discord beside it', () => {
 });
 
 describe('news: proposed, ready for review, a red merge or CI, and idle', () => {
-  const write = (p: Any, row: Any) => fs.appendFileSync(path.join(p.folder, 'times.jsonl'), `${JSON.stringify({ time: new Date(p.now).toISOString(), ...row })}\n`);
-  const set = (p: Any, id: string, status: string) => void (p.queue.tasks.find((x: Any) => x.id === id).status = status);
-  /** What the bot wrote since the last call. */
-  const news = (p: Any) => {
-    const all = p.discord.find('').map((m: Any) => m.content);
-    const fresh = all.slice(p.told ?? 0);
-    p.told = all.length;
-    return fresh;
-  };
-  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `A-${i + 1}`, status: 'running', title: `Task ${i + 1}` }));
-
-  it('each is one short line, and a start, a step or a finished review says nothing', async () => {
-    const p = await project({ tasks: [{ id: 'A-1', status: 'waiting', title: 'Fix\nthe *login*' }] });
-    news(p);
-    set(p, 'A-1', 'running');
-    await p.look();
-    expect(news(p)).toEqual([]);
-    set(p, 'A-1', 'review');
-    await p.look();
-    expect(news(p)).toEqual(['Ready for review: A-1 Fix the \\*login\\*']);
-    write(p, { event: 'merge-gate-red', task: 'A-1' });
-    await p.look();
-    expect(news(p)).toEqual(['Merge is red: A-1 Fix the \\*login\\*']);
-    write(p, { event: 'batch-culprit', task: 'A-1' });
-    await p.look();
-    expect(news(p)).toEqual(['Merge is red: A-1 Fix the \\*login\\*']);
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', runs: 3, red: 1, task: 'CI-1' });
-    await p.look();
-    expect(news(p)).toEqual(['CI is red. The task that fixes it: CI-1']);
-    for (const verdict of ['green', 'infra', 'none', 'timeout']) write(p, { event: 'ciWatch', sha: 'abd', verdict });
-    set(p, 'A-1', 'done');
-    await p.look();
-    expect(news(p)).toEqual([]);
-    expect(await p.plugin({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: { waitingOnOwner: 1 } })).toMatchObject({ code: 0 });
-    expect(news(p)).toEqual(['Ravenseat: the queue is idle, nothing active or startable. 1 question waits on you.']);
-  });
-
-  it('a proposed task is told with its title and that it is approved on the board; one decided before it was sent is not', async () => {
-    const p = await project();
-    news(p);
-    p.queue.tasks.push({ id: 'B-1', status: 'proposed', title: 'A new page' });
-    await p.look();
-    expect(news(p)).toEqual(['Proposed: B-1 A new page (approve it on the board)']);
-    p.discord.fail = 'down';
-    p.queue.tasks.push({ id: 'B-2', status: 'proposed', title: 'Another' });
-    await p.look();
-    set(p, 'B-2', 'waiting');
-    await p.look();
-    p.discord.fail = null;
-    await p.look(6 * MIN);
-    expect(news(p)).toEqual([]);
-  });
-
-  it('several in one look are one message, and a restart or the same events again tell nothing twice', async () => {
-    const p = await project({ tasks: many(3) });
-    const batches: Any[] = [];
-    const { run } = p;
-    p.run = (b: Any) => (b.events.length && batches.push(b), run(b));
-    news(p);
-    for (const id of ['A-1', 'A-2']) set(p, id, 'review');
-    write(p, { event: 'merge-gate-red', task: 'A-3' });
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' });
-    await p.look();
-    const [text, ...more] = news(p);
-    expect(more).toEqual([]);
-    expect(text.split('\n').sort()).toEqual(['CI is red. The task that fixes it: CI-1', 'Merge is red: A-3', 'Ready for review: A-1 Task 1', 'Ready for review: A-2 Task 2']);
-    p.pump = p.makePump();
-    await p.look();
-    expect(batches.length).toBeGreaterThan(0);
-    for (const b of [...batches]) await run(b); // it was stopped before its position was saved
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }); // the same commit was watched again
-    await p.look();
-    expect(news(p)).toEqual([]);
-  });
-
-  it('after a long time without an answer it is one message with counts, without what is no longer true', async () => {
-    const p = await project({ tasks: many(9) });
-    news(p);
-    p.discord.fail = 'down';
-    for (let i = 1; i <= 9; i += 1) {
-      set(p, `A-${i}`, 'review');
-      await p.look();
-    }
-    write(p, { event: 'merge-gate-red', task: 'A-1' });
-    p.queue.tasks.push({ id: 'B-1', status: 'proposed', title: 'A new page' });
-    set(p, 'A-9', 'running');
-    await p.look();
-    p.discord.fail = null;
-    await p.look(10 * MIN);
-    expect(news(p)).toEqual(['News from the queue: 8 tasks are ready for review, 1 merge is red, 1 task is proposed (approve it on the board). See the board.']);
-  });
+  const news = newsCases({ name: 'discord', project, texts: (p) => p.discord.find('').map((m: Any) => m.content), title: ['Fix\nthe *login*', 'Fix the \\*login\\*'], proposes: true });
 
   it('news that is added after a try with a lost answer is not dropped as the same message', async () => {
-    const p = await project({ tasks: many(2) });
+    const p = await project({ tasks: ['A-1', 'A-2'].map((id) => ({ id, status: 'running', title: id })) });
     p.discord.lost = true;
-    set(p, 'A-1', 'review');
+    p.set('A-1', 'review');
     await p.look(20_000);
     expect(p.discord.find('Ready for review: A-1')).toHaveLength(1);
     p.discord.lost = false;
-    set(p, 'A-2', 'review');
+    p.set('A-2', 'review');
     await p.look(2 * MIN);
     expect(p.discord.find('Ready for review: A-2')).toHaveLength(1);
   });
@@ -1066,24 +909,9 @@ describe('news: proposed, ready for review, a red merge or CI, and idle', () => 
   it('news Discord does not take is named in the log as news', async () => {
     const p = await project();
     p.discord.fail = (_route: string, args: Any) => (args.content?.startsWith('Ready') ? { status: 400, body: { code: 200000 } } : null);
-    set(p, 'A-1', 'review');
+    p.set('A-1', 'review');
     await p.look(3 * MIN);
     expect(p.said()).toContain(DC.LINES.news('200000'));
-  });
-
-  it('nothing is told of what happened before the plugin was on, or before you paired', async () => {
-    const time = new Date(START - MIN).toISOString();
-    const p = await project({ paired: false, tasks: [{ id: 'A-1', status: 'review', title: 'One' }, { id: 'A-2', status: 'running', title: 'Two' }, { id: 'B-1', status: 'proposed', title: 'New' }], log: [{ time, event: 'merge-gate-red', task: 'A-1' }, { time, event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }] });
-    set(p, 'A-2', 'review');
-    await p.look();
-    await p.pair();
-    await p.look();
-    expect(p.discord.messages.filter((m: Any) => /is red|Ready|News|Proposed/.test(m.content))).toEqual([]);
-    set(p, 'A-2', 'running');
-    await p.look();
-    set(p, 'A-2', 'review');
-    await p.look();
-    expect(p.discord.find('Ready for review').map((m: Any) => m.content)).toEqual(['Ready for review: A-2 Two']);
   });
 
   it('a state file from the version before still counts, and five long lines stay under the limit of a message', async () => {
@@ -1091,7 +919,7 @@ describe('news: proposed, ready for review, a red merge or CI, and idle', () => 
     news(p);
     const { seen: _seen, titles: _titles, ...old } = p.state();
     fs.writeFileSync(p.stateFile, JSON.stringify(old));
-    set(p, 'A-1', 'review');
+    p.set('A-1', 'review');
     await p.look();
     expect(news(p)).toEqual(['Ready for review: A-1 One']);
     const text = DC.newsText(Array.from({ length: 5 }, () => ({ kind: 'proposed', id: 'x'.repeat(200), title: '*'.repeat(200) })));

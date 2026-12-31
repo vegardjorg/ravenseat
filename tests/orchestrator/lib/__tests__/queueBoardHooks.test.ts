@@ -142,17 +142,18 @@ describe('enable then disable round trip', () => {
 
 describe('env shown as set or not set, never the value', () => {
   it('reads the variable names from the shipped samples', () => {
-    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'ntfy-owner-needed.mjs'), 'utf8'))).toEqual(['NTFY_TOPIC']);
+    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'notify-discord.mjs'), 'utf8'))).toEqual(['DISCORD_WEBHOOK_URL']);
     expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'slack-queue-idle.mjs'), 'utf8'))).toEqual(['SLACK_WEBHOOK_URL']);
-    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'diff-hygiene.mjs'), 'utf8'))).toEqual([]);
+    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'diff-hygiene.mjs'), 'utf8'))).toEqual(['DIFF_HYGIENE_IGNORE']);
+    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'commitlint.mjs'), 'utf8'))).toEqual([]);
   });
 
   it('sends { name, set } only; the value is nowhere in the answer', () => {
     const p = project();
     const secret = 'fake-https://hooks.example/T000/B000/XXXX';
-    const r = hooksList({ ...p, env: { SLACK_WEBHOOK_URL: secret, NTFY_TOPIC: '' } });
+    const r = hooksList({ ...p, env: { SLACK_WEBHOOK_URL: secret, DISCORD_WEBHOOK_URL: '' } });
     expect(r.samples.find((s: Sample) => s.name === 'slack-queue-idle').env).toEqual([{ name: 'SLACK_WEBHOOK_URL', set: true }]);
-    expect(r.samples.find((s: Sample) => s.name === 'ntfy-owner-needed').env).toEqual([{ name: 'NTFY_TOPIC', set: false }]);
+    expect(r.samples.find((s: Sample) => s.name === 'notify-discord').env).toEqual([{ name: 'DISCORD_WEBHOOK_URL', set: false }]);
     expect(JSON.stringify(r)).not.toContain(secret);
     expect(JSON.stringify(V.hooksView(r))).not.toContain(secret);
   });

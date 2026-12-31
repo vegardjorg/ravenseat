@@ -1,9 +1,9 @@
-// page-shots: a sample user hook for before.merge (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
+// page-shots 1.1.0: a sample user hook for before.merge (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
 //
 // Takes a picture of the pages you name before and after a task, when the task changed UI files. Before = the commit the task
 // started from, after = the last commit of its branch. The pictures land in the task's report folder, in page-shots/, as
-// <page>-<width>-before.png and -after.png, and the note says where. It installs nothing, and it never stops a merge: what
-// is missing or went wrong is a note.
+// <page>-<width>-before.png and -after.png, with an index.html that shows them side by side. The note has its path: open it in
+// your browser. It installs nothing, and it never stops a merge: what is missing or went wrong is a note.
 //   PAGE_SHOTS_PAGES    the addresses, with spaces or commas between: http://localhost:3000/ http://localhost:3000/cart
 //   PAGE_SHOTS_START    the command that starts your app on that port, such as: npm run dev
 //   PAGE_SHOTS_WIDTHS   the widths in pixels (default 1440), such as 1440,390
@@ -550,12 +550,15 @@ export async function shoot({ playwright, pages, widths, dir, side, file }) {
   fs.writeFileSync(file, JSON.stringify({ shots }));
 }
 
-/** Starts the guard, detached so that it outlives this hook, and gives its answer. */
+/**
+ * Starts the guard and gives its answer. It is started by a process that ends at once (--start), and detached: a stopped hook can be
+ * ended with every process below it (taskkill /T), and the guard must live on then to clean up. It ends by itself right after.
+ */
 function runGuarded(job, env) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [SELF, '--guard', JSON.stringify(job)], { env, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(process.execPath, [SELF, '--start', JSON.stringify(job)], { env, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore', 'pipe'] });
     let out = '';
-    child.stdin.on('error', () => {}); // the guard ended first; its answer, or none, is read below
+    child.stdio[3].on('error', () => {}); // the guard's stdin, closed when this hook ends. Not child.stdin: Node closes that when the starter ends
     child.stdout.on('data', (d) => (out += d));
     child.on('error', (e) => resolve({ error: e.message }));
     child.on('close', () => {
@@ -570,13 +573,15 @@ function runGuarded(job, env) {
 
 // ---- The hook -----------------------------------------------------------------------------------------------------
 
-/** What to say about pages without a picture on one side, or ''. */
+/** Of a before picture: the page was not there yet. */
+const isNew = (shot) => [404, 410].includes(shot.status);
+
+/** What to say about pages without a picture on one side: a list of sentences. */
 function gaps(shots, side) {
   const missing = shots.filter((s) => !s.file);
   const pages = (list, text = () => '') => [...new Set(list.map((s) => `${line(s.page, 40)}${text(s)}`))].join(', ');
-  const isNew = (s) => side === 'before' && [404, 410].includes(s.status);
-  const fresh = missing.filter(isNew);
-  const rest = missing.filter((s) => !isNew(s));
+  const fresh = missing.filter((s) => side === 'before' && isNew(s));
+  const rest = missing.filter((s) => !fresh.includes(s));
   return [
     ...(fresh.length ? [`Only an after picture, the page is new: ${pages(fresh)}`] : []),
     ...(rest.length ? [`${side === 'after' ? 'After' : 'Before'}: ${pages(rest, (s) => ` ${s.status ? `answers ${s.status}` : s.error}`)}`] : []),
@@ -597,8 +602,56 @@ function leftTexts(left = []) {
   ];
 }
 
-/** The note for a finished run. Moves its pictures from temp to out. */
-function answerFor(r, { temp, out, limitSec }) {
+const escapeHtml = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => `&#${c.codePointAt(0)};`);
+
+const STYLE = `:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+body { margin: 1.5rem; background: Canvas; color: CanvasText; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
+figure { margin: 0; }
+figcaption { font-weight: 600; }
+img { max-width: 100%; border: 1px solid GrayText; }`;
+
+/**
+ * The page that shows each page and width with before to the left and after to the right. It loads only the pictures beside
+ * it, so it works from disk. said: the sentences of the note about what has no picture.
+ */
+export function indexHtml({ id, after, before, down, said = [] }) {
+  const why = (shot, side) => {
+    if (!shot) return side === 'before' && down ? `the app ${down}` : 'not taken';
+    if (side === 'before' && isNew(shot)) return 'the page is new';
+    return shot.status ? `the page answers ${shot.status}` : shot.error;
+  };
+  const figure = (shot, side, name) => {
+    const src = escapeHtml(shot?.file);
+    const body = shot?.file ? `<a href="${src}"><img src="${src}" alt="${escapeHtml(`${name}, ${side}`)}"></a>` : `<p>No picture: ${escapeHtml(why(shot, side))}</p>`;
+    return `<figure><figcaption>${side === 'before' ? 'Before' : 'After'}</figcaption>${body}</figure>`;
+  };
+  const pairs = after.map((shot) => {
+    const name = `${shot.page} at ${shot.width} px`;
+    const old = before.find((s) => s.page === shot.page && s.width === shot.width);
+    return `<section>\n<h2>${escapeHtml(name)}</h2>\n<div class="pair">${figure(old, 'before', name)}${figure(shot, 'after', name)}</div>\n</section>`;
+  });
+  const title = `${escapeHtml(id)}: before and after`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>${title}</title>
+<style>
+${STYLE}
+</style>
+</head>
+<body>
+<h1>${title}</h1>
+${said.length ? `<ul>${said.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>\n` : ''}${pairs.join('\n')}
+</body>
+</html>
+`;
+}
+
+/** The note for a finished run. Moves its pictures from temp to out, and writes the page that shows them. */
+function answerFor(r, { id, temp, out, limitSec }) {
   const first = [
     ...(r.alive?.length ? [`end process ${r.alive.join(', ')} yourself, it could not be stopped`] : []),
     ...leftTexts(r.left),
@@ -615,9 +668,12 @@ function answerFor(r, { temp, out, limitSec }) {
   const files = [...r.after.shots, ...before].filter((s) => s.file).map((s) => s.file);
   if (files.length) fs.mkdirSync(out, { recursive: true });
   for (const f of files) fs.copyFileSync(path.join(temp, f), path.join(out, f));
-  const count = files.length ? `${files.length} picture${files.length === 1 ? '' : 's'} in ${out}` : 'no pictures';
-  const noBefore = r.before?.shots ? [] : [`No before pictures: on the base commit the app ${r.before?.down ?? 'gave no result'}`];
-  return say(count, ...gaps(r.after.shots, 'after'), ...gaps(before, 'before'), ...noBefore);
+  const down = r.before?.shots ? null : r.before?.down ?? 'gave no result';
+  const said = [...gaps(r.after.shots, 'after'), ...gaps(before, 'before'), ...(down ? [`No before pictures: on the base commit the app ${down}`] : [])];
+  if (!files.length) return say('no pictures', ...said);
+  const page = path.join(out, 'index.html');
+  fs.writeFileSync(page, indexHtml({ id, after: r.after.shots, before, down, said }));
+  return say(`${files.length} picture${files.length === 1 ? '' : 's'} in ${page}`, ...said);
 }
 
 const gitText = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
@@ -690,7 +746,7 @@ export async function run({ input, env = process.env, git = gitText, exec = runG
     };
     const r = await exec(job, runEnv);
     keepTemp = Boolean(r.left?.length);
-    return note(answerFor(r, { temp, out, limitSec }));
+    return note(answerFor(r, { id: e.task.id, temp, out, limitSec }));
   } catch (err) {
     return none(line(err?.message ?? err));
   } finally {
@@ -704,6 +760,7 @@ export async function run({ input, env = process.env, git = gitText, exec = runG
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   if (process.argv[2] === '--guard') guard(JSON.parse(process.argv[3]));
+  else if (process.argv[2] === '--start') spawn(process.execPath, [SELF, '--guard', process.argv[3]], { detached: true, windowsHide: true, stdio: [3, 'inherit', 'ignore'] }).unref();
   else if (process.argv[2] === '--shoot') await shoot(JSON.parse(process.argv[3]));
   else {
     let input = '';

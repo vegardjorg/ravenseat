@@ -43,7 +43,7 @@ Only on the owner's word, never to hold tasks back on your own judgment.
 4. **The mission:** `ravenseat trackFile <id> --out <dir>/queue-track.md`, `ravenseat make-queue-common --out
    <dir>/queue-common.md` and `ravenseat make-mission --common <dir>/queue-common.md --track
    <dir>/queue-track.md --head <HEAD>`. `prompt-<id>.md` is binding.
-5. **The work:** shared protocol (ownership, tests red first). Gates as in the mission: `ravenseat gates --precheck`
+5. **The work:** shared protocol (ownership, tests). Gates as in the mission: `ravenseat gates --precheck`
    and the targeted tests in the worktree, never `--quick` or `--full` there (receive runs the quick gate on the
    delivered tip; the full gate runs at merge and before a push). Commit only on `queue/<id>` with
    `git commit -- <files>`.

@@ -20,8 +20,8 @@
 //                                security also for an owned raise-path file, guardFileHit, PROC-GUARD-1)
 //   mustNeverWarning(task, cfg)  add's warning for a guard task without a "must never" criterion (warn only)
 //   queueRunWarning(id, text)   the warning for a mission that asks the track to run a queue itself (add, edit, prompt)
-//   failurePathsCheck(task, text)  add's check that a K, D or D+ mission has a "Failure paths" section with a test per
-//                                line (warn, or errors in refuse mode; TASKQ-MISSION-1); failurePaths(text) reads it
+//   failurePathsCheck(task, text)  add's check that a K, D or D+ mission has a "Failure paths" section
+//                                (warn, or errors in refuse mode; TASKQ-MISSION-1); failurePaths(text) reads it
 //   classFromBlock(body)        the class in a track block ("class D+" in the ## TRACK line, or a CLASS: line)
 //   sectionPointers(text, read)   appends "(line A–B)" after "file.md § N" and "file.md#heading"
 //   readFirstPaths(text, exists)  the existing repo paths a mission names, for the block at its top (readFirstBlock)
@@ -372,29 +372,26 @@ function queueRunWarning(id, text) {
 }
 
 // ---- TASKQ-MISSION-1: the "Failure paths" section of a K, D or D+ mission ----
-// Why: missing failure-path tests were the most common reason review sent a track back (TASKQ-REVIEW-1, report
-// plans/reports/task-failure-patterns-2026-12-18.md, change 2: 64 task-rounds). The section lists each way the change can
-// fail as `<trigger> -> <refusal or result> (test: <file or kind>)`; add only sees that it is there and that each line
-// names a test. Whether the test is at the right level stays mission text and review.
+// Why: a failure path nobody thought of was the most common reason review sent a track back (TASKQ-REVIEW-1). The section
+// lists each way the change can fail as `<trigger> -> <refusal or result>`; add only sees that it is there. It orders no
+// test: the template's "When to write a test" decides that.
 const FAILURE_PATHS_CLASSES = ['K', 'D', 'D+'];
 const FP_HEADING = /^\s*#{1,6}\s+failure[ -]paths\b.*$/i;
 const FP_LABEL = /^\s*(?:\*\*)?failure[ -]paths\b[^:*\n]*(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.*)$/i;
 const FP_END = /^\s*(?:#{1,6}\s|\*\*[^*]+\*\*)/;
 const FP_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
-const FP_TEST = /\(\s*[^()]*\btests?\b[^()]*\)|[\w./\\-]+\.(?:test|spec)\.[cm]?[jt]sx?\b|__tests__[/\\]/i;
-const FP_NONE = /^(?:none|n\/a)\b\s*(?:\(\s*\S[^)]*\)|[:-]\s*\S)/i;
+const FP_BARE_NONE = /^(?:none|n\/a)\W*$/i;
 
 /**
- * The "Failure paths" section of a mission: { found, lines: [{ text, test }], none }. A heading (`## Failure paths`)
- * or a label line (`**Failure paths:** ...`, its own text the first line) starts it; the next heading or bold label
- * ends it. A list item is one line, an indented line after it continues it. `none` = the only line is
- * `none (<why>)` or `n/a: <why>`. Pure.
+ * The "Failure paths" section of a mission: { found, lines }. A heading (`## Failure paths`) or a label line
+ * (`**Failure paths:** ...`, its own text the first line) starts it; the next heading or bold label ends it. A list item
+ * is one line, an indented line after it continues it. Pure.
  * @param {string|null|undefined} text
  */
 function failurePaths(text) {
   const all = typeof text === 'string' ? text.replace(/\r\n/g, '\n').split('\n') : [];
   const at = all.findIndex((l) => FP_HEADING.test(l) || FP_LABEL.test(l));
-  if (at < 0) return { found: false, lines: [], none: false };
+  if (at < 0) return { found: false, lines: [] };
   const items = [];
   const label = FP_HEADING.test(all[at]) ? null : all[at].match(FP_LABEL);
   if (label && label[1].trim()) items.push(label[1].trim());
@@ -406,31 +403,13 @@ function failurePaths(text) {
     else if (/^\s/.test(line) && items.length) items[items.length - 1] += ` ${line.trim()}`;
     else items.push(line.trim());
   }
-  const none = items.length === 1 && FP_NONE.test(items[0]);
-  return { found: true, lines: items.map((t) => ({ text: t, test: FP_TEST.test(t) || none })), none };
-}
-
-/**
- * BONUS-FP-1: the mission without the text `edit --bonus` has just added. The edit joins it to the end after an empty line,
- * where it would be read as part of the last section. It is the newest entry in `task.bonus`; a plugin's is saved on one
- * line with its name in front (lib/pluginActions.js signedText). A text that does not end with it comes back whole. Pure.
- */
-function withoutAddition(task, body) {
-  const line = (s) => String(s ?? '').replace(/[\s\u0085]+/g, ' ').trim();
-  const added = line(Array.isArray(task.bonus) ? task.bonus.at(-1)?.text : '').replace(/^\(from hook:[^)]*\) /, '');
-  if (!added) return body;
-  for (let at = body.lastIndexOf('\n\n'); at > 0; at = body.lastIndexOf('\n\n', at - 1)) {
-    const tail = line(body.slice(at));
-    if (tail === added) return body.slice(0, at);
-    if (tail.length > added.length) break;
-  }
-  return body;
+  return { found: true, lines: items };
 }
 
 /**
  * The findings for add: [] for a U task (or any class outside K, D, D+; no class counts as K), a task with no mission
- * text, or a section with a test per line. `text` is the mission as add read it (a mission file); null falls back to
- * an inline `task.mission`. Pure.
+ * text, or a section that names a path or says why there is none. `text` is the mission as add read it (a mission
+ * file); null falls back to an inline `task.mission`. Pure.
  * @returns {{ rule: 'FP1'|'FP2', detail: string }[]}
  */
 function failurePathsFindings(task, text) {
@@ -439,13 +418,10 @@ function failurePathsFindings(task, text) {
   if (!FAILURE_PATHS_CLASSES.includes(cls)) return [];
   const body = typeof text === 'string' ? text : typeof task.mission === 'string' ? task.mission : null;
   if (body === null || !body.trim()) return [];
-  const own = failurePaths(withoutAddition(task, body));
-  const fp = own.lines.length ? own : failurePaths(body); // the added text may be what brings the section or its lines
+  const fp = failurePaths(body);
   if (!fp.found) return [{ rule: 'FP1', detail: `class ${cls} mission has no "Failure paths" section` }];
-  if (!fp.lines.length) return [{ rule: 'FP2', detail: 'the "Failure paths" section names no failure path' }];
-  const bad = fp.lines.map((l, i) => (l.test ? 0 : i + 1)).filter(Boolean);
-  if (!bad.length) return [];
-  return [{ rule: 'FP2', detail: `"Failure paths" line ${bad.join(', ')} names no test` }];
+  if (fp.lines.every((l) => FP_BARE_NONE.test(l))) return [{ rule: 'FP2', detail: 'the "Failure paths" section names no failure path' }];
+  return [];
 }
 
 /**
@@ -459,7 +435,7 @@ function failurePathsCheck(task, text, { mode = 'warn' } = {}) {
   const findings = failurePathsFindings(task, text);
   if (!findings.length) return { errors: [], lines: [] };
   const what = findings.map((f) => `${f.rule} ${f.detail}`).join('; ');
-  const fix = 'add one line per way the change can fail: `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`';
+  const fix = 'add one line per way the change can fail: `<trigger> -> <refusal or result>`, or `none (<why>)`';
   if (mode === 'refuse') return { errors: [`failure paths: ${what}; ${fix}`], lines: [] };
   return { errors: [], lines: [`WARNING: ${task.id ?? '?'}: ${what}. Before the start, ${fix}. Added anyway.`] };
 }
@@ -1289,7 +1265,7 @@ const FAILURE_CHECK_HEADING = '**Recurring review findings (rank order):**';
 const FAILURE_CHECK = Object.freeze([
   '- [ ] Tests importing your files pass; the caller calls the new code.',
   '- [ ] Lists, help and docs name the change.',
-  '- [ ] Each "Failure paths" line and refusal has a test, one via the real entry.',
+  '- [ ] Each "Failure paths" line is handled in code and named in the report.',
   '- [ ] A failing git, fs or spawn fails closed, never reads as empty.',
   '- [ ] Every site of a changed rule changed; new tests red without it.',
 ]);

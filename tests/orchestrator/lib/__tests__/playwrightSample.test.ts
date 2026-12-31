@@ -4,7 +4,8 @@
 // Locks: (1) without Playwright, its config, its browsers or a worktree it answers a note that names what is missing, also
 // with --block; (2) a failed run is a note with the names, and a block only with --block; (3) enable gives it a time limit
 // above its own, and leaves an entry that is there alone; (4) the tests get the environment of a gate command (lib/gateEnv.js),
-// and the copy of its rules in the sample is the same text; (5) the answer says when the worktree has uncommitted changes.
+// and the copy of its rules in the sample is the same text; (5) the answer says when the worktree has uncommitted changes;
+// (6) each failed test has the first line of its error, and the report is saved where the note says.
 // No process starts here. The real hook, and that a stopped run leaves nothing running, are in hookMergeSpawn.test.ts (E2E).
 // Playwright itself is not installed: what it writes is in fixtures/playwright-report-*.json, from a run of 1.66.1.
 // =============================================================
@@ -49,7 +50,7 @@ const reportOf = (failed: [string, string][], more: Any = {}) => ({
   ...more,
 });
 /** The hook on a worktree, with a stand-in for the run that writes `report` and answers `result`. */
-async function hook(dir: string, { report = null, result = {}, block = false, env = {}, status = () => '', gits = [] }: Any = {}) {
+async function hook(dir: string, { report = null, result = {}, block = false, env = {}, status = () => '', gits = [], root = '/project' }: Any = {}) {
   const jobs: Any[] = [];
   const exec = async (job: Any, runEnv: Any) => {
     jobs.push({ job, env: runEnv });
@@ -57,7 +58,7 @@ async function hook(dir: string, { report = null, result = {}, block = false, en
     return { code: 0, timedOut: false, alive: null, tail: '', ...result };
   };
   const git = (args: string[], cwd: string, gitEnv?: Any) => (gits.push({ args, cwd, env: gitEnv }), args.includes('status') ? status(cwd, jobs.length) : listing(dir));
-  const answer = await PC.run({ input: JSON.stringify(payload()), block, env, git, exec });
+  const answer = await PC.run({ input: JSON.stringify(payload(root)), block, env, git, exec });
   return { answer, jobs };
 }
 
@@ -154,8 +155,10 @@ describe('the reports of a real Playwright', () => {
   });
 
   it('failed tests and a file that cannot load block with --block, and are a note without', async () => {
-    const failed = 'playwright-check: 3 failed (1 for lack of a browser): needs-browser.spec.js:3 opens a page (no-browser); sample.spec.js:7 fails (no-browser); sample.spec.js:22 nested fails (no-browser)';
-    expect(await both(real('mixed'))).toEqual([{ note: failed }, { block: failed }]);
+    const [asNote, asBlock] = await both(real('mixed'));
+    expect(asBlock).toEqual({ block: asNote.note });
+    expect(asNote.note).toMatch(/^playwright-check: 3 failed \(1 for lack of a browser\): needs-browser\.spec\.js:3 opens a page .*: browserType\.launch: Exec.*; sample\.spec\.js:7 fails \(no-browser\): expect\(received\)\.toBe\(expected\).*; sample\.spec\.js:22 nested fails .*: /);
+    expect(asNote.note).not.toContain('Expected: 3'); // the second line
     const [note, block] = await both(real('broken'));
     expect(note.note).toMatch(/^playwright-check: the run failed \(exit 1\): Error: Cannot find module '\.\/does-not-exist'/);
     expect(block).toEqual({ block: note.note });
@@ -259,12 +262,55 @@ describe('the environment of the tests', () => {
 describe('the result of a run', () => {
   it('a failed test: the names in a note, and a block only with --block', async () => {
     const o = { report: reportOf([['shows the cart', 'expected 1'], ['pays', 'expected 2']]), result: { code: 1 } };
-    const text = 'playwright-check: 2 failed: e2e/a.spec.ts:1 shows the cart (chromium); e2e/a.spec.ts:2 pays (chromium)';
+    const text = 'playwright-check: 2 failed: e2e/a.spec.ts:1 shows the cart (chromium): expected 1; e2e/a.spec.ts:2 pays (chromium): expected 2';
     expect((await hook(installed(), o)).answer).toEqual({ note: text });
     expect((await hook(installed(), { ...o, block: true })).answer).toEqual({ block: text });
     const many = await hook(installed(), { ...o, report: reportOf(Array.from({ length: 9 }, (_, i) => [`${i} ${'long '.repeat(40)}`, 'x'])) });
-    expect(many.answer.note).toMatch(/^playwright-check: 9 failed: .* and 5 more$/);
+    expect(many.answer.note).toMatch(/^playwright-check: 9 failed: .* and 4 more$/);
     expect(many.answer.note.length).toBeLessThanOrEqual(UH.NOTE_MAX);
+  });
+
+  it('the first line of the error of each of five failed tests is named: cleaned, cut, and without the query of an address', () => {
+    const esc = String.fromCharCode(27);
+    const messages = [`Error: ${esc}[31mfirst${esc}[39m\nsecond line`, '\n\n  TypeError: x is no function', 'page.goto: failed at http://me:fake-1@a:1/x?token=fake-2 now', 'Error: ', 'long '.repeat(200)];
+    const text: string = PC.answerFor({ code: 1, report: reportOf(messages.map((m) => ['t', m])), limitSec: 300 }).note;
+    const parts = text.replace('playwright-check: 5 failed: ', '').split('; ').map((p) => p.replace(/^e2e\/a\.spec\.ts:\d t[^:]*: /, ''));
+    expect(parts.slice(0, 2)).toEqual(['first', 'TypeError: x is no function']);
+    expect(parts[2]).toMatch(/^page\.goto: failed at http/);
+    expect(parts[4]).toMatch(/^long long/);
+    expect(text).not.toMatch(/second line|fake-/);
+    expect(text.length).toBeLessThanOrEqual(UH.NOTE_MAX);
+  });
+
+  it('the report is saved in the report folder of the task, its path is whole in the note, and one of an earlier run goes', async () => {
+    const scratch = worktree();
+    const root = worktree({ 'scripts/.queue/queue.json': JSON.stringify({ tasks: [{ id: 'A-1', scratchpad: scratch }] }) });
+    const file = path.join(scratch, 'A-1', 'playwright-report.json');
+    const report = reportOf(Array.from({ length: 9 }, (_, i) => [`${i} ${'long '.repeat(40)}`, 'why '.repeat(90)]), { config: { webServer: { command: 'npm start', env: { KEY: 'fake-1' } } } });
+    const { answer } = await hook(installed(), { root, report, result: { code: 1 }, block: true });
+    expect(answer.block.endsWith(`. Report: ${file}`)).toBe(true);
+    expect(answer.block.length).toBeLessThanOrEqual(UH.NOTE_MAX);
+    expect(answer.block).toMatch(/: why why/);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ...report, config: { webServer: { command: 'npm start' } } });
+    expect((await hook(installed(), { root, report: reportOf([]) })).answer.note).toBe(`playwright-check: 2 passed, 1 skipped. Report: ${file}`);
+    expect((await hook(installed(), { root, result: { timedOut: true } })).answer.note).not.toContain('Report:');
+    expect(fs.existsSync(file)).toBe(false);
+    fs.mkdirSync(file); // it cannot be written there: the result still stands
+    expect((await hook(installed(), { root, report: reportOf([]) })).answer.note).toBe('playwright-check: 2 passed, 1 skipped. The report could not be saved');
+  });
+
+  it('the value of a variable that PLAYWRIGHT_CHECK_ENV let through is in neither the saved report nor the answer', async () => {
+    const scratch = worktree();
+    const root = worktree({ 'scripts/.queue/queue.json': JSON.stringify({ tasks: [{ id: 'A-1', scratchpad: scratch }] }) });
+    const env = { PLAYWRIGHT_CHECK_ENV: 'db_password,EMPTY,TINY', DB_PASSWORD: 'fake-a&b', EMPTY: '', TINY: '1' };
+    const report = reportOf([['logs in', 'no user fake-a&b']], { config: { webServer: { command: 'serve --key fake-a&b' } }, out: [{ text: 'GET /?p=fake-a%26b' }] });
+    const { answer } = await hook(installed(), { root, report, env, result: { code: 1 } });
+    expect(answer.note).toContain('1 failed: e2e/a.spec.ts:1 logs in (chromium): no user ***');
+    const saved = fs.readFileSync(path.join(scratch, 'A-1', 'playwright-report.json'), 'utf8');
+    expect(saved).not.toContain('fake-');
+    expect(JSON.parse(saved)).toMatchObject({ config: { webServer: { command: 'serve --key ***' } }, out: [{ text: 'GET /?p=***' }], stats: { unexpected: 1 } });
+    const broken = await hook(installed(), { root, env, result: { code: 1, tail: 'cannot reach fake-a&b' } });
+    expect(broken.answer.note).toBe('playwright-check: the run failed (exit 1): cannot reach ***');
   });
 
   it('a run that breaks before a test never reads as passed', async () => {
@@ -291,8 +337,8 @@ describe('the result of a run', () => {
     const text = 'playwright-check: the worktree has uncommitted changes, not in the merge. ';
     const failed = { report: reportOf([['pays', 'expected 2']]), result: { code: 1 }, status };
     for (const block of [false, true]) expect((await hook(dir, { report: reportOf([]), status, block })).answer).toEqual({ note: `${text}2 passed, 1 skipped` });
-    expect((await hook(dir, failed)).answer).toEqual({ note: `${text}1 failed: e2e/a.spec.ts:1 pays (chromium)` });
-    expect((await hook(dir, { ...failed, block: true })).answer).toEqual({ block: `${text}1 failed: e2e/a.spec.ts:1 pays (chromium)` });
+    expect((await hook(dir, failed)).answer).toEqual({ note: `${text}1 failed: e2e/a.spec.ts:1 pays (chromium): expected 2` });
+    expect((await hook(dir, { ...failed, block: true })).answer).toEqual({ block: `${text}1 failed: e2e/a.spec.ts:1 pays (chromium): expected 2` });
     expect(asked).toEqual(Array(4).fill([dir, 0]));
   });
 

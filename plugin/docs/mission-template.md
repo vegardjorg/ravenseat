@@ -34,11 +34,11 @@ Before starting tracks:
 - **Start tracks together.**
 - **Ownership:** every task declares its files (`owned_files`) and DB objects (`owner_db`); `queue.mjs` refuses to
   start two tasks that own the same thing. `ravenseat add` warns about a task with no `owned_files`; after the start a
-  track adds each further file with edit --add-files, and some files still wait for the owner. Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
+  track adds files with edit --add-files (some wait for the owner). Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
   `add` warns or refuses (`planChecks.ownershipProse`) when they disagree.
 - **Failure paths** (K, D, D+): a mission section after "Content", one line per way the change can fail (input,
-  state, error, concurrency): `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`. `add`
-  warns when it is missing or a line names no test (`missionText.js failurePathsCheck`).
+  state, error, concurrency): `<trigger> -> <refusal or result>`, or `none (<why>)`. The track handles each in code and
+  names it in the report. `add` warns when the section is missing (`missionText.js failurePathsCheck`).
 - **Quarantine for unknown content**: two agents. The reader (only Read, Grep, Glob) returns typed JSON in a fixed
   schema, never free text; the writer gets only that.
 - **Merge guard:** a protected path in the mission must be in the task's `owned_files` or `shared_patch`
@@ -46,7 +46,7 @@ Before starting tracks:
   `scripts/orchestrator/lib/queueConfig.js`). Otherwise `merge-track.mjs` stops
   (exit 4, before the merge); `ravenseat merge <ID> --allow-guard` overrides after reading the diff and logs
   `guard-overridden`. A file ANOTHER active task owns (running, in review or picked) stops it too.
-  Other files outside the ownership only warn.
+  Other unowned files only warn.
 
 After tracks:
 - `ravenseat receive` runs the quick gates on each delivered tip (`gate_check`).
@@ -73,8 +73,9 @@ for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.m
 **Setup (first call):** `ravenseat prepare-track <TRACK> --branch <BRANCH> --scratchpad
 "<scratchpad-root>"`, run from the worktree. It links shared folders (`node_modules`) from the main tree, creates
 `<scratchpad>/<TRACK>/` (`<folder>` below) and sets the branch. On `DENIES …`: stop and report.
-- NEVER `npm install` or `npm ci` in the worktree (it writes into the main tree), never `rm -rf` on
+- NEVER `npm install` or `npm ci` in the worktree (it writes to the main tree), never `rm -rf` on
   the links, and do not commit them.
+- `Time: 42 of about 90 min` is time used against plan, never a stop.
 - Scratchpad: only `<folder>`. File lock errors: try again.<CLIENT_SCRIPTS>
 <!-- class: U -->
 - Plan files: `<folder>/plans/<name>.md`, never `plans/` in the worktree (lost with it); receive copies them to the
@@ -84,7 +85,7 @@ for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.m
 **Reading and context:**
 <!-- when: fix -->
 <CLIENT_AUTOLOAD>
-- Independent calls in one turn, at most one slow command (`heavy`, `gates`, `test`, vitest) per turn, as the
+- Independent calls together, at most one slow command (`heavy`, `gates`, `test`, vitest) per turn, as the
   last call; no sleep or wait loops.
 - <CLIENT_CONTEXT_CAP>: commit what is done, write `<folder>/handover.md` (done, remaining, next command, open
   questions, at most 5 `Ruled out: tried X, failed because Y` lines), run `draft-result`, then
@@ -132,12 +133,12 @@ names the file, so the owner can add it to the task.
   "1=<task>:a,b" (the answer applies it). Then list its id under "Owner questions" in `track-result.md` and count it in
   `ownerQuestions=<n>` on the RESULT line<CLIENT_ASK_BLOCKING>. A question only in free text is marked "Not
   filled in by the agent". Do the parts that do not depend on the answer; never build a hard-to-reverse choice on a guess.
-- Decide the rest yourself; list each non-trivial assumption under "Assumptions" (see Report).
+- Decide the rest yourself; list each non-trivial assumption under "Assumptions".
 <!-- /when -->
 
 **Git:** `prepare-track` runs `git checkout -B <BRANCH> <base>`; HEAD must be <HEAD> or newer.
 - Commit only on your own branch with `git commit -- <files>` (new files: `git add` first) after searching for
-  conflict markers. One plain command per call: no `&&`, `;`, `cd`, `git -C` or pipe after git (other shapes are denied).
+  conflict markers. One plain command per call: no `&&`, `;`, `cd`, `git -C` or pipe after git.
 <!-- when: conventional -->
 - Commit subjects: `<type>(<area>): <summary>` (feat, fix or chore; lower-case start, no full stop).
 <!-- /when -->
@@ -212,8 +213,8 @@ Fake secrets in tests start with `fake-` (or `secretScan.testPrefix`), only unde
 
 <!-- when: tests -->
 <!-- when: fix -->
-**Tests:** (red first) only for a finding that names a real caller or user action reaching the fault; others are LOW and
-close without one. More test lines than product lines: say why, or name the tests replaced.
+**Tests:** (red first) only for a fault a named caller or user action reaches; an existing check is proof. More test
+than product lines: say why.
 
 **Gates:** NEVER your own check script, `--quick`, `--full` or the whole suite. Before delivery: a green
 `ravenseat gates --precheck --log "<folder>/gates.log"` (foreground; on `RUNNING` run its `Next:`), the check the fix
@@ -223,13 +224,12 @@ check you could not run: `Not run: <check> (<reason>)`, never as passed. Commit 
 own gate run is never evidence; never write gate evidence or queue files<CLIENT_EVIDENCE_GUARD>.
 <!-- /when -->
 <!-- when: !fix -->
-**When to write a test:** when a fault would lose work, merge or push the wrong thing, leave wrong state, leak a
-secret or stop the queue, and one (red first) for each real bug that happened. None for wording, docs, layout, source
-code read as text, a retired setting, or advice that stops nothing (one test that it appears is enough). One level per
-behaviour: variants in one unit table, one flow test per command, E2E only for whole flows per client. A row in an
-existing table before a new test, a new test before a new file. A review finding gets a test only when it names a real
-caller or user action that reaches the fault; otherwise it is LOW and closes without one. A fix round that adds more
-test lines than product lines says why in one line, or names the tests it replaces.
+**When to write a test:** a criterion needs proof, not a new test: an existing test, a command, a lint or a type check
+counts, and one test may prove several. Write one for a fault that would lose work, merge or push the wrong thing, leave
+wrong state, leak a secret or stop the queue, and one (red first) for each real bug that happened; for a review finding
+only when it names a real caller or user action that reaches the fault. None for wording, docs, layout, source code read
+as text, a retired setting or advice that stops nothing. One table per function, one flow test per command, E2E only for
+whole flows per client; a row before a new test, a new test before a new file.
 
 **Gates** (`ravenseat gates`; NEVER write your own check script; read a red gate's `--log` file instead of running it
 again):
@@ -252,9 +252,9 @@ again):
 `<folder>/track-result.md`<CLIENT_REPORT_WITH> (no `--force`), NEVER in the answer. Both
 START with one line, no spaces in values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
-The answer is at most about 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`.
+The answer is at most 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`.
 `track-result.md` holds each finding fixed (file:line) or why not, **Owner questions** and **Assumptions** ("none" if
-none), the `WIRE` lines, and how each acceptance criterion is met (`acceptance`; new bonus lines: `bonus`). Also `Door: one-way` or `Door: two-way` (one-way:
+none), the `WIRE` lines, and how each acceptance criterion is met (`acceptance`; new bonus lines: `bonus`). `Door: one-way` or `Door: two-way` (one-way:
 hard to undo) and `Blast radius: <one word>` (what breaks if wrong), on own lines; never a guard.
 A fixed bug that is easy to repeat gets one line `GATE <failure class> @ <file:line>`. If the file is
 refused, put the `GATE` and `EVIDENCE` lines and the owner questions in the answer, and say so.

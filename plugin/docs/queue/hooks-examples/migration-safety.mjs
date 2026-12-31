@@ -1,10 +1,11 @@
-// migration-safety 1.1.0: a sample user hook for before.merge (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
+// migration-safety 1.2.0: a sample user hook for before.merge (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
 //
 // Reads the lines the task's branch adds (git diff <base>...<branch>) in .sql files and in migration folders
 // (migrations/, migration/, migrate/, alembic/) and names, as file:line, the ones that destroy data:
 //   SQL      DROP TABLE, DROP COLUMN, TRUNCATE, ALTER TABLE ... DROP <column>, and DELETE FROM without a WHERE
 //   Knex     dropTable, dropColumn        Rails    drop_table, remove_column
 //   Alembic  drop_table, drop_column      Django   DeleteModel, RemoveField
+//   Laravel  dropIfExists, drop, dropColumn, and renameColumn, which keeps the data but breaks code that uses the old name
 // It looks for these words line by line. It does not run or understand the migration, so another way to write it is not
 // found. Comment lines are skipped, and so is the rollback part of a code migration (down, downgrade): it does not run on
 // the way forward. DROP CONSTRAINT, INDEX and the like delete no data and give no alarm. A file git shows no text for (such
@@ -34,6 +35,10 @@ const RULES = [
   { label: 'Alembic drop_column', re: /\.\s*drop_column\s*\(/, ext: /\.py$/i },
   { label: 'Django DeleteModel', re: /\bDeleteModel\s*\(/, ext: /\.py$/i },
   { label: 'Django RemoveField', re: /\bRemoveField\s*\(/, ext: /\.py$/i },
+  { label: 'Laravel dropIfExists', re: /(->|::)\s*dropIfExists\s*\(/, ext: /\.php$/i },
+  { label: 'Laravel drop', re: /(->|::)\s*drop\s*\(/, ext: /\.php$/i },
+  { label: 'Laravel dropColumn', re: /(->|::)\s*dropColumns?\s*\(/, ext: /\.php$/i },
+  { label: 'Laravel renameColumn', re: /(->|::)\s*renameColumn\s*\(/, ext: /\.php$/i },
 ];
 /** The start of a rollback: exports.down =, async down(, function down(, down:, dir.down do, def down, def downgrade. */
 const ROLLBACK = /^\s*(((export|const|let|var|public|static|async|function)\s+)*(\w+\.)*down\s*([(=:{]|do\b)|def\s+(self\.)?(down|downgrade)\b)/;
@@ -111,7 +116,7 @@ export function answerFor(diff, { block = false } = {}) {
   const list = (items, max) => `${items.slice(0, max).join(', ')}${items.length > max ? `, and ${items.length - max} more` : ''}`;
   const unread = files.filter((f) => !f.readable).map((f) => f.file);
   const first = `migration-safety: ${unread.length ? `not checked (no readable text): ${list(unread, SHOWN_UNREAD)}. ` : ''}`;
-  if (!found.length) return { note: `${first}nothing found in the added migration lines. It can read SQL, Knex, Rails, Alembic and Django, not their rollbacks` };
+  if (!found.length) return { note: `${first}nothing found in the added migration lines. It can read SQL, Knex, Rails, Alembic, Django and Laravel, not their rollbacks` };
   const text = `${first}${found.length} destructive: ${list(found, SHOWN)}`;
   return block ? { block: text } : { note: text };
 }

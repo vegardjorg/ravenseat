@@ -1064,6 +1064,42 @@ describe('setup.mjs command line --root', () => {
       rmSync(target, { recursive: true, force: true });
     }
   });
+
+  // The rules of the undo are in lib/__tests__/setupUndo.test.ts; this is the command itself, with real git.
+  it('--undo --apply: refused in a worktree, exit 1 on a broken settings.json, then git sees only .gitignore', () => {
+    const target = mkdtempSync(join(tmpdir(), 'queue-setup-undocli-'));
+    try {
+      const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: target, encoding: 'utf8', env: cleanEnv() });
+      const settings = join(target, '.claude', 'settings.json');
+      copyRepo(target);
+      mkdirSync(join(target, '.claude'));
+      writeFileSync(settings, '{ "model": "opus" }\n');
+      writeFileSync(join(target, 'CLAUDE.md'), '# Mine\n');
+      git('add', '.');
+      git('commit', '-q', '-m', 'first');
+      const run = (cwd: string, ...a: string[]) => spawnSync(process.execPath, [join(PLUGIN_ROOT, 'scripts', 'orchestrator', 'setup.mjs'), ...a], { cwd, encoding: 'utf8', env: cleanEnv() });
+      const set = run(target, '--claude-md', '--settings');
+      expect(set.status, set.stderr).toBe(0);
+      const tree = join(target, '.claude', 'worktrees', 'a');
+      git('worktree', 'add', '-q', tree);
+      const refused = run(tree, '--undo', '--apply');
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toContain('cannot be run from the working folder of a task');
+      git('worktree', 'remove', '--force', tree);
+
+      const written = readFileSync(settings, 'utf8');
+      writeFileSync(settings, '{ broken');
+      const half = run(target, '--undo', '--apply');
+      expect(half.status).toBe(1);
+      expect(half.stderr).toContain('NOT DONE: .claude/settings.json: does not parse');
+      writeFileSync(settings, written);
+      const done = run(target, '--undo', '--apply');
+      expect(done.status, done.stderr).toBe(0);
+      expect(git('status', '--porcelain').trim()).toBe('?? .gitignore');
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('kickstart missingScripts', () => {

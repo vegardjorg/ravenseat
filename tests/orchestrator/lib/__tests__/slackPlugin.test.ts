@@ -2,15 +2,14 @@
 // slackPlugin.test.ts: the shipped plugin folder hooks-examples/slack (PLUGIN-SLACK-1): owner questions as Slack messages,
 // answered with a reply in the thread.
 //
-// The whole way is run in memory, as in telegramPlugin.test.ts: the real background reader (lib/pluginPump.js) with the test's
-// clock, the real inbox (lib/pluginInbox.js), the plugin's own run(), and a fake Slack. The queue commands are recorded and done on
-// a queue in memory. The one run with real processes and a server is in queueAnswer.test.ts. No request leaves this machine.
+// The whole way is run in memory (chatPluginProject.ts) with a fake Slack. The one run with real processes and a server is in
+// queueAnswer.test.ts. No request leaves this machine.
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { chatProject, idleEvent as idle, memoryFiles, MIN, newsCases } from './chatPluginProject';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -18,7 +17,6 @@ const PP = require(`${LIB}/pluginPump.js`);
 const IB = require(`${LIB}/pluginInbox.js`);
 const PM = require(`${LIB}/pluginManifest.js`);
 const HC = require(`${LIB}/hookCatalog.js`);
-const UH = require(`${LIB}/userHooks.js`);
 const SL = await import('../../../../plugin/docs/queue/hooks-examples/slack/index.mjs');
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -27,8 +25,6 @@ afterAll(() => {
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
-const START = Date.parse('2026-12-24T10:00:00.000Z');
-const MIN = 60_000;
 const SECRET = 'fake-slack-token';
 const TOKEN = ['xoxb', SECRET].join('-');
 const OWNER = 'U0OWNER';
@@ -113,70 +109,16 @@ function fakeSlack(clock: { now: number }) {
 }
 
 /** A project with the plugin on, a queue in memory and a paired owner. */
-async function project({ paired = true, channel = OWNER, tasks = [{ id: 'A-1', status: 'running', title: 'One' }] as Any[], log = [] as Any[] } = {}) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-slack-')));
-  temps.push(root);
-  const folder = path.join(root, 'q');
-  fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, 'times.jsonl'), log.map((r) => `${JSON.stringify(r)}\n`).join(''));
-  const dir = path.join(root, '.ravenseat', 'hooks', 'slack');
-  fs.cpSync(path.join(HC.SAMPLE_DIR, 'slack'), dir, { recursive: true });
-  const may = ['owner-answer'];
-  const entry = { plugin: 'slack', cmd: ['node', '.ravenseat/hooks/slack/index.mjs'], timeoutSec: 45, required: false, may };
-  const hooks = Object.fromEntries(manifest.events.map((e: string) => [e, [entry]]));
-  const p: Any = { root, folder, now: START, env: { SLACK_BOT_TOKEN: TOKEN, SLACK_CHANNEL: channel }, ran: [], outs: [], errs: [], batches: [], queue: { tasks, question: {}, resolved: [], resolutions: {} } };
-  const slack = fakeSlack(p);
-  p.slack = slack;
-  if (channel === ROOM) slack.scopes.push('groups:history'); // as plugins.md says for a private channel
-  /** The queue command of a message, done on the queue in memory. */
-  const command = (args: string[]) => {
-    p.ran.push(args);
-    if (p.commandFails) return { status: 1 };
-    const [, id, how, value] = args;
-    p.answer(id, how === '--choice' ? p.queue.question[id].choices[Number(value) - 1] : value.trim());
-    return { status: 0 };
+memoryFiles();
+const project = ({ channel = OWNER, ...o }: Any = {}) => {
+  const service = (p: Any) => {
+    p.slack = fakeSlack(p);
+    if (channel === ROOM) p.slack.scopes.push('groups:history'); // as plugins.md says for a private channel
+    return p.slack;
   };
-  p.ask = (id: string, more: Any = {}) => (p.queue.question[id] = { text: `The text of ${id}?`, choices: ['Blue', 'Red'], recommendation: 'Red', track: 'A-1', ...more });
-  p.answer = (id: string, answer: string) => {
-    p.queue.resolved.push(id);
-    p.queue.resolutions[id] = { answer, by: 'owner' };
-  };
-  const readQueue = () => ({ queue: structuredClone(p.queue), plans: null, mark: crypto.createHash('sha1').update(JSON.stringify(p.queue)).digest('hex') });
-  p.apply = (out: Any) => IB.apply({ name: 'slack', plugin: 'slack', may }, { list: out.inbox, cursor: out.cursor }, { root, folder, now: () => p.now, queueOf: () => p.queue, runOne: command, log: (r: Any) => UH.appendLog(folder, r) });
-  p.plugin = (batch: Any, more: Any = {}) => SL.run(batch, { env: p.env, dir, send: slack.send, now: () => p.now, sleep: async (ms: number) => void (p.now += ms), ...more });
-  /** The plugin's run, as the reader starts it: with its answer taken by the inbox. */
-  p.run = async (batch: Any) => {
-    const r = await p.plugin(batch);
-    p.batches.push({ at: p.now, n: batch.events.length, code: r.code });
-    if (r.out) p.outs.push(r.out);
-    if (r.err) p.errs.push(r.err);
-    if (r.out && !p.lose) p.apply(r.out);
-    return { exit: r.code, timedOut: false, durationSec: 0, tail: r.err ? [r.err] : [], refused: null, stdout: '' };
-  };
-  p.makePump = () => PP.makePump({ root, folder, log: path.join(folder, 'times.jsonl'), hooks: () => hooks, now: () => p.now, readQueue, runOne: (_w: Any, batch: Any) => p.run(batch) });
-  p.pump = p.makePump();
-  /** Looks as the reader does, for `ms`. A long time goes in longer steps, at most one poll, so the test is quick. */
-  p.look = async (ms = 60_000) => {
-    const step = ms > 5 * MIN ? 15_000 : PP.LOOK_MS;
-    for (const end = p.now + ms; p.now < end; ) {
-      p.now += step;
-      expect(p.pump.tick()).toBeNull();
-      await p.pump.settle();
-    }
-  };
-  p.rows = () => (fs.existsSync(path.join(folder, UH.LOG_FILE)) ? fs.readFileSync(path.join(folder, UH.LOG_FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  p.said = () => p.rows().filter((r: Any) => r.event === 'events' && r.stderr).map((r: Any) => r.stderr);
-  p.stateFile = path.join(root, '.ravenseat', 'slack', 'state.json');
-  p.state = () => JSON.parse(fs.readFileSync(p.stateFile, 'utf8'));
-  p.pair = async (user = OWNER) => {
-    const { code } = IB.pair(folder, 'slack', { now: p.now });
-    slack.reply(slack.find('to pair, run').at(-1), code, { user });
-    await p.look();
-  };
-  await p.look(30_000);
-  if (paired) await p.pair();
-  return p;
-}
+  const say = (p: Any, code: string, user: string) => p.slack.reply(p.slack.find('to pair, run').at(-1), code, { user });
+  return chatProject({ name: 'slack', plugin: SL, service, env: { SLACK_BOT_TOKEN: TOKEN, SLACK_CHANNEL: channel }, owner: OWNER, say }, o);
+};
 
 describe('acceptance 1: a reply in the thread answers the question once', () => {
   it('a number is the choice; the message shows the answer, and a second reply changes nothing', async () => {
@@ -425,8 +367,6 @@ describe('acceptance 3: only the threads of open questions are read', () => {
 });
 
 describe('acceptance 4: the idle message, and slack-queue-idle beside it', () => {
-  const idle = (n: number) => ({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: { waitingOnOwner: n } });
-
   it('sends counts only, also before anyone is paired, and touches no state', async () => {
     const p = await project({ paired: false });
     const before = fs.readFileSync(p.stateFile, 'utf8');
@@ -1013,119 +953,14 @@ describe('the failure paths', () => {
 });
 
 describe('news: proposed, ready for review, a red merge or CI, and idle', () => {
-  const write = (p: Any, row: Any) => fs.appendFileSync(path.join(p.folder, 'times.jsonl'), `${JSON.stringify({ time: new Date(p.now).toISOString(), ...row })}\n`);
-  const set = (p: Any, id: string, status: string) => void (p.queue.tasks.find((x: Any) => x.id === id).status = status);
-  /** What the bot wrote since the last call. */
-  const news = (p: Any) => {
-    const all = p.slack.find('').map((m: Any) => m.text);
-    const fresh = all.slice(p.told ?? 0);
-    p.told = all.length;
-    return fresh;
-  };
-  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `A-${i + 1}`, status: 'running', title: `Task ${i + 1}` }));
-
-  it('each is one short line, and a start, a step or a finished review says nothing', async () => {
-    const p = await project({ tasks: [{ id: 'A-1', status: 'waiting', title: 'Fix\nthe <login>' }] });
-    news(p);
-    set(p, 'A-1', 'running');
-    await p.look();
-    expect(news(p)).toEqual([]);
-    set(p, 'A-1', 'review');
-    await p.look();
-    expect(news(p)).toEqual(['Ready for review: A-1 Fix the &lt;login&gt;']);
-    write(p, { event: 'merge-gate-red', task: 'A-1' });
-    await p.look();
-    expect(news(p)).toEqual(['Merge is red: A-1 Fix the &lt;login&gt;']);
-    write(p, { event: 'batch-culprit', task: 'A-1' });
-    await p.look();
-    expect(news(p)).toEqual(['Merge is red: A-1 Fix the &lt;login&gt;']);
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', runs: 3, red: 1, task: 'CI-1' });
-    await p.look();
-    expect(news(p)).toEqual(['CI is red. The task that fixes it: CI-1']);
-    for (const verdict of ['green', 'infra', 'none', 'timeout']) write(p, { event: 'ciWatch', sha: 'abd', verdict });
-    set(p, 'A-1', 'done');
-    await p.look();
-    expect(news(p)).toEqual([]);
-    expect(await p.plugin({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: { waitingOnOwner: 1 } })).toMatchObject({ code: 0 });
-    expect(news(p)).toEqual(['Ravenseat: the queue is idle, nothing active or startable. 1 question waits on you.']);
-  });
-
-  it('a proposed task is told with its title and that it is approved on the board; one decided before it was sent is not', async () => {
-    const p = await project();
-    news(p);
-    p.queue.tasks.push({ id: 'B-1', status: 'proposed', title: 'A new page' });
-    await p.look();
-    expect(news(p)).toEqual(['Proposed: B-1 A new page (approve it on the board)']);
-    p.slack.fail = 'down';
-    p.queue.tasks.push({ id: 'B-2', status: 'proposed', title: 'Another' });
-    await p.look();
-    set(p, 'B-2', 'waiting');
-    await p.look();
-    p.slack.fail = null;
-    await p.look(6 * MIN);
-    expect(news(p)).toEqual([]);
-  });
-
-  it('several in one look are one message, and a restart or the same events again tell nothing twice', async () => {
-    const p = await project({ tasks: many(3) });
-    const batches: Any[] = [];
-    const { run } = p;
-    p.run = (b: Any) => (b.events.length && batches.push(b), run(b));
-    news(p);
-    for (const id of ['A-1', 'A-2']) set(p, id, 'review');
-    write(p, { event: 'merge-gate-red', task: 'A-3' });
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' });
-    await p.look();
-    const [text, ...more] = news(p);
-    expect(more).toEqual([]);
-    expect(text.split('\n').sort()).toEqual(['CI is red. The task that fixes it: CI-1', 'Merge is red: A-3', 'Ready for review: A-1 Task 1', 'Ready for review: A-2 Task 2']);
-    p.pump = p.makePump();
-    await p.look();
-    expect(batches.length).toBeGreaterThan(0);
-    for (const b of [...batches]) await run(b); // it was stopped before its position was saved
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }); // the same commit was watched again
-    await p.look();
-    expect(news(p)).toEqual([]);
-  });
-
-  it('after a long time without an answer it is one message with counts, without what is no longer true', async () => {
-    const p = await project({ tasks: many(9) });
-    news(p);
-    p.slack.fail = 'down';
-    for (let i = 1; i <= 9; i += 1) {
-      set(p, `A-${i}`, 'review');
-      await p.look();
-    }
-    write(p, { event: 'merge-gate-red', task: 'A-1' });
-    p.queue.tasks.push({ id: 'B-1', status: 'proposed', title: 'A new page' });
-    set(p, 'A-9', 'running');
-    await p.look();
-    p.slack.fail = null;
-    await p.look(10 * MIN);
-    expect(news(p)).toEqual(['News from the queue: 8 tasks are ready for review, 1 merge is red, 1 task is proposed (approve it on the board). See the board.']);
-  });
-
-  it('nothing is told of what happened before the plugin was on, or before you paired', async () => {
-    const time = new Date(START - MIN).toISOString();
-    const p = await project({ paired: false, tasks: [{ id: 'A-1', status: 'review', title: 'One' }, { id: 'A-2', status: 'running', title: 'Two' }, { id: 'B-1', status: 'proposed', title: 'New' }], log: [{ time, event: 'merge-gate-red', task: 'A-1' }, { time, event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }] });
-    set(p, 'A-2', 'review');
-    await p.look();
-    await p.pair();
-    await p.look();
-    expect(p.slack.messages.filter((m: Any) => /is red|Ready|News|Proposed/.test(m.text))).toEqual([]);
-    set(p, 'A-2', 'running');
-    await p.look();
-    set(p, 'A-2', 'review');
-    await p.look();
-    expect(p.slack.find('Ready for review').map((m: Any) => m.text)).toEqual(['Ready for review: A-2 Two']);
-  });
+  const news = newsCases({ name: 'slack', project, texts: (p) => p.slack.find('').map((m: Any) => m.text), title: ['Fix\nthe <login>', 'Fix the &lt;login&gt;'], proposes: true });
 
   it('a state file from the version before still counts, and long titles stay short', async () => {
     const p = await project({ tasks: [{ id: 'A-1', status: 'running', title: '&'.repeat(500) }] });
     news(p);
     const { told: _told, titles: _titles, ...old } = p.state();
     fs.writeFileSync(p.stateFile, JSON.stringify(old));
-    set(p, 'A-1', 'review');
+    p.set('A-1', 'review');
     await p.look();
     expect(news(p)).toEqual([`Ready for review: A-1 ${'&amp;'.repeat(15)}…`]);
   });

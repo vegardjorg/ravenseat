@@ -89,19 +89,18 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 
 | Plugin | Event | What it does | Environment | `--block` |
 |---|---|---|---|---|
-| `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line | none | yes |
-| `migration-safety` | `before.merge` | names added lines that destroy data in SQL, Knex, Rails, Alembic and Django migrations, see [below](#what-the-local-checks-read) | none | yes |
+| `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, conflict marks, focused tests (`.only(`) and debug lines in JavaScript, Python, PHP and Ruby, as file:line, see [below](#what-the-local-checks-read) | `DIFF_HYGIENE_IGNORE` (optional) | yes |
+| `migration-safety` | `before.merge` | names added lines that destroy data in SQL, Knex, Rails, Alembic, Django and Laravel migrations, see [below](#what-the-local-checks-read) | none | yes |
 | `commitlint` | `before.merge` | names commit subjects on the branch that do not follow Conventional Commits | none | yes |
-| `bundle-size` | `before.merge` | says when the bundle built in the task's worktree is over its size limit or has grown too much, see [below](#what-the-local-checks-read) | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
+| `bundle-size` | `before.merge` | says when the bundle, a file, a folder or a pattern, is over its size limit or has grown too much, see [below](#what-the-local-checks-read) | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT`, `BUNDLE_BUILD` (all optional) | yes |
 | `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC`, `PLAYWRIGHT_CHECK_ENV` (both optional) | yes |
 | `page-shots` | `before.merge` | takes pictures of the pages you name before and after a task that changed UI files, see [below](#before-and-after-pictures) | `PAGE_SHOTS_PAGES`, `PAGE_SHOTS_START`, `PAGE_SHOTS_WIDTHS` (optional), `PAGE_SHOTS_FILES` (optional), `PAGE_SHOTS_SEC` (optional), `PAGE_SHOTS_ENV` (optional) | no |
-| `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs `"may": ["approve"]`, which you add yourself | none | no |
-| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
+| `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs the power `approve`, which you give when you turn it on | none | no |
+| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `graphql-codegen` and the scripts `openapi`, `codegen` and `generate`, only when package.json or the lockfile shows them, see [below](#code-in-a-new-worktree) | none | no |
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
 | `ntfy` | `queue.idle`, `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: that the queue is idle, how many new questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
-| `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
 | `discord` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
@@ -115,22 +114,38 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
 | `team` | `worktree.created`, `before.merge`, `after.push`, `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
 | `fair-share` | `agent.*`, `gate.finished`, `task.status-changed` | one number of running tasks for all your projects on this PC, in equal parts, and what one does not use is lent to the others, see [Several projects on one PC](../fair-share.md) | none | no |
-| `task-type` | none | an example to copy: the task type `payments`, with a reviewer that looks only at sums, currency and rounding, see [Task types and reviewers](#task-types-and-reviewers) | none | no |
+| `task-type` | none | an example to copy: the task type `payments` for tasks with files in a `payments` or `billing` folder, with a reviewer that looks only at sums, currency and rounding, see [Task types and reviewers](#task-types-and-reviewers) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
 choice is the checkbox "Stop the step instead of only a note", before you turn the plugin on or while it is on.
 
+### Code in a new worktree
+
+`bootstrap-codegen` runs with your project's package manager and downloads no tool.
+
+- **Scripts.** It runs the first script with `openapi` in its name, and `codegen` and `generate`, when every command in it is a
+  generator from a short list (`GENERATORS` in the file), such as `orval`, `openapi-typescript` or `buf generate`. Any other script is
+  named in the note and not run, since it could change a database or files that other tasks use. Add a generator of your own to
+  the list in your copy.
+- **Prisma.** Worktrees share one `node_modules`, and Prisma writes its client there, so two tasks would overwrite each other's.
+  There `prisma generate` is not run, and the note says so. To get a client per worktree, give each generator in the schema an
+  `output` folder in the project.
+
 ### What the local checks read
 
+- `diff-hygiene` reads words, not code. A document that shows a conflict mark, or says `DO NOT MERGE` in an example, is a known
+  false hit: name the file or folder in `DIFF_HYGIENE_IGNORE`, with commas between, such as `docs/git.md,**/fixtures/**`. The note
+  says how many files were left out.
 - `migration-safety` looks at the lines a task adds in `.sql` files and in `migrations/`, `migration/`, `migrate/` and `alembic/`
   folders. It finds `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `ALTER TABLE ... DROP <column>` and `DELETE FROM` without `WHERE`; `dropTable`
   and `dropColumn` (Knex); `drop_table` and `remove_column` (Rails); `drop_table` and `drop_column` (Alembic); `DeleteModel` and
-  `RemoveField` (Django). `DROP CONSTRAINT` deletes no data and gives no alarm. The rollback part of a code migration (`down`,
+  `RemoveField` (Django); `dropIfExists`, `drop`, `dropColumn` and `renameColumn` (Laravel). `DROP CONSTRAINT` deletes no data and gives no alarm. The rollback part of a code migration (`down`,
   `downgrade`) is not read. A file git shows no text for is named as not checked, and that alone never stops a merge. It looks for
   words, so "nothing found" is no promise.
-- `bundle-size` measures the committed bundle, or else the one built in the task's worktree. It builds nothing. With no built file
+- `bundle-size` measures the committed bundle, or else the one built in the task's worktree. It builds nothing unless you set `BUNDLE_BUILD`. With no built file
   there the note says "not built" and gives no size. The build in your main folder is never used.
+  `BUNDLE_PATH` can be a folder (`dist`) or a pattern (`dist/**/*.js`): the sizes are added up, and the note names the files that grew most. With `BUNDLE_BUILD=npm run build` the task's last commit and the commit it started from are both built, each in a temporary worktree, also when files of the bundle are committed. Files an earlier build left are not counted, and your folders stay as they are. The builds get the same cleaned environment, linked folders and copied files as `page-shots`, and 5 minutes at most for both. The merge waits for them. A build that fails or takes too long never stops a merge. An entry you had before needs `"timeoutSec": 600`.
 
 ### Playwright tests before the merge
 
@@ -139,7 +154,7 @@ choice is the checkbox "Stop the step instead of only a note", before you turn t
 - It needs Playwright in the project (`npm install -D @playwright/test`), a `playwright.config` file at the top of the project
   and Playwright's browsers (`npx playwright install`). It installs nothing. When one is missing, the note says which, and the
   merge goes on.
-- A failed run is a note with the names of the failed tests. With `--block` it stops the merge. This also counts for a run that
+- A failed run is a note that names up to five failed tests with the first line of each error. The whole report is saved as `playwright-report.json` in the task's report folder. The values of the variables in `PLAYWRIGHT_CHECK_ENV` show as `***` in both. With `--block` it stops the merge. This also counts for a run that
   breaks before a test, such as a dev server that does not start. What was not tested, because something is missing or the time
   ran out, never stops it. When the report also has another error, the run counts as failed. A flaky test, which failed and
   then passed on a retry, counts as passed.
@@ -279,7 +294,7 @@ PAGE_SHOTS_WIDTHS=1440,390
 ```
 
 - The pictures are in the task's report folder, under `page-shots/`: `cart-1440-before.png` and `cart-1440-after.png`. The note in
-  `hooks.log` says where. The pictures of an earlier run of the same task are replaced. The board does not show them yet.
+  `hooks.log` says where. Open `index.html` there: before and after side by side for each page and width, also without a network. The pictures of an earlier run of the same task are replaced. The board does not show them yet.
 - The names and the note use only the path of an address. What comes after `?` or `#` is left out, since it can hold a token. Two
   addresses with the same path get a number, in the order you wrote them: `cart-1440-after.png` and `cart-2-1440-after.png`.
 - Before is the commit the task started from, after is the last commit of its branch. Each runs in a git worktree of its own in
@@ -320,7 +335,7 @@ a token, reaches a plugin only after the reader is restarted**. That holds for t
 3. Wait 1 minute, so that the old reader has ended.
 4. Restart the board and Claude Code, and VS Code if you use its terminal. Each of them can start a reader with its own old variables.
 5. Open a new terminal in the project and run `ravenseat plugins enable <name>` for the same plugins.
-6. `disable` took the power away: for a chat plugin that brings answers, add `"may": ["owner-answer"]` in `queue.config.json` again.
+6. `disable` took the powers away, so `enable` asks about them again: for a chat plugin that brings answers, type `+1` to give it `owner-answer`.
 
 The pairing stays. A question that was asked while the plugin was off is not sent: answer it on the board.
 
@@ -332,10 +347,10 @@ marked. Tap a choice, or reply to the message with its number or your own words.
 1. In Telegram, open **@BotFather**, send `/newbot` and choose a name. It gives you a token.
 2. Set `TELEGRAM_BOT_TOKEN` to that token as an environment variable for your user, never in a file in the project. Open a new terminal.
    A new or changed token counts only after you [restart the background reader](#restart-the-background-reader).
-3. Run `ravenseat plugins enable telegram`.
-4. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
-5. Run `ravenseat plugins pair telegram` in [your own terminal](#run-ravenseat-in-your-own-terminal). It shows a code.
-6. Open the chat with your bot, tap Start and send the code within 10 minutes. The bot says that you are paired.
+3. Run `ravenseat plugins enable telegram` in [your own terminal](#run-ravenseat-in-your-own-terminal), and type `+1` to give it the power
+   `owner-answer`.
+4. Run `ravenseat plugins pair telegram` there. It shows a code.
+5. Open the chat with your bot, tap Start and send the code within 10 minutes. The bot says that you are paired.
 
 - **Commands:** `/status`, `/pause` (no new starts), `/resume` and `/add <title>`, a proposal with the mission on the lines after
   the title. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
@@ -367,10 +382,10 @@ message, with a number or your own words, and that is your answer. Make your own
    project. A new or changed one counts only after you [restart the background reader](#restart-the-background-reader).
 4. In Slack, open your own profile and its menu, choose **Copy member ID**, and set `SLACK_CHANNEL` to that id (`U...`) in the same way.
    Open a new terminal.
-5. Run `ravenseat plugins enable slack`, then `ravenseat plugins test slack`: the app writes to you that the queue is idle.
-6. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
-7. The app now writes a message about pairing, when the queue or the board next runs a command.
-8. Run `ravenseat plugins pair slack` in [your own terminal](#run-ravenseat-in-your-own-terminal), and reply in the thread of that message
+5. Run `ravenseat plugins enable slack` in [your own terminal](#run-ravenseat-in-your-own-terminal), and type `+1` to give it the power
+   `owner-answer`. Then run `ravenseat plugins test slack`: the app writes to you that the queue is idle.
+6. The app also writes a message about pairing, when the queue or the board next runs a command.
+7. Run `ravenseat plugins pair slack` in your own terminal, and reply in the thread of that message
    with the code within 10 minutes. From then on each new question is sent. Those already open are on the board.
 
 ```json
@@ -403,7 +418,7 @@ message, with a number or your own words, and that is your answer. Make your own
 - A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
 - When you answer on the board, the message in Slack shows the answer.
 - **Short news in Slack:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
-- **It replaces `slack-queue-idle`**, which still works. With both on you get two messages when the queue is idle, and
+- **`slack-queue-idle` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and
   `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
   that message comes twice: reply to the newest.
@@ -429,13 +444,12 @@ message, with a number or your own words, and that is your answer. Make your own
 5. In that server's privacy settings, allow direct messages from its members.
 6. In Discord's settings, turn on Developer Mode. Then right-click your own name (on a phone: the three dots on your profile), copy your
    user ID and set `DISCORD_USER_ID` to it in the same way. Open a new terminal.
-7. Run `ravenseat plugins enable discord`, then `ravenseat plugins test discord`: the bot writes to you that the queue is idle. If you see
+7. Run `ravenseat plugins enable discord` in [your own terminal](#run-ravenseat-in-your-own-terminal), and type `+1` to give it the power
+   `owner-answer`. Then run `ravenseat plugins test discord`: the bot writes to you that the queue is idle. If you see
    no message, look in Message Requests. If none is there either, turn on **User Install** in step 4 too, and add the bot to your account.
-8. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`. Until then, a line in
-   `hooks.log` that says this power is missing is right.
-9. The bot now writes a message about pairing. Wait for this message, it can take up to 5 minutes. A code you send before it is not read.
-10. Run `ravenseat plugins pair discord` in [your own terminal](#run-ravenseat-in-your-own-terminal), and send the bot the code within
-    10 minutes. From then on each new question is sent. Those already open are on the board.
+8. The bot also writes a message about pairing. Wait for this message, it can take up to 5 minutes. A code you send before it is not read.
+9. Run `ravenseat plugins pair discord` in your own terminal, and send the bot the code within
+   10 minutes. From then on each new question is sent. Those already open are on the board.
 
 - **Only you.** Another user's messages change nothing and get no answer. What a bot writes, also this one, is never read as an answer, and
   no message can mention anyone. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
@@ -447,7 +461,7 @@ message, with a number or your own words, and that is your answer. Make your own
 - When you answer on the board, the bot replies to the question's message with the answer.
 - **Short news in Discord:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - A long question is cut, and says so. The choices are always shown whole.
-- **It replaces `notify-discord`**, which still works. With both on you get two messages when the queue is idle, and `ravenseat plugins`
+- **`notify-discord` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and `ravenseat plugins`
   warns you. The idle message holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
   left out.
 - While Discord is down, the questions wait and come when it answers again. If a message still comes twice, reply to the newest.
@@ -481,7 +495,7 @@ and run `ravenseat plugins enable ntfy`. A password manager can make the name: 3
 - When ntfy is down or asks to wait, the text or the count comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
   When a text still waits after three tries, a count is sent. Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's
   name is never written there, only a hash of its address.
-- **It replaces `ntfy-owner-needed`**, which still works. With both on, `ravenseat plugins` warns you.
+- **It replaces `ntfy-owner-needed`**, which no longer ships. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over.
 - `ravenseat plugins test ntfy` sends a real ping that the queue is idle. `ravenseat hooks test owner.needed` sends a count only before the
   background reader's first events, when it has another topic, or when something still waits after three tries.
 - Not yet tried against the real ntfy.
@@ -507,10 +521,10 @@ moved or approved is not taken back. For one that uses a token, also revoke the 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
 | `diff-hygiene`, `migration-safety`, `commitlint` | git | reads the task's branch. Changes and sends nothing | local | `ravenseat plugins test <name> --task <id>` with a task that has a branch. Without `--task` the made-up branch is not found, and the note says that it could not be read |
-| `bundle-size` | a built or committed bundle | reads the bundle's size. Changes and sends nothing | local | the same |
+| `bundle-size` | a built or committed bundle | reads the bundle's size. With `BUNDLE_BUILD` it also runs your build, which can do and send what your build does | local | the same |
 | `playwright-check` | Playwright, its config and browsers in the project | runs your tests in the task's worktree. They can do and send what your tests do | local | the same, with a task that still has its worktree. It is a full test run |
 | `page-shots` | Playwright and its browsers, the pages and your start command | starts your app twice and saves pictures in the task's report folder | local | the same, with a task that changed UI files |
-| `auto-approve-rules` | `"may": ["approve"]`, which you add | **approves** a task: passes its review hold and open merge holds | local | the same. The note says if it would approve; a test uses no power |
+| `auto-approve-rules` | the power `approve`, which `enable` asks about | **approves** a task: passes its review hold and open merge holds | local | the same. The note says if it would approve; a test uses no power |
 
 They change nothing in the merge until you ask for it with `--block`, where the catalog says yes. `auto-approve-rules` is the exception: its
 power is what makes it act.
@@ -521,7 +535,7 @@ A test of these runs in the project's main folder, not in a new worktree.
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `bootstrap-codegen` | `prisma`, `graphql-codegen` or an `openapi` script in the project | writes the generated code. Downloads nothing itself | local | start a task and look at its start line. `test` generates the code in the main folder |
+| `bootstrap-codegen` | `prisma`, `graphql-codegen`, or a script `openapi`, `codegen` or `generate` in the project | writes the generated code. Downloads no tool. Does not run a script it does not know, or Prisma when worktrees [share its client](#code-in-a-new-worktree) | local | start a task and look at its start line. `test` generates the code in the main folder |
 | `direnv-allow` | direnv, and the same `.envrc` in the main folder | trusts that `.envrc` in the new worktree, so direnv runs it there | local | start a task. `test` allows the `.envrc` of the main folder |
 | `sqlite-test-clone` | the database file | copies it into the worktree. Never overwrites | local | start a task. `test` finds the file already there and copies nothing, or copies a database from outside the project into the main folder |
 
@@ -531,7 +545,7 @@ A test of these runs in the project's main folder, not in a new worktree.
 |---|---|---|---|---|
 | `standup-note` | nothing | writes task ids and titles to a local file | local | `test` writes a line for `SAMPLE-1` in today's file |
 | `notify-sound` | a sound device | plays a sound | local | `test` plays it |
-| `ntfy-owner-needed`, `notify-discord`, `slack-queue-idle` | an ntfy topic or a webhook address | sends a count to ntfy, Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
+| `notify-discord`, `slack-queue-idle` | a webhook address | sends a count to Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
 | `ntfy` | an ntfy topic | sends a count, and that the queue is idle. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping** |
 
 ### Answers from your phone
@@ -564,11 +578,11 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 | `team` | a small private git repo that all of you can push to, used for nothing else | **sends the shared tasks' titles, descriptions, links, status, and file, database and branch names** to that repo, with who is responsible and when. They stay in its history. If you share folders with the team, the text files in them are sent too | local, with a git repo on the same computer | `ravenseat team join <repo url> --name <your name>` says what the others will see before it sends anything. Then `ravenseat team status` |
 
 - Anyone in the team can add a task (`ravenseat team add "<title>"`) and set who is responsible (`ravenseat team assign <id> <name>`), until
-  someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own.
+  someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own. When the one who started a task has been silent for a day, anyone can do both.
 - A start that touches what a colleague has started is stopped, with who, which file and since when. `ravenseat team allow <id>` starts it
   anyway, see [Overlaps](../team.md#overlaps).
 - It uses your own git login and stores no key. It refuses a repo that GitHub or GitLab says is public, and the project's own remotes.
-- Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` shows that copy, with the time.
+- Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` gets the newest list first; without contact it shows that copy and its age.
 - Secrets with a known form are masked in the title and description of a task you add, and a link with a login or such a secret is refused.
   File paths outside the project are left out.
 - With no contact your own work goes on, and `team status` says what is wrong. A `team` command that did not get through says so: run it again.
@@ -578,7 +592,7 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `fair-share` | `"pluginDecides": { "slots": "fair-share" }` in each project | writes counts and the project's name and folder to `~/.ravenseat/fair-share/`. **Changes how many tasks run at once.** Sends nothing | local | `ravenseat fair-share status` after a fill in each project |
+| `fair-share` | a yes when `enable` asks if it may decide the number of tracks, in each project | writes counts and the project's name and folder to `~/.ravenseat/fair-share/`. **Changes how many tasks run at once.** Sends nothing | local | `ravenseat fair-share status` after a fill in each project |
 
 ### An example of a task type
 
@@ -619,7 +633,14 @@ single-file hook with an entry in `queue.config.json` needs no change.
   plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
   the plugin's name on it, and it then counts as the plugin's.
-- `ravenseat plugins disable <name>` removes those entries and keeps the folder.
+- In a terminal, `enable` asks about each power the plugin wants and does not have, with the same ticks as
+  [Add a plugin](#add-a-plugin). Enter turns it on with the ticked ones. Without a terminal it gives none, and prints the command that
+  does: `ravenseat plugins enable <name> --may <power>`, with a comma or one more `--may` for more powers.
+  When the files of a plugin you added are not as they were added, it says so before it asks.
+- A plugin that can decide the task order or the number of tracks (`team`, `fair-share`) gets that place in the same question, or
+  with `--decides order` or `--decides slots`. When another plugin has the place, it is named and not ticked; without a terminal
+  `--yes` replaces it. The board asks no such question: when you turn one on there, its answer names the command.
+- `ravenseat plugins disable <name>` removes those entries, and the `order` or `slots` line that names the plugin, and keeps the folder.
 - `ravenseat plugins new <name> --event <event>` makes a plugin that works as it is. See
   [Make a plugin](#make-a-plugin).
 - `ravenseat plugins test <name>` runs one plugin now with a sample, also when it is off. It is a real run: a plugin that
@@ -704,7 +725,7 @@ powers asks nothing new.
 - The question says where the plugin comes from, `acme/slack-merged` or the folder. When your line does not name that, Claude
   is told to show it to you.
 - A command the guard cannot read in full (`xargs`, a list in `{}`, a pipe into a shell) is asked about when it names
-  `ravenseat`, `plugins` or `hooks`, and `update` or `--may`. So is an add or update that a program such as `script` or
+  `ravenseat`, `plugins` or `hooks`, and `update` or `--may`. So is an add, update or enable that a program such as `script` or
   `winpty` gives a terminal.
 
 **Links.** Only public repositories on `https://github.com/`: the repository, or a branch, tag, commit or folder in it. No
@@ -980,7 +1001,7 @@ plugin's name, and so does Settings > Task types on the board, where they can be
 "reviewers": ["agents/money-reviewer.md"]
 ```
 
-The shipped example is `task-type`: copy its folder, `plugin/docs/queue/hooks-examples/task-type/`, and change it.
+The shipped example is `task-type`: copy its folder, `plugin/docs/queue/hooks-examples/task-type/`, and change it. Start with `match.paths`: it says which files give a task the type.
 
 - **Types** count while the plugin is on. Turned off or removed, its tasks run as their class. Your own type in `taskTypes` with the same
   name wins. When two plugins bring one name, the first plugin by name is used, and a line says so.
@@ -1020,7 +1041,8 @@ With the plugin on, `ravenseat my-stats report --since 7d` runs `report.mjs` in 
 ## Deciding the task order and the number of tracks
 
 A plugin with `"needs": ["decide"]` can decide which tasks start first (`order`) and how many run at once (`slots`). It
-decides nothing until you pick it in `queue.config.json`, one plugin per point:
+decides nothing until you pick it, one plugin per point: `ravenseat plugins enable my-order --decides order`, and the same with
+`slots`. That writes this in `queue.config.json`:
 
 ```json
 "pluginDecides": { "order": "my-order", "slots": "my-order" }
@@ -1228,7 +1250,7 @@ the plugin has the power `owner-answer` and you have paired your own chat user w
 While Codex or Antigravity is the recorded orchestrator, answers from the chat are refused: answer on the board or in your own terminal.
 
 **Pair.** Run `ravenseat plugins pair <name>` in your own terminal and send the code it shows to the bot, from your own
-account in a private chat, within 10 minutes. The user who sends it is the paired one, one per plugin; a new `pair` replaces
+account in a private chat, within 10 minutes. When the plugin does not have the power yet, `pair` asks to give it. The user who sends it is the paired one, one per plugin; a new `pair` replaces
 it. `ravenseat plugins unpair <name>` ends it, and so does removing the plugin. The id is kept in `plugin-inbox.json` in the data
 folder on this machine, with only a hash of the pair code, and never in `queue.config.json`. A plugin cannot run `pair`, and a track can run neither. Without a
 terminal the command needs `--may owner-answer`, so when Claude runs it for you, you are asked first.

@@ -435,10 +435,10 @@ describe('the routes of the Plugins tab', () => {
     expect(log.rows[0].note).toBe('"to [the value of MY_PLACE]"');
     expect(pluginLog({ ...p, name: 'my-plugin', env }).rows).toHaveLength(1);
     // A sample is logged under the name of its script. In the catalog, its note is masked too.
-    fs.appendFileSync(path.join(p.folder, 'hooks.log'), `${JSON.stringify({ time: '2026-12-23T12:00:00.000Z', event: 'owner.needed', hook: 'ntfy-owner-needed.mjs', result: 'ok', exit: 0, note: `"to ${FAKE}"` })}\n`);
-    expect(pluginLog({ ...p, name: 'ntfy-owner-needed', env }).rows).toHaveLength(1);
-    const after = pluginsList({ ...p, env: { NTFY_TOPIC: FAKE } });
-    expect(after.catalog.find((s: Any) => s.name === 'ntfy-owner-needed').last.note).toBe('"to [the value of NTFY_TOPIC]"');
+    fs.appendFileSync(path.join(p.folder, 'hooks.log'), `${JSON.stringify({ time: '2026-12-23T12:00:00.000Z', event: 'worktree.created', hook: 'sqlite-test-clone.mjs', result: 'ok', exit: 0, note: `"to ${FAKE}"` })}\n`);
+    expect(pluginLog({ ...p, name: 'sqlite-test-clone', env }).rows).toHaveLength(1);
+    const after = pluginsList({ ...p, env: { SQLITE_TEST_DB: FAKE } }); // no secret by its name: only the sample names it
+    expect(after.catalog.find((s: Any) => s.name === 'sqlite-test-clone').last.note).toBe('"to [the value of SQLITE_TEST_DB]"');
     expect(JSON.stringify(after.catalog)).not.toContain(FAKE);
   });
 
@@ -453,6 +453,9 @@ describe('the routes of the Plugins tab', () => {
     expect(rows.map((r: Any) => [r.hook, r.note])).toEqual([['own.mjs', `"to ${FAKE}"`], ['removed', '"to [the value of MY_PLACE]"'], ['broken', '"to [the value of MY_PLACE]"']]);
     expect(rows[1].stderr).toBe('with [the value of MY_PLACE]');
     expect(hooksList({ ...p, env }).own[0].last.note).toBe(`"to ${FAKE}"`);
+    // A variable of a sample that no longer ships is masked there too, with no copy of it and no ntfy plugin installed.
+    const own = pluginLog({ ...p, env: { NTFY_TOPIC: FAKE } }).rows[0];
+    expect([own.hook, own.note, own.stderr]).toEqual(['own.mjs', '"to [the value of NTFY_TOPIC]"', 'with [the value of NTFY_TOPIC]']);
   });
 
   it('why a plugin is paused is masked too, also inside the notice', async () => {

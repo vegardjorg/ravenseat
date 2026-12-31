@@ -196,7 +196,7 @@ describe('OWNER-RECEIPT-1: ownerQuestions.ack receipt', () => {
   const PULSE = 'Look at the board and start what is free';
   const NOTE = '<task-notification>a background task ended</task-notification>';
   const HANDBACK = '<agent-message from="t">T-1 is done</agent-message>';
-  const LINE = /^\u2713 \d\d:\d\d$/;
+  const LINE = /^\u2713 Message received \d\d:\d\d$/;
   const NO_BANG = 'Never ask the owner to type a ! command; ask one question naming the change, run it with --by owner --owner-said on yes.';
 
   const working = (sec: number) => J({ type: 'assistant', timestamp: ago(sec), message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', name: 'Read', input: {} }] } });
@@ -271,9 +271,9 @@ describe('OWNER-RECEIPT-1: ownerQuestions.ack receipt', () => {
     expect(contextOf(a)).not.toContain('OWNER RECEIPT');
   }
 
-  it('criterion 1: an owner message in the middle of a turn gives the owner one line, a check mark and the local time', async () => {
+  it('criterion 1: an owner message in the middle of a turn gives the owner one line, a check mark, two words and the local time', async () => {
     expect((await submit(midTurn())).systemMessage).toMatch(LINE);
-    expect(OP.receiptLine(new Date(2026, 11, 22, 8, 5).getTime())).toBe('\u2713 08:05');
+    expect(OP.receiptLine(new Date(2026, 11, 22, 8, 5).getTime())).toBe('\u2713 Message received 08:05');
   });
 
   it('criterion 2: a cron pulse, an agent report and a task notification give none, also while an owner message waits', async () => {
@@ -327,6 +327,12 @@ describe('OWNER-RECEIPT-1: ownerQuestions.ack receipt', () => {
     // Taken out of the queue (delivered, or fetched back into the input field): no message waits.
     expectNone(await submit([working(20), queueRow('enqueue', 5), queueRow('remove', 1, 'Third'), result(1)], 'Third'));
     expectNone(await submit([working(20), queueRow('enqueue', 4), queueRow('popAll', 1, 'Fourth'), result(1)], 'Fourth'));
+  });
+
+  it('a background event taken by the Poll tool in the same turn (a dequeue row with no text) leaves the owner message waiting', async () => {
+    const event = '<event kind="repl-eval" at="x"></event>';
+    const taken = [working(20), queueRow('enqueue', 8), queueRow('enqueue', 7, event), working(6), queueRow('dequeue', 5), result(2)];
+    expect((await submit(taken, 'As recommended')).systemMessage).toMatch(LINE);
   });
 
   it('failure path: a transcript that is missing or unreadable, or a row with no time, gives no receipt and no error', async () => {

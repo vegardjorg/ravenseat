@@ -1,7 +1,7 @@
 # Why I built it
 
-I had 50 to 100 chat windows, each holding part of the picture. Half the findings of a security review could be
-forgotten in one of them.
+I could follow each conversation just fine. As more work happened in parallel, it became increasingly difficult to keep
+track of the project as a whole. Half the findings of a security review could be forgotten in an old chat.
 
 The [README](https://github.com/vegardjorg/ravenseat/blob/main/README.md) has the short version. This is the longer one, with how I use it day to day.
 
@@ -12,7 +12,7 @@ I could look at, and I could keep the whole picture in my head. As the project g
 
 - **Progress became invisible.** Days of backend work could pass without a single screen changing, so there was
   nothing to look at that told me where the project stood.
-- **The work was scattered across chats.** Size and complexity brought all those chat windows, and the picture was split
+- **The work was scattered across chats.** As the project grew, so did the number of chats, and the picture was split
   between them.
 - **Parallel chats collided.** With several chats open on different parts of the project, they edited the same files
   and pushed on top of each other. The result was push conflicts, merge conflicts and work overwritten by a chat that
