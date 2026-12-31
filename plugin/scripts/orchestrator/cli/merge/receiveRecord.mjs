@@ -248,7 +248,10 @@ export function receiveRecord({
     // The test size of this delivery (lib/testRoom.js). Not checked: no numbers, which reads as unknown and never as 0.
     const TR = require('./lib/testRoom.js');
     const sizeBlock = TR.isSizeBlock(o, L.openBlockOf(o)); // read before the new record replaces what it compares with
-    const size = TR.record(testRoom, { at: new Date().toISOString(), tip: pin?.tip ?? reviewTip, task: o });
+    const fits = testRoom?.over === false;
+    const size = TR.record(testRoom, {
+      at: new Date().toISOString(), tip: pin?.tip ?? reviewTip, task: o, block: sizeBlock && !fits ? o.test_room.block : null,
+    });
     if (size) o.test_room = size;
     else delete o.test_room;
     // This delivery's door and blast radius replace the last ones, the reviewers' calls with them (a new round is
@@ -297,8 +300,8 @@ export function receiveRecord({
     // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
     // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
     // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).
-    // The size stop's own block needs no gate: a delivery over the room never gets this far, so it is over, PARTIAL too.
-    if (sizeBlock || (result?.status !== 'PARTIAL' && gateClosesRed(gateCheck) && L.openBlockOf(o)?.code === 'gate-red')) L.closeBlock(o);
+    // The size stop's own block needs no gate: it ends when a counted delivery fits, a PARTIAL one too.
+    if ((sizeBlock && fits) || (result?.status !== 'PARTIAL' && gateClosesRed(gateCheck) && L.openBlockOf(o)?.code === 'gate-red')) L.closeBlock(o);
     // The secret scan (H5): hits open secret-found and are kept on the task (secret_found), which the merge reads, so an
     // agent's own `ravenseat block` (which closes the open block) does not let the merge through. A clean, complete scan
     // closes both; an incomplete one (or atReceive off) changes nothing.

@@ -24,9 +24,15 @@ describe('testRoom', () => {
     ['NUL bytes hide no code file, an image is left out', [patch('src/a.test.ts', many(9).map((l) => [...l].join('\0'))), patch('tests/a.png', ['\0x', 'y'])], 0, 100, 9],
     ['a long line counts once per started 120 characters', [patch('src/a.test.ts', ['x'.repeat(120), 'x'.repeat(241)])], 0, 100, 4],
     ['deleted tests give room back', [patch('src/a.test.ts', many(50)), patch('src/b.test.ts', [], many(80))], 0, 100, -30],
-    ['lock files, snapshots, docs and data count on neither side', ['tests/x/yarn.lock', 'src/__snapshots__/a.snap', 'CHANGELOG.md', 'docs/a.md', 'data.json'].map((f) => patch(f, many(400))), 0, 100, 0],
+    ['lock files, snapshots, docs and data count on neither side', ['tests/x/yarn.lock', 'src/__snapshots__/a.snap', 'src/__snapshots__/b.AMBR','CHANGELOG.md', 'docs/a.md', 'data.json'].map((f) => patch(f, many(400))), 0, 100, 0],
   ])('%s', (_name, diffs, fixRounds, room, use) => {
     expect(TR.fromDiff(diffs.join('\n'), { fixRounds })).toMatchObject({ room, use, over: use > room });
+  });
+
+  it('knows its own block from one a red gate opened or took over', () => {
+    const own = { code: 'gate-red', from: 't1', note: `${TR.BLOCK_NOTE} (130 lines)` };
+    const is = (block: object) => TR.isSizeBlock({ test_room: { block: 't1' } }, { ...own, ...block });
+    expect([is({}), is({ from: 't0' }), is({ note: 'quick gates red at receive' })]).toEqual([true, false, false]);
   });
 
   it('the message fits in 8 lines and names the three largest new cases or files; a deleted title is listed, a moved one is not', () => {

@@ -181,13 +181,14 @@ function packageSection(r, { max = 30 } = {}) {
 /**
  * What receive keeps on the task, or null. A task without room and use (older, or not checked: `r` is null) has unknown
  * ones, never 0. `stops` (stopsOf) stays from delivery to delivery; `stopped`: this delivery is sent back for its size, and
- * `block` is the start of the block it opened (isSizeBlock), which only that delivery's record holds.
+ * `block` is the start of the block that stop opened (isSizeBlock), kept until a delivery fits.
  */
 function record(r, { at, tip, task, stopped = false, block = null }) {
   const used = roundsUsed(task);
   const stops = [...new Set([...stopsOf(task).filter((n) => n < used), ...(stopped ? [used] : [])])];
-  const kept = stops.length ? { stops } : null;
-  return r ? { at, tip: tip ?? null, room: r.room, use: r.use, code: r.code, rounds: r.rounds, ...kept, ...(block ? { block } : {}) } : kept;
+  const kept = { ...(stops.length ? { stops } : {}), ...(block ? { block } : {}) };
+  if (r) return { at, tip: tip ?? null, room: r.room, use: r.use, code: r.code, rounds: r.rounds, ...kept };
+  return Object.keys(kept).length ? kept : null;
 }
 
 /** How the note of the size stop's gate-red block starts. */
