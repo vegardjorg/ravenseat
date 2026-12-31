@@ -116,9 +116,11 @@ These tell you when the queue needs you or is done, so you can leave it running:
   same with `DISCORD_WEBHOOK_URL`. If one of them was already on, run its `enable` again: it adds the second event.
 
 The URL or topic is read only from the environment, never from the config or the script: anyone who has it can post to
-you or read your pings, so treat it as a secret. The rest of this part is about the two samples. Without the URL a sample sends nothing and answers one note. Each sends one
-short request with counts only (no task ids, titles or file names), never follows a redirect, stops after 10 s and always
-exits 0, so a failed ping is one row in `hooks.log` and the queue goes on. When the service answers 429 or 5xx, the
+you or read your pings, so treat it as a secret.
+
+The rest of this part is about `slack-queue-idle` and `notify-discord`. Without its URL a sample sends nothing and answers
+one note. Each sends one short request with counts only (no task ids, titles or file names), never follows a redirect,
+stops after 10 s and always exits 0, so a failed ping is one row in `hooks.log` and the queue goes on. When the service answers 429 or 5xx, the
 request is tried once more after the time the service asks for, if that fits in the 10 s. `ravenseat hooks test owner.needed` (or
 `queue.idle`) sends a real ping with a sample payload. Ravenseat itself holds no webhook code: the samples are yours to
 change, for example for Teams.

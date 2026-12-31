@@ -36,9 +36,9 @@ afterAll(() => {
 const readConfig = (f: string) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 describe('the catalog', () => {
-  it('starts with the five wave 1 samples (three checks, two notify), each with an event and a purpose', () => {
+  it('starts with the four wave 1 samples (three checks, one notify), each with an event and a purpose', () => {
     const names = HC.SAMPLES.map((s: { name: string }) => s.name);
-    expect(names.slice(0, 5)).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen', 'ntfy-owner-needed', 'slack-queue-idle']);
+    expect(names.slice(0, 4)).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen', 'slack-queue-idle']);
     expect(HC.sampleFor('diff-hygiene').event).toBe('before.merge');
     expect(HC.sampleFor('migration-safety').event).toBe('before.merge');
     expect(HC.sampleFor('bootstrap-codegen').event).toBe('worktree.created');
@@ -49,7 +49,7 @@ describe('the catalog', () => {
 
   it('wave 2: lists the eight new samples, each with its events, a shipped file and a catalog line', () => {
     const events = Object.fromEntries(HC.SAMPLES.map((s: { name: string; events: string[] }) => [s.name, s.events]));
-    expect(Object.keys(events).slice(5, 13)).toEqual(Object.keys(WAVE2));
+    expect(Object.keys(events).slice(4, 12)).toEqual(Object.keys(WAVE2));
     for (const [name, evs] of Object.entries(WAVE2)) {
       expect(events[name]).toEqual(evs);
       expect(HC.sampleFor(name).event).toBe(evs[0]);
@@ -85,8 +85,8 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     expect(contract).toContain('(plugins.md#the-catalog)');
   });
 
-  it('each of the 17 samples passes the plugin format, and each env name it lists is read by its script', () => {
-    expect(HC.SAMPLES).toHaveLength(17);
+  it('each of the 16 samples passes the plugin format, and each env name it lists is read by its script', () => {
+    expect(HC.SAMPLES).toHaveLength(16);
     for (const s of HC.SAMPLES) {
       const r = PM.checkManifest(HC.sampleManifest(s));
       expect(r.error, s.name).toBeNull();
@@ -234,7 +234,7 @@ describe('enable and disable', () => {
     const lines = HC.enableSample('jira-sync', { root, configFile, env }).lines;
     expect(lines).toContain('Not set in your environment: JIRA_EMAIL, JIRA_PROJECT');
     expect(lines.join('\n')).not.toMatch(/fake-/);
-    const set = HC.enableSample('ntfy-owner-needed', { root, configFile, env: { NTFY_TOPIC: 'fake-topic-1' } }).lines.join('\n');
+    const set = HC.enableSample('notify-discord', { root, configFile, env: { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake-1' } }).lines.join('\n');
     expect(set).not.toMatch(/Not set|fake-/);
     // An optional one is no gap.
     expect(HC.enableSample('bundle-size', { root, configFile, env: {} }).lines.join('\n')).not.toMatch(/Not set/);
@@ -452,13 +452,12 @@ describe('the slack plugin and the sample slack-queue-idle (PLUGIN-SLACK-1)', ()
   });
 });
 
-describe('the discord and ntfy plugins and their old samples (PLUGIN-DISCORD-1)', () => {
+describe('the discord plugin and its old sample (PLUGIN-DISCORD-1)', () => {
   it.each([
     ['discord', 'notify-discord', 'Discord'],
-    ['ntfy', 'ntfy-owner-needed', 'ntfy'],
   ])('%s and %s: a warning shows on both when both are on, and neither is turned off', (plugin, sample, service) => {
     const { root, configFile } = project();
-    const env = { NTFY_TOPIC: 'fake-topic', DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake', DISCORD_BOT_TOKEN: 'fake-token', DISCORD_USER_ID: '1' };
+    const env = { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake', DISCORD_BOT_TOKEN: 'fake-token', DISCORD_USER_ID: '1' };
     expect(HC.enableSample(sample, { root, configFile, env }).lines.join('\n')).not.toMatch(/Clashes/);
     const line = `Clashes with ${sample}, which is on too: both write to ${service}. Keep one of them: ravenseat plugins disable ${sample}, or ravenseat plugins disable ${plugin}.`;
     expect(HC.enableSample(plugin, { root, configFile, env }).lines).toContain(line);

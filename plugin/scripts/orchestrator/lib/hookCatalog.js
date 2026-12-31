@@ -87,17 +87,6 @@ const SAMPLES = Object.freeze(
       timeoutSec: 300,
     },
     {
-      name: 'ntfy-owner-needed',
-      version: '1.1.0',
-      title: 'Phone ping when you are needed',
-      category: 'notify',
-      event: 'owner.needed',
-      file: 'ntfy-owner-needed.mjs',
-      purpose: 'a phone ping through ntfy when owner questions wait (the topic from NTFY_TOPIC)',
-      blockable: false,
-      env: [need('NTFY_TOPIC', 'an ntfy topic name, or the https URL of a topic on your own server')],
-    },
-    {
       name: 'slack-queue-idle',
       version: '1.1.0',
       title: 'Slack message when the queue is idle or needs you',
@@ -271,6 +260,32 @@ const SAMPLES = Object.freeze(
   ),
 );
 
+/**
+ * Samples that no longer ship, with the plugin that took over (`use`). Not in the catalog, but still known by name: a copy in
+ * a project runs on, is listed and can be turned off.
+ */
+const RETIRED = Object.freeze([
+  Object.freeze({
+    name: 'ntfy-owner-needed',
+    use: 'ntfy',
+    version: '1.1.0',
+    title: 'Phone ping when you are needed',
+    category: 'notify',
+    event: 'owner.needed',
+    events: Object.freeze(['owner.needed']),
+    file: 'ntfy-owner-needed.mjs',
+    purpose: 'a phone ping through ntfy when owner questions wait (the topic from NTFY_TOPIC)',
+    blockable: false,
+    timeoutSec: null,
+    env: Object.freeze([Object.freeze(need('NTFY_TOPIC', 'an ntfy topic name, or the https URL of a topic on your own server'))]),
+    wants: Object.freeze([]),
+  }),
+]);
+
+/** The line about a retired sample: what to use instead, and that a copy goes on. */
+const retiredLine = (s) =>
+  `${s.name} no longer ships with Ravenseat: ${s.use} does the same and more. Turn that on with: ravenseat plugins enable ${s.use}. A copy of ${s.name} that is on goes on working until you turn it off with: ravenseat plugins disable ${s.name}`;
+
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /** The names in hooks a plugin gets an entry under: its events, or NO_EVENT when its file names none at all. */
@@ -282,9 +297,9 @@ const eventsText = (p) => p.events.join(', ') || 'no event';
 /** How to try a plugin that no event runs, as a sentence. */
 const tryText = (p) => (p.commands.length ? `Try it with: ravenseat ${p.name} ${p.commands[0].name}` : p.types && !p.panels.length && !p.pages.length ? 'Its task types are in: ravenseat types' : 'Its panels and pages are on the board');
 
-/** The sample by name, or null. */
+/** The sample by name, also a retired one, or null. */
 function sampleFor(name) {
-  return SAMPLES.find((s) => s.name === name) ?? null;
+  return [...SAMPLES, ...RETIRED].find((s) => s.name === name) ?? null;
 }
 
 /** The plugin that ships as the folder <sampleDir>/<name>/, as checkManifest gives it, or null. */
@@ -374,11 +389,12 @@ function scriptRel(name) {
 }
 
 /**
- * The line about a copied sample that is older than the one that ships, by the version in its first line, or null.
+ * The line about a copied sample that is retired, or older than the one that ships by the version in its first line, or null.
  * @param {string|null} text the copy's text
  * @param {boolean} block is it turned on with --block (enable without it would take that away)
  */
 function olderCopy(s, text, block) {
+  if (s.use) return retiredLine(s);
   if (text === null) return null;
   const have = /^\uFEFF?\/\/ [a-z-]+ (\d+\.\d+\.\d+):/.exec(text)?.[1] ?? FIRST_VERSION;
   if (have.localeCompare(s.version, 'en', { numeric: true }) >= 0) return null;
@@ -520,7 +536,7 @@ function powersOn(hooks, runs) {
 
 /** The plugin folders of a project; a sample's name is taken. */
 function readPlugins(root) {
-  return PM.readPlugins(root, { taken: SAMPLES.map((s) => s.name) });
+  return PM.readPlugins(root, { taken: [...SAMPLES, ...RETIRED].map((s) => s.name) });
 }
 
 /**
@@ -546,7 +562,7 @@ function installedPlugins({ root, hooks = {}, records = {}, env = process.env, s
     const p = row(PM.checkManifest(sampleManifest(s)).plugin, 'sample', runs);
     return { ...p, older: olderCopy(s, copyOf(root, s.name), p.on.some((ev) => hooks[ev].some((e) => runs(e) && e.cmd.includes('--block')))) };
   };
-  const samples = SAMPLES.map(sampleRow).filter(
+  const samples = [...SAMPLES, ...RETIRED].map(sampleRow).filter(
     (p) => p.on.length || fs.existsSync(path.join(root, ...scriptRel(p.name).split('/'))),
   );
   return { plugins: [...read.plugins.map((p) => row(p, 'folder', runsPlugin(root, p.name))), ...samples], problems: read.problems };
@@ -871,6 +887,7 @@ function enableSample(name, { root, configFile, block = false, sampleDir = SAMPL
     const shipped = folderSample(name, sampleDir);
     return shipped ? enableFolder(shipped, sampleDir, o) : enablePlugin(name, o);
   }
+  if (s.use) return { code: 1, lines: [retiredLine(s)] };
   if (block && !s.blockable) return { code: 2, lines: [`${name} never blocks, so --block does not apply (it runs on ${s.event}).`] };
   const source = path.join(sampleDir, s.file);
   let sample;

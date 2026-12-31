@@ -101,7 +101,6 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
 | `ntfy` | `queue.idle`, `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: that the queue is idle, how many new questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
-| `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
 | `discord` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
@@ -496,7 +495,7 @@ and run `ravenseat plugins enable ntfy`. A password manager can make the name: 3
 - When ntfy is down or asks to wait, the text or the count comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
   When a text still waits after three tries, a count is sent. Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's
   name is never written there, only a hash of its address.
-- **It replaces `ntfy-owner-needed`**, which still works. With both on, `ravenseat plugins` warns you.
+- **It replaces `ntfy-owner-needed`**, which no longer ships. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over.
 - `ravenseat plugins test ntfy` sends a real ping that the queue is idle. `ravenseat hooks test owner.needed` sends a count only before the
   background reader's first events, when it has another topic, or when something still waits after three tries.
 - Not yet tried against the real ntfy.
@@ -546,7 +545,7 @@ A test of these runs in the project's main folder, not in a new worktree.
 |---|---|---|---|---|
 | `standup-note` | nothing | writes task ids and titles to a local file | local | `test` writes a line for `SAMPLE-1` in today's file |
 | `notify-sound` | a sound device | plays a sound | local | `test` plays it |
-| `ntfy-owner-needed`, `notify-discord`, `slack-queue-idle` | an ntfy topic or a webhook address | sends a count to ntfy, Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
+| `notify-discord`, `slack-queue-idle` | a webhook address | sends a count to Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
 | `ntfy` | an ntfy topic | sends a count, and that the queue is idle. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping** |
 
 ### Answers from your phone
