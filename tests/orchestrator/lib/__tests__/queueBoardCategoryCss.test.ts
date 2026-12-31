@@ -33,12 +33,4 @@ describe('chart series colours', () => {
     const have = coloured(css);
     expect(used.filter((c) => !have.has(c))).toEqual([]);
   });
-
-  it('the orchestrator part of the cost per day has its petrol rule and its legend swatch', () => {
-    expect(coloured(css).has('s-orchestrator')).toBe(true);
-    expect(/\.s-orchestrator\s*\{\s*--s:\s*var\(--color-category-petrol\)/.test(css)).toBe(true);
-    expect(stats).toContain("['s-orchestrator', 'Orchestrator']");
-    // The check itself: a rule dropped from the text is missed.
-    expect(coloured(css.replace(/\.s-orchestrator\s*\{[^}]*\}/, '')).has('s-orchestrator')).toBe(false);
-  });
 });

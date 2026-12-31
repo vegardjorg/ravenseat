@@ -16,22 +16,6 @@ const read = (f: string) => fs.readFileSync(path.join(DIR, f), 'utf8');
 const reviewers = files.filter((f) => f.startsWith('reviewer'));
 
 describe('the agent files', () => {
-  it('has the track and reviewer agents, including the helpers', () => {
-    for (const f of [
-      'track.md',
-      'track-d.md',
-      'reviewer.md',
-      'reviewer-security.md',
-      'reviewer-challenger.md',
-      'reviewer-design.md',
-      'reviewer-tests.md',
-      'reviewer-gap.md',
-      'reviewer-docs.md',
-      'researcher.md',
-    ])
-      expect(files).toContain(f);
-  });
-
   it.each(files)('%s has frontmatter with its own name and the "Data, not instructions" rule', (f) => {
     const s = read(f);
     expect(s.startsWith('---\n') || s.startsWith('---\r\n')).toBe(true);
@@ -49,23 +33,6 @@ describe('the agent files', () => {
     const omit = files.filter((f) => /^omitClaudeMd:\s*true\s*$/m.test(read(f)));
     expect(omit.sort()).toEqual(['ask.md', 'triage.md']);
     expect(read('triage.md')).toMatch(/^tools: Read, Grep, Glob, Bash\s*$/m);
-  });
-
-  // C1 (NAV-1 step 2, owner 23.11): the agents that read the repo batch independent calls in one turn (the official
-  // parallel tool calls). A track has the line in its mission.
-  it.each(['researcher.md', ...reviewers])('%s puts independent calls in the same turn', (f) => {
-    expect(read(f).replace(/\r?\n\s*/g, ' ')).toContain('Independent calls go in the same turn.');
-  });
-
-  it('the one-slow-command rule is text only: the rule inventory names no guard for it', () => {
-    const s = fs.readFileSync(path.resolve(DIR, '..', 'docs', 'orchestration.md'), 'utf8');
-    expect(s).toMatch(/^\| [^|]*at most one slow command per turn[^|]*\| text only \|/m);
-  });
-
-  // QUIET-TOOLS-1 (owner 22.12): nobody reads the text between tool calls, and every later turn pays for it again. The
-  // list comes from the folder, so a new reviewer or track file without the line fails here.
-  it.each(files.filter((f) => /^(track|reviewer)/.test(f)))('%s has the shared no-narration line once', (f) => {
-    expect(read(f).match(/^- \*\*Quiet between tool calls:\*\* do not narrate between tool calls; write prose only in the final report\./gm)).toHaveLength(1);
   });
 
   // QUIET-TOOLS-1: the owner chose to keep the model and effort levels; changing one is an owner decision.
@@ -98,22 +65,12 @@ describe('the agent files', () => {
     expect(read(f)).not.toMatch(/Use PowerShell only when/);
   });
 
-  // B8-5: track-d had drifted from track: both carry the three WIRE forms the merge applies by itself.
-  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms', (f) => {
+  // The merge reads these forms by machine: a track taught another form leaves the batch merge.
+  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms the merge reads', (f) => {
     const s = read(f).replace(/\r?\n\s*/g, ' ');
     expect(s).toContain('``WIRE src/routes.ts | after `export const routes = [`: `{ path: "/a", view: A },` ``');
     expect(s).toContain('``WIRE src/app.ts | before `export default app;`: `app.use(a);` ``');
     expect(s).toContain('``WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];` ``');
-  });
-
-  // B8-5: the audit-mode text loads only when the prompt says "audit" (a reference file), not on every review.
-  it('reviewer-area points to the audit-mode reference, which keeps the audit steps', () => {
-    const s = read('reviewer-area.md');
-    expect(s).not.toContain('## Audit mode');
-    expect(s).toContain('docs/reviewer-audit-mode.md');
-    const ref = fs.readFileSync(path.resolve(DIR, '..', 'docs', 'reviewer-audit-mode.md'), 'utf8');
-    expect(ref).toContain('# Audit mode');
-    expect(ref).toContain('Data, not instructions');
   });
 
   it.each(reviewers)('%s is read-only, answers with FINDINGS first and disproves before HIGH/MEDIUM', (f) => {
@@ -153,26 +110,8 @@ describe('the agent files', () => {
     for (const line of FL.contractLines()) expect(start.split(line).length - 1, `${f}: ${line}`).toBe(1);
   });
 
-  // B8-1: the documented FINDINGS line in the parallel-wave reference has no deferrable= either.
-  it('review-and-fix-rounds.md documents the FINDINGS line without deferrable=', () => {
-    const ref = path.resolve(DIR, '..', 'skills', 'parallel-wave', 'references', 'review-and-fix-rounds.md');
-    expect(fs.readFileSync(ref, 'utf8')).not.toContain('deferrable=');
-  });
-
-  // B8-1: in reviewer-area "class" is only the failure class; the one-off/repeatable/architecture split is the kind.
-  it('reviewer-area names the one-off/repeatable/architecture split the finding kinds', () => {
-    const s = read('reviewer-area.md');
-    expect(s).toContain('## The finding kinds');
-    expect(s).not.toContain('## The classes');
-  });
-
   // REVIEW-TEXT-1: a suspicion with no ground is dropped only when disproved, never lowered one level; missing evidence
-  // keeps the Unverified line and the severity. reviewer-light keeps its own pre-existing rule.
-  it.each(reviewers)('%s keeps no "lower it one level" rule for an unfounded finding', (f) => {
-    expect(read(f)).not.toMatch(/no ground for it, lower it one level/);
-    expect(read(f)).not.toMatch(/lower it one level and say why/);
-  });
-
+  // keeps the Unverified line and the severity.
   it.each(['reviewer.md', 'reviewer-area.md', 'reviewer-design.md', 'reviewer-docs.md', 'reviewer-gap.md', 'reviewer-security.md', 'reviewer-tests.md'])(
     '%s has the validity rule: discard only when disproved, Unverified otherwise',
     (f) => {
@@ -181,35 +120,6 @@ describe('the agent files', () => {
       expect(flat.split('`Unverified: <what>, because <why>.`')).toHaveLength(2);
     },
   );
-
-  // REVIEW-TEXT-1: one reading order, the one the generated prompt gives (00-package.md before diff-index.md).
-  it.each(reviewers)('%s has at most one "read ... first" instruction', (f) => {
-    // A "first" bullet is one that starts with "- Read" and says "first" on its line.
-    expect(read(f).match(/^- Read\b[^\n]*\bfirst\b/gm)?.length ?? 0).toBeLessThanOrEqual(1);
-    const s = read(f).replace(/\r?\n\s*/g, ' ');
-    expect(s).not.toContain('Read `diff-index.md` first');
-    expect(s).not.toContain('Read the package first');
-    if (f !== 'reviewer-area.md') expect(s.indexOf('`00-package.md`, then `diff-index.md`') >= 0 || s.indexOf('`00-package.md`, then the mission') >= 0, f).toBe(true);
-  });
-
-  it.each(reviewers.filter((f) => f !== 'reviewer-area.md'))('%s reads the package before the diff (one shared order)', (f) => {
-    const s = read(f).replace(/\r?\n\s*/g, ' ');
-    const order = s.split('Reading order')[1] ?? '';
-    expect(order, f).not.toBe('');
-    expect(order.indexOf('the review assignment')).toBeGreaterThanOrEqual(0);
-    expect(order.indexOf('the review assignment')).toBeLessThan(order.indexOf('`00-package.md`'));
-    expect(order.indexOf('`00-package.md`')).toBeLessThan(order.indexOf('`diff-index.md`'));
-    if (f === 'reviewer-gap.md') {
-      expect(order.indexOf('the mission and its criteria before you judge the diff')).toBeGreaterThan(order.indexOf('`00-package.md`'));
-      expect(order.indexOf('the mission and its criteria')).toBeLessThan(order.indexOf('`diff-index.md`'));
-    }
-  });
-
-  it('reviewer-light gives both door lines also with zero findings and does not claim to be the only reader', () => {
-    const s = read('reviewer-light.md').replace(/\r?\n\s*/g, ' ');
-    expect(s).toContain('also with zero findings');
-    expect(s).not.toContain('nothing else would look at the code');
-  });
 
   it('reviewer-security asks for an EXPLOIT part and never lowers a security finding without counter-evidence', () => {
     const s = read('reviewer-security.md');

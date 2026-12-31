@@ -670,6 +670,10 @@ describe('the key, the text-only client and the plan write routes (from the cut 
   it('the board client never turns queue text into HTML (no innerHTML, outerHTML, insertAdjacentHTML or eval)', () => {
     const code = boardSource().replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
     expect(code).not.toMatch(/\.innerHTML\s*=|outerHTML\s*=|insertAdjacentHTML|\beval\(/);
+    // mascot.js is outside board/, so boardSource() does not hold it. Off on the server is off for every viewer.
+    const mascot = fs.readFileSync(path.join(CLIENT, 'mascot.js'), 'utf8');
+    expect(mascot).not.toMatch(/\.innerHTML\s*=/);
+    expect(mascot).toMatch(/if \(locked\(\) \|\| gone\) return 'off';/);
   });
 
   it('POST /api/plan-proposal: boardCall builds the owner call and refuses a bad body (no flag as an id)', () => {

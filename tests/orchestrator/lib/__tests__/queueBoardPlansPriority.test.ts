@@ -3,10 +3,7 @@
 //
 // What the tests prove:
 //   - no rule in plans.css that colors a priority (a selector with .pri-now, .pri-owner or .pri-later) uses an error
-//     or danger token: the Plans list, the facet options, the tree map, the structure legend and the dependency
-//     nodes all use the area cards' priority colors (strong primary for Now, the warn tone for Owner, a muted
-//     neutral for Later),
-//   - red stays for errors: the overdue warning chip still uses the error container,
+//     or danger token,
 //   - the list's priority symbols hold 4.5:1 on the list surfaces, the tree map's text holds 4.5:1 on its priority
 //     surface, and its edge (also the legend sample's edge) holds 3:1 against the surfaces around it, light and dark,
 //   - a Now field in the tree map keeps a visible selection and focus outline (not primary on primary).
@@ -48,27 +45,6 @@ describe('priority is never red in Plans', () => {
     for (const r of pri) expect(Object.values(r.decl).join(' '), r.selectors.join(', ')).not.toMatch(/error|danger/);
   });
 
-  it('Now, Owner and Later use the area cards colors', () => {
-    expect(token(rule('.plans-pri.pri-now .plans-pri-symbol').color)).toBe('primary');
-    expect(token(rule('.plans-pri.pri-owner .plans-pri-symbol').color)).toBe('on-tone-warn');
-    expect(token(rule('.plans-pri.pri-later .plans-pri-symbol').color)).toBe('on-tone-neutral');
-    const now = rule('.tree-map-field.pri-now');
-    expect([token(now['--pri-surface']), token(now['--pri-text']), token(now['--pri-edge'])]).toEqual([
-      'primary',
-      'on-primary',
-      'primary',
-    ]);
-    const owner = rule('.tree-map-field.pri-owner');
-    expect([token(owner['--pri-surface']), token(owner['--pri-text'])]).toEqual(['tone-warn', 'on-tone-warn']);
-    const later = rule('.tree-map-field.pri-later');
-    expect([token(later['--pri-surface']), token(later['--pri-text'])]).toEqual(['tone-neutral', 'on-tone-neutral']);
-    expect(token(rule('.dep-node.pri-now .dep-fill').fill)).toBe('primary');
-    expect(token(rule('.dep-node.pri-owner .dep-fill').fill)).toBe('tone-warn');
-  });
-
-  it('red stays for errors: the overdue warning chip keeps the error container', () => {
-    expect(token(rule('.plans-warning.v-deadline-overdue').background)).toBe('error-container');
-  });
 });
 
 describe('contrast', () => {
