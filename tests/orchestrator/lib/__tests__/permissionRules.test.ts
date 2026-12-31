@@ -14,7 +14,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import { findBroad } from '../../../../plugin/scripts/orchestrator/lib/broadPermissions';
-import { GROUP_ASKS, GROUPS, rulesFor, safeAllow } from '../../../../plugin/scripts/orchestrator/lib/permissionRules';
+import { GROUPS, rulesFor, safeAllow } from '../../../../plugin/scripts/orchestrator/lib/permissionRules';
 
 const ALL_OFF = { enabled: true, queueRead: false, queueWork: false, gitLocal: false, folders: false, checkpoints: false, tests: false };
 const only = (key: string) => ({ ...ALL_OFF, [key]: true });
@@ -176,7 +176,6 @@ describe('rulesFor: each group alone gives exactly its rules, in both forms', ()
     // No allow can cover git branch -D.
     expect(r.allow.some((a) => /git branch(?: \*|\*)/.test(a))).toBe(false);
     expect(r.ask).toEqual(sortedUnique(['git fetch *--upl*', 'git fetch-pack*'].flatMap(both)));
-    expect(r.ask).toEqual(GROUP_ASKS.gitLocal.flatMap(both).sort());
   });
 
   it('gitLocal: no allow covers git fetch-pack, and a fetch with a program option asks (review H1)', () => {

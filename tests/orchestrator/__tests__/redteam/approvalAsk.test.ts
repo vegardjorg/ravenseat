@@ -115,7 +115,7 @@ describe('the main session passes an override', () => {
 
 describe('the permission mode decides who answers', () => {
   const ask = { decision: 'ask', rule: 'override-flag', reason: 'Approval: x.', approval: true };
-  it.each(AA.ASK_MODES)('%s: the dialog', (mode: string) => {
+  it.each(['default', 'acceptEdits', 'plan', 'auto'])('%s: the dialog', (mode: string) => {
     expect(AA.forMode(ask, mode).decision).toBe('ask');
   });
   it.each(AA.DENY_MODES)('%s: denied, with the way out', (mode: string) => {
@@ -254,6 +254,8 @@ describe('through the hooks as hooks.json wires them', () => {
     expect(merge()).toBe('ask'); // the record still lists queueWork's allow rules: they would pass the override
     fs.writeFileSync(record, JSON.stringify({ version: 1, allow: ['Bash(npm run build)'], ask: [], additionalDirectories: [] }));
     expect(merge()).toBeNull(); // only rules outside the groups: nothing to cover
+    fs.writeFileSync(record, `\ufeff${fs.readFileSync(record, 'utf8')}`);
+    expect(merge()).toBeNull(); // the same record saved with a byte order mark is read, not taken as broken
     fs.writeFileSync(record, '{ broken');
     expect(merge()).toBe('ask'); // queueWorkInForce's fail-closed answer
   }, 60_000);

@@ -1,10 +1,10 @@
 // =============================================================
-// trackGuard.test.ts: the context guard and readGuard for the track agents.
+// trackGuard.test.ts: the transcript reading and readGuard for the track agents.
 //
-// Locks: no effect in the main session (without agent_type) or for other agent types, no effect below the threshold,
-// one message at the threshold, no repetition; and that readGuard denies files that are loaded automatically and whole large
+// Locks: that readGuard denies files that are loaded automatically and whole large
 // files, but lets excerpts through, and can be extended with config().readGuard. Finally a smoke test of the hooks themselves
-// (child process, temp files). The logic: lib/trackGuard.js.
+// (child process, temp files; one context message at the hard limit, no repetition). The logic: lib/trackGuard.js; when
+// the context guard speaks: contextGuardTrack.test.ts.
 // =============================================================
 import { describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -14,14 +14,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
-  TRACK_THRESHOLD,
   readRules,
   queueAgentTypes,
   lastContext,
   lastContextFromFile,
   readTail,
   subagentTranscript,
-  assessContext,
   assessReading,
 } from '../../../../plugin/scripts/orchestrator/lib/trackGuard';
 
@@ -103,36 +101,6 @@ describe('lastContextFromFile (AUD-B5-2: a short tail first)', () => {
       expect(lastContextFromFile(file, { short: 1024 })).toBeNull();
       expect(lastContext(readTail(file))).toBeNull();
     });
-  });
-});
-
-describe('the context guard', () => {
-  it('no effect in the main session or for other agent types', () => {
-    expect(assessContext({ agentType: undefined, context: 500_000 })).toBeNull();
-    expect(assessContext({ agentType: null, context: 500_000 })).toBeNull();
-    expect(assessContext({ agentType: 'general-purpose', context: 500_000 })).toBeNull();
-    expect(assessContext({ agentType: 'reviewer', context: 500_000 })).toBeNull();
-  });
-  it('no effect below the threshold or without a measurement', () => {
-    expect(assessContext({ agentType: 'track', context: TRACK_THRESHOLD - 1 })).toBeNull();
-    expect(assessContext({ agentType: 'track', context: null })).toBeNull();
-  });
-  it('one message at the threshold, for track and track-d', () => {
-    const s = assessContext({ agentType: 'track', context: TRACK_THRESHOLD });
-    expect(s?.threshold).toBe(TRACK_THRESHOLD);
-    expect(s?.message).toMatch(/handover\.md/);
-    expect(s?.message).toMatch(/PARTIAL/);
-    expect(assessContext({ agentType: 'track-d', context: 300_000 })).not.toBeNull();
-  });
-  it('no repetition when the threshold has already fired', () => {
-    expect(
-      assessContext({ agentType: 'track', context: 350_000, triggered: [TRACK_THRESHOLD] }),
-    ).toBeNull();
-  });
-  it('the threshold can be overridden', () => {
-    expect(
-      assessContext({ agentType: 'track', context: 150_000, threshold: 100_000 }),
-    ).not.toBeNull();
   });
 });
 
@@ -335,7 +303,7 @@ describe('the hooks (smoke test)', () => {
       event: 'contextGuard',
       track: 'TEST-1',
       agent_id: 'a1',
-      threshold: TRACK_THRESHOLD,
+      threshold: 280_000,
     });
     fs.rmSync(d, { recursive: true, force: true });
   });

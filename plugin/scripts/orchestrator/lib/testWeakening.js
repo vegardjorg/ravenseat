@@ -101,7 +101,16 @@ function isTestFile(p, extra = []) {
   return (extra ?? []).some((g) => globMatch(g, s));
 }
 
-/** Is a marker searched for in this file? Test files, and every .rs file (Rust unit tests live inline in src/). */
+/** Folders for test data and doubles, which often stand outside a test folder (lib/deltaClass.js FIXTURE_DIRS, but not `helpers`: product code has those). */
+const TEST_DATA_DIRS = ['fixtures', 'fixture', '__fixtures__', 'mocks', '__mocks__', '__snapshots__', 'testdata', 'test-data', 'cypress'];
+
+/** Any text that belongs to the tests: a test file, or whatever lies under a test folder (a fixture .json or .txt too). */
+function isTestText(p, extra = []) {
+  const dirs = norm(p).toLowerCase().split('/').slice(0, -1);
+  return isTestFile(p, extra) || dirs.some((d) => TEST_DIRS.includes(d) || TEST_DATA_DIRS.includes(d));
+}
+
+/** Is a marker searched for in this file?Test files, and every .rs file (Rust unit tests live inline in src/). */
 function markerFile(p, extra) {
   return isTestFile(p, extra) || /\.rs$/i.test(norm(p));
 }
@@ -656,7 +665,10 @@ function focusHits(r) {
 module.exports = {
   focusHits,
   MARKERS,
+  CODE_EXT,
+  TEST_HEAD,
   isTestFile,
+  isTestText,
   assertionLines,
   extraMarkers,
   norm,

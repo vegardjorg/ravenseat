@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ENDED, ENV_KEY, ENV_TEAM, NAME, Quiet, REQUEST_MS, fromSync, isMap, readLinks, readPages, reason, syncedIssues } from './index.mjs';
+import { ENDED, ENV_KEY, ENV_TEAM, NAME, Quiet, REQUEST_MS, fromSync, isMap, readLinks, readPages, readSync, reason, syncedIssues } from './index.mjs';
 
 const BUDGET_MS = 25_000; // Ravenseat stops the run at 30 s
 const PAGE_MAX = 200; // the issues the page takes
@@ -22,14 +22,14 @@ const Q_OPEN =
 const cut = (v, max) => (typeof v === 'string' ? v.slice(0, max) : undefined);
 
 /**
- * What the page gets, in Linear's order. An issue of linear-sync is a task already and is left out. A text there is no room for
+ * What the page gets, in Linear's order. An issue made from a task, here or by linear-sync, is a task already and is left out. A text there is no room for
  * is left out of its item, which the page treats as not read.
  */
 export function itemsOf(nodes, { links, synced }) {
   const seen = new Set();
   const open = nodes
     .map((n) => (isMap(n) ? n : {}))
-    .filter((n) => !ENDED.includes(n.state?.type) && !fromSync(n, synced) && !(n.id && seen.has(n.id)) && seen.add(n.id));
+    .filter((n) => !ENDED.includes(n.state?.type) && !fromSync(n, synced) && !links[n.id]?.made && !(n.id && seen.has(n.id)) && seen.add(n.id));
   let room = TEXTS_BYTES;
   return open.map((n, i) => {
     // An issue moved to another team has a new key. Its task was made under the old one.
@@ -62,7 +62,7 @@ export async function main({
     if (!key) throw new Quiet(`${ENV_KEY} is not set, so no issue was fetched`);
     const data = readLinks(dir);
     if (!data) throw new Quiet(`${NAME}.json is damaged, so it is not known which issues are tasks already: no issue was fetched. Repair it or delete it`);
-    const synced = syncedIssues(dir);
+    const synced = syncedIssues(readSync(dir));
     const team = String(env[ENV_TEAM] ?? '').trim();
     const left = () => end - now();
     const ctx = { key, send, left, requestMs: () => Math.max(1, Math.min(REQUEST_MS, left())) };

@@ -51,6 +51,12 @@ export function changedFiles({ git, cwd, K, option }) {
     for (const f of want) if (fresh.has(f)) map.set(f, 'all');
     return map;
   };
+  // The branch's own diff for the test size (lib/testRoom.js); null for the merge step, which never checks it.
+  const ownDiff = () => {
+    if (trackBase) return null;
+    const text = git('diff', ...require('../../lib/testRoom.js').DIFF_ARGS, fork);
+    return { text, fresh: lines(untracked), branch: (git('rev-parse', '--abbrev-ref', 'HEAD') ?? '').trim() };
+  };
   if (trackBase) {
     const own = require('../../lib/trackDiff.js').trackChangedFiles({
       git: (...a) => git(...a),
@@ -66,7 +72,52 @@ export function changedFiles({ git, cwd, K, option }) {
     files: files.filter((f) => fs.existsSync(path.join(cwd, f))).sort(),
     touched: files.slice().sort(),
     addedLines,
+    ownDiff,
   };
+}
+
+/** The name (and the command line shown) of the built-in test size check. */
+export const TEST_ROOM_CHECK = 'test size (new test lines, built in)';
+
+/** The queue task a branch belongs to, null when there is none; throws when the queue cannot be read. */
+function taskOnBranch(branch, K) {
+  const { parseJson } = require('../../lib/stateFile.js');
+  const queue = parseJson(fs.readFileSync(path.join(require('../../lib/queueConfig.js').dataFolder(), 'queue.json'), 'utf8'));
+  return queue.tasks.find((t) => (t?.branch ? t.branch === branch : `${K.branchPrefix}${t?.id}` === branch)) ?? null;
+}
+
+/**
+ * The test size of the branch's task (lib/testRoom.js), or null when there is nothing to say: the setting is off, the
+ * branch has no task, or the tests fit. `stop` makes the precheck red; `lines` is what the track reads. A diff or a queue
+ * that cannot be read gives one line and no stop: receive checks again.
+ * @returns {{ stop: boolean, lines: string[] } | null}
+ */
+export function testRoomCheck(ch, { cwd, K, readTask = taskOnBranch }) {
+  const TR = require('../../lib/testRoom.js');
+  const mode = TR.modeOf(K.testWeakening);
+  const own = mode === 'off' ? null : ch.ownDiff?.();
+  if (!own) return null;
+  let task;
+  try {
+    task = readTask(own.branch, K);
+  } catch {
+    return { stop: false, lines: [TR.NOT_CHECKED] };
+  }
+  if (!task) return null;
+  const fresh = own.fresh.flatMap((p) => {
+    try {
+      return [{ path: p, text: fs.readFileSync(path.join(cwd, p), 'utf8') }];
+    } catch {
+      return []; // error-ignored: a new file that is gone or no plain file has no lines; receive counts what is committed
+    }
+  });
+  const r = TR.fromDiff(own.text, {
+    fresh,
+    fixRounds: TR.roundsOf(task),
+    testPaths: K.testWeakening?.testPaths,
+  });
+  if (!r) return { stop: false, lines: [TR.NOT_CHECKED] };
+  return r.over ? { stop: mode === 'stop', lines: TR.message(r, { stop: mode === 'stop' }) } : null;
 }
 
 /** LINT-NODE-1: the name (and the command line shown) of the built-in node safety check; it runs in-process. */
@@ -190,15 +241,16 @@ export function packageScripts(dir, base, show = gitShow) {
  * `changed()`: changedFiles of this run; `runShell`, `writeGateLog`, `logRun`: the run's own (gates.mjs);
  * `logCommand(command, r)`: a command's output into the --log file, quoted (in gates.mjs, where a guard test reads it);
  * `readScripts(cwd, base)`: the package.json scripts for the guard test decision (packageScripts; a test passes its own);
+ * `readTask(branch, K)`: the branch's queue task for the test size (taskOnBranch; a test passes its own);
  * `trackTime({ cwd, prefix })`: the track's time line or null (lib/trackClock.js timeLineHere; a test passes its own).
  */
-export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun, logCommand, readScripts = null, trackTime = null }) {
+export async function precheckMode({ args, cwd, K, logFile, changed, runShell, writeGateLog, logRun, logCommand, readScripts = null, readTask, trackTime = null }) {
   // The gate log files of the precheck commands that were not green, for the row and the red line.
   const precheckRedLogs = [];
-  let nodeSafety = null;
-  /** One precheck command: runShell (the built-in node safety check in-process), and the output in its gate log file and the --log file. */
+  const builtIn = new Map();
+  /** One precheck command: runShell (a built-in check in-process), and the output in its gate log file and the --log file. */
   const runCommand = async (command, { timeoutMs }) => {
-    const r = nodeSafety && command === nodeSafety.command ? nodeSafety.run() : await runShell(command, { timeoutMs });
+    const r = builtIn.get(command)?.run() ?? (await runShell(command, { timeoutMs }));
     const own = writeGateLog(command, `exit ${r.status ?? 'unknown'}${r.timedOut ? ', timeout' : ''}`, r.out);
     if (own && (r.status !== 0 || r.timedOut)) precheckRedLogs.push(own);
     logCommand(command, r);
@@ -232,14 +284,25 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
     checks,
   });
   const guardChecks = guard ? P.checksFrom({ ...K.gates, precheck: [{ name: guard.name, command: guard.command }] }, exists) : [];
+  // Tests over the room: red before the slow guard tests when the setting is stop. Otherwise it is no check of its own, so
+  // a precheck where nothing else ran never turns GREEN on it; the lines are printed at the end.
+  const room = testRoomCheck(ch, { cwd, K, readTask });
+  if (room?.stop) {
+    const check = { name: TEST_ROOM_CHECK, command: TEST_ROOM_CHECK, budgetSec: 60, run: () => ({ status: 1, out: room.lines.join('\n') }) };
+    builtIn.set(check.command, check);
+    checks.push(check);
+  }
   checks.push(...guardChecks);
   // H4 (review 18.12): a branch that only deletes a guard file has no file left to check (ch.files is empty), and
   // runPrecheck skips every check when nothing changed, so the guard tests were skipped and the precheck said green.
   // A deletion is a change: then only the guard tests run, against the touched files (nothing else has a file to read).
   const guardOnly = guardChecks.length > 0 && ch.files.length === 0 && (ch.touched ?? []).length > 0;
   // LINT-NODE-1: the unsafe Node patterns on added lines, first (in-process, the cheapest check).
-  nodeSafety = nodeSafetyCheck(ch, { cwd });
-  if (nodeSafety) checks.unshift(nodeSafety);
+  const nodeSafety = nodeSafetyCheck(ch, { cwd });
+  if (nodeSafety) {
+    builtIn.set(nodeSafety.command, nodeSafety);
+    checks.unshift(nodeSafety);
+  }
   // The files the run is about: in the guard-only case the touched (deleted) files, so the header, the log and the JSON
   // name what the guard tests ran on, never "0 changed file(s)" (review FIX-GATES-MERGE-1 security L1).
   const shown = guardOnly ? ch.touched : ch.files;
@@ -248,6 +311,9 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
   const r = await P.runPrecheck(
     guardOnly ? { checks: guardChecks, changed: ch.touched, run: runCommand, root: cwd } : { checks, changed: ch.files, run: runCommand, root: cwd },
   );
+  // The whole message, in order: errorLines keeps only the lines that look like an error, and a test title can.
+  const roomRow = r.results.find((x) => x.name === TEST_ROOM_CHECK && x.status === 'RED');
+  if (roomRow) roomRow.errors = room.lines;
   const totalSec = (Date.now() - t0) / 1000;
   const noVerdict = r.status === 'TIMEOUT' || r.status === 'STALLED';
   const exit = r.ok ? 0 : noVerdict ? 3 : 1;
@@ -266,13 +332,14 @@ export async function precheckMode({ args, cwd, K, logFile, changed, runShell, w
   if (json)
     console.log(
       JSON.stringify(
-        { ok: r.ok, status: r.status, stoppedAt: r.stoppedAt, base: ch.base, changed: shown, totalSec, checks: r.results },
+        { ok: r.ok, status: r.status, stoppedAt: r.stoppedAt, base: ch.base, changed: shown, totalSec, checks: r.results, ...(room ? { testSize: room.lines } : {}) },
         null,
         2,
       ),
     );
   else {
     for (const l of P.precheckLines(r, { changedCount: shown.length, base: ch.base, totalSec })) console.log(l);
+    if (room && !room.stop) for (const l of room.lines) console.log(l);
     if (!r.ok && logFile) console.log(`full log: ${logFile}`);
     if (!r.ok && precheckRedLogs.length) console.log(`full output: ${precheckRedLogs.join(' ; ')}`);
   }

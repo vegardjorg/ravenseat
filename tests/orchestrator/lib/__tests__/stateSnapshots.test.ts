@@ -123,7 +123,6 @@ describe('a state file saved with a byte order mark (Notepad, PowerShell Out-Fil
   it('parses() accepts it and keepPrevious copies it to .prev', () => {
     const { file } = folder();
     fs.writeFileSync(file, bom(state(2)));
-    FB.clearCache();
     expect(SF.parses(file)).toBe(true);
     expect(SF.keepPrevious(file)).toBe(true);
     expect(fs.existsSync(SF.prevPath(file))).toBe(true);

@@ -21,7 +21,7 @@
 
 // The layout: this file is the dispatch on the command word. The code of the commands is in
 // cli/, one module per area (tasks, taskEdit, view, owner, decide, run, merge, cost, doctor, finding, helpers, orchestrator, projects, batch,
-// cloud, wait, plans with planShared, planCheck and planDoc), with the shared state in cli/context.mjs and the shared track
+// cloud, wait, plans with planShared and planCheck), with the shared state in cli/context.mjs and the shared track
 // helpers in cli/tracks.mjs. The usage text is in usage/ (see above); lib/cliHelp.js and usage/index.js print it.
 // Each branch loads its own module with import() (review 2026-11-11, E2): a command loads context.mjs and the one module
 // it runs (and what that module imports), not all of them. __tests__/queueDispatch.test.ts reads the branches and loads

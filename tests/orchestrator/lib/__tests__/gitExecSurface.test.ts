@@ -92,7 +92,6 @@ describe('surfaceChanges', () => {
   it('nothing changed gives no reason', () => {
     const s = surface({ a: '1' }, { 'alias.x': ['y'] });
     expect(GX.surfaceChanges(s, surface({ a: '1' }, { 'alias.x': ['y'] }))).toEqual([]);
-    expect(GX.surfaceChangeReason(s, s)).toBeNull();
   });
 
   it('names added, changed and removed hooks and changed keys, never values', () => {
@@ -104,15 +103,14 @@ describe('surfaceChanges', () => {
       'hook removed: b',
       'git config changed: alias.gone, alias.new, core.pager',
     ]);
-    expect(GX.surfaceChangeReason(before, after)).not.toContain('VALUE');
-    expect(GX.surfaceChangeReason(before, after)).toContain('git hooks or config changed during the run');
+    expect(GX.surfaceChanges(before, after).join()).not.toContain('VALUE');
   });
 
   // GUARD-REST-1: git 2.54 and newer runs hook.<name>.command as a hook, with no file in the hooks folder.
   it("a hook set in git's own settings is a difference, also when only its event or its switch changed", () => {
     const read = (...entries: string[]) => surface({}, GX.parseConfigList(['user.name\nsomeone', ...entries].join('\0')));
     const hook = (command: string, event: string, enabled: string) => [`hook.x.command\n${command}`, `hook.x.event\n${event}`, `hook.x.enabled\n${enabled}`];
-    expect(GX.surfaceChangeReason(read(), read('hook.x.command\nVALUE'))).toBe('git hooks or config changed during the run (git config changed: hook.x.command)');
+    expect(GX.surfaceChanges(read(), read('hook.x.command\nVALUE'))).toEqual(['git config changed: hook.x.command']);
     const before = read(...hook('a', 'pre-commit', 'false'));
     expect(GX.surfaceChanges(before, read(...hook('a', 'post-merge', 'false')))).toEqual(['git config changed: hook.x.event']);
     expect(GX.surfaceChanges(before, read(...hook('a', 'pre-commit', 'true')))).toEqual(['git config changed: hook.x.enabled']);

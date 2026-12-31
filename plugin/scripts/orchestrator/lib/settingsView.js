@@ -17,7 +17,7 @@
 //   warningLines  the CLI's warning, built from the row's protects, whyNot and changes.
 //   setJsonText   the shared writer for queue.config.json: changes one key and keeps the rest of the file as written
 //                 (order, indentation, one-line lists and `_comment` keys). It generalises liteMode.setModeText.
-//   pathOf        the segments of a registry key ("features.plans.legal" is the key "plans.legal" under features).
+//   pathOf        the segments of a registry key ("features.<module>.<part>" is the key "<module>.<part>" under features).
 //
 // Pure functions (no files). Used by: cli/settings.mjs, lib/queueBoard.js, queue-board.mjs.
 // Tested in: lib/__tests__/settingsView.test.ts and __tests__/settingsCli.test.ts.
@@ -52,8 +52,8 @@ const configSavedText = (committable) =>
   committable ? STORE_TEXT.config : 'Saved for the project (queue.config.json; git ignores it here, so there is nothing to commit)';
 
 /**
- * The segments of a key: walked through STANDARD, so a key under features keeps its dot ("features.plans.legal" gives
- * ["features", "plans.legal"]). A key STANDARD does not have (guidance, checksPanel.mode) is split on its dots.
+ * The segments of a key: walked through STANDARD, so a key under features keeps its dot ("features.<module>.<part>" gives
+ * ["features", "<module>.<part>"]). A key STANDARD does not have (guidance, checksPanel.mode) is split on its dots.
  */
 function pathOf(key, standard = KK.STANDARD) {
   const out = [];

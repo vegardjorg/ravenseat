@@ -47,7 +47,7 @@ const compaction = (min: number, mb = 1.4) => [
   J({ type: 'user', isCompactSummary: true, timestamp: ago(min), message: { role: 'user', content: 'Summary so far' } }),
 ];
 
-const read = (rows: string[]) => T.ownerAnswerOf(rows.join('\n'), { now: NOW });
+const read = (rows: string[]) => T.readAnswer(rows.join('\n'), { now: NOW }).answer;
 /** The same rows through the guard's entry: a transcript file, read from its end. */
 function readFile(rows: string[], use = (file: string, _dir: string) => T.ownerAnswerOfTranscript(file, { host: HOST })) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'midturn-'));

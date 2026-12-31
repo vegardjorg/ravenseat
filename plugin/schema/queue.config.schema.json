@@ -804,18 +804,16 @@
       "type": "object",
       "properties": {
         "secretsManifest": {
-          "description": "Vendors in use. A file listing the vendors actually in use. Empty = no filtering.",
-          "default": null
+          "description": "Retired: ignored, now always no vendor check. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always no vendor check. ravenseat settings prune removes it."
         },
         "vendorSwitches": {
-          "description": "Planned vendor switches. Planned switches from one vendor to another.",
-          "default": [],
-          "type": "array"
+          "description": "Retired: ignored, now always no vendor check. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always no vendor check. ravenseat settings prune removes it."
         },
         "vendors": {
-          "description": "Vendors. Vendors and subprocessors checked against documents. Empty = off.",
-          "default": [],
-          "type": "array"
+          "description": "Retired: ignored, now always no vendor check. ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always no vendor check. ravenseat settings prune removes it."
         }
       }
     },
@@ -889,23 +887,20 @@
           "type": "boolean"
         },
         "plans.documents": {
-          "description": "Documents surface. The Documents and agreements surface in Plans, with the documents the plan register tracks. Off by default; it shows only while features.plans is on.",
-          "default": false,
-          "type": "boolean"
+          "description": "Retired: ignored, now always off (the page is gone; its data stays in plans.json). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always off (the page is gone; its data stays in plans.json). ravenseat settings prune removes it."
         },
         "plans.inbox": {
           "description": "Retired: ignored, now always on while features.plans is on. ravenseat settings prune removes it.",
           "deprecationMessage": "Retired: ignored, now always on while features.plans is on. ravenseat settings prune removes it."
         },
         "plans.launch": {
-          "description": "Launch surface. The Launch surface in Plans, with what stands between the plan and launch. Off by default; it shows only while features.plans is on.",
-          "default": false,
-          "type": "boolean"
+          "description": "Retired: ignored, now always off (the page is gone). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always off (the page is gone). ravenseat settings prune removes it."
         },
         "plans.legal": {
-          "description": "Legal surface. The Legal surface in Plans, with the legal points of the plan register. Off by default: turn it on when the project keeps legal points. It shows only while features.plans is on.",
-          "default": false,
-          "type": "boolean"
+          "description": "Retired: ignored, now always off (the page is gone; its data stays in plans.json). ravenseat settings prune removes it.",
+          "deprecationMessage": "Retired: ignored, now always off (the page is gone; its data stays in plans.json). ravenseat settings prune removes it."
         },
         "plugins": {
           "description": "Plugins tab. The Plugins tab on the board: installed plugins, the catalog, add from a link and make your own. On by default; off only hides the tab: plugins that are on still run, and ravenseat plugins works either way.",
@@ -3510,6 +3505,15 @@
           "description": "More skip markers. More regular expressions for an added line in a test file.",
           "default": [],
           "type": "array"
+        },
+        "room": {
+          "description": "Limit on new test lines per task. A task may add test lines up to half of its new code lines (100 are always fine), plus 40 for each fix round this limit did not start. Warn: one message in the precheck and at receive. Stop: the precheck is red and receive sends the task back. Off: not counted.",
+          "default": "warn",
+          "enum": [
+            "off",
+            "warn",
+            "stop"
+          ]
         },
         "silentSkip": {
           "description": "Warn about an added test that cannot fail. An added JS or TS test (it or test) whose body returns before its first assertion, or only logs, is one more part of the test weakening warning at receive. Never a stop. Off: no such part; the rest of the warning stays.",

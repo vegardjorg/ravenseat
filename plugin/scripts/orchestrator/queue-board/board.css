@@ -923,34 +923,22 @@ details[open] > summary > .fold-chevron::before {
   }
 }
 
-/* The Plans folds (the plan entries, document and legal groups, the filter facets, the Unregistered box) and the Focus
-   features get the same hover surface as the board's folds. */
+/* The Plans folds (the plan entries, the Unregistered box) and the Focus features get the same hover surface as the
+   board's folds. */
 .plans-fold:hover,
-.plans-facet-title:hover,
 .unregistered-toggle:not(:disabled):hover,
 .plan-expand:hover {
   background-image: linear-gradient(var(--state-hover), var(--state-hover));
 }
 
 .plans-fold:active,
-.plans-facet-title:active,
 .unregistered-toggle:not(:disabled):active,
 .plan-expand:active {
   background-image: linear-gradient(var(--state-press), var(--state-press));
 }
 
-.plans-fold,
-.plans-facet-title {
+.plans-fold {
   border-radius: var(--radius);
-}
-
-.plans-facet-title {
-  gap: var(--distance-xs);
-  list-style: none;
-}
-
-.plans-facet-title::-webkit-details-marker {
-  display: none;
 }
 
 .shortlist {

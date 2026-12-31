@@ -28,6 +28,12 @@ afterAll(() => {
   for (const d of made) rmSync(d, { recursive: true, force: true });
 });
 
+/** A copy of a held transcript under another path. A hold ends with its hook process, so the retry's is not held. */
+const notHeld = (transcript: string) => {
+  writeFileSync(`${transcript}.retry`, readFileSync(transcript));
+  return `${transcript}.retry`;
+};
+
 /** A data folder and its witness in a fresh temp folder. */
 function store(tag: string) {
   const root = mkdtempSync(join(tmpdir(), `owner-protect-${tag}-`));
@@ -210,8 +216,8 @@ describe('OWNER-RECORD-PROTECT-1: a lost spent store fails closed for old lines,
     expect(SP.spendOwnerLineWhy(s.folder, 'uuid:a', { witness: s.witness })).toBe(SP.SPENT_ALREADY);
     // The default witness place (beside a data folder with no .git above it) works the same way.
     const d = store('default');
-    expect(SP.spendOwnerLine(d.folder, 'uuid:b')).toBe(true);
-    expect(SP.spendOwnerLine(d.folder, 'uuid:b')).toBe(false);
+    expect(SP.spendOwnerLineWhy(d.folder, 'uuid:b')).toBe(true);
+    expect(SP.spendOwnerLineWhy(d.folder, 'uuid:b')).toBe(SP.SPENT_ALREADY);
     expect(existsSync(SP.spentWitnessFile(d.folder))).toBe(true);
   });
 });
@@ -433,15 +439,11 @@ describe('OWNER-RECORD-PROTECT-1: ownerAnswerOptions after a loss', () => {
     SP.settleOwnerSpends('allow');
     rmSync(join(s.folder, SP.SPENT_DIR), { recursive: true, force: true });
     SP.holdOwnerSpend(s.transcript);
-    try {
-      expect(o.ownerSpend('uuid:old-1')).toBe(SP.SPENT_ALREADY);
-      s.add('new-3', s.t0 + 60_000);
-      expect(o.ownerSpend('uuid:new-3')).toBe(true);
-      expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:new-3')))).toBe(false);
-    } finally {
-      SP.releaseOwnerSpend(s.transcript);
-    }
+    expect(o.ownerSpend('uuid:old-1')).toBe(SP.SPENT_ALREADY);
+    s.add('new-3', s.t0 + 60_000);
     expect(o.ownerSpend('uuid:new-3')).toBe(true);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey('uuid:new-3')))).toBe(false);
+    expect(SP.ownerAnswerOptions(notHeld(s.transcript), () => s.folder).ownerSpend('uuid:new-3')).toBe(true);
     SP.settleOwnerSpends('allow');
   });
 });
@@ -800,14 +802,10 @@ describe('FIX-APPROVAL-LOCKOUT-1: spendOwnerLinesWhy checks every key before it 
     expect(o.ownerSpend.all([a, b])).toBe(SP.SPENT_ALREADY);
     expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(a)))).toBe(false);
     SP.holdOwnerSpend(transcript);
-    try {
-      expect(o.ownerSpend.all([a])).toBe(true);
-      expect(o.ownerSpend.all([a, b])).toBe(SP.SPENT_ALREADY);
-      expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(a)))).toBe(false);
-    } finally {
-      SP.releaseOwnerSpend(transcript);
-    }
     expect(o.ownerSpend.all([a])).toBe(true);
+    expect(o.ownerSpend.all([a, b])).toBe(SP.SPENT_ALREADY);
+    expect(existsSync(join(s.folder, SP.SPENT_DIR, hashKey(a)))).toBe(false);
+    expect(SP.ownerAnswerOptions(notHeld(transcript), () => s.folder).ownerSpend.all([a])).toBe(true);
     SP.settleOwnerSpends('allow');
   });
 });

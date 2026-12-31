@@ -63,7 +63,7 @@
 //     is not off. It is read in the background, at most every two minutes.
 //   - PLANS (see docs/plan-register.md): the Plans workspace (queue-board/plans/). GET /api/plans reads plans.json and
 //     queue.json (read only) and sends what queuePlanView.plansData makes, with a version so unchanged data is not sent
-//     again. The same response has the document register for the Documents and agreements view. The priority map saves a draft with
+//     again. The priority map saves a draft with
 //     POST /api/plan-prioritize (dry = preview), which runs one `queue.mjs plan prioritize-many --file …
 //     --set-by owner` with --expect-changed (one save is one changelog entry and one undo).
 //     GET /api/doc?path=… reads one markdown document for the reading view (the allowlist is in queuePlanView.readPathError,
@@ -72,10 +72,9 @@
 //     off with the Plans room). GET /api/plan-check gives the
 //     unregistered documents (queue.mjs plan check), and POST /api/plan-new and /api/plan-source run `queue.mjs plan new`
 //     and `plan edit <id> --set {sources}` with --set-by owner, --dry and --expect-changed.
-//     The Legal, Decisions and Launch views read the same data. An answer to an owner question goes via
+//     An answer to an owner question goes via
 //     POST /api/action { type: 'resolve' } (= `queue.mjs resolve`; { choice: <n> } from a choice button = resolve --choice;
-//     { keep: true } from "Keep as design choice" = resolve --keep, refused when catalog.captureAnswers is off),
-//     and POST /api/lawyerPackage writes a draft locally (dry = preview; never sent).
+//     { keep: true } from "Keep as design choice" = resolve --keep, refused when catalog.captureAnswers is off).
 //     POST /api/plan-bulk runs `queue.mjs plan prioritize|edit|combine` (dry = preview, otherwise
 //     --expect-changed, all or nothing), POST /api/plan-capture { title, text? } adds a plan to the Inbox at once
 //     (`plan capture`, P6, no preview, Undo in the toast), POST /api/plan-proposal { action, id, edits?, reason?, to?,
@@ -130,7 +129,7 @@
 //   tasks.mjs       POST /api/bulk, undo, task-edit, move, lane; GET /api/task, archive
 //   focus.mjs       POST /api/focus, area
 //   plans.mjs       GET /api/plans, plan-search, doc, plan-check; POST /api/plan-prioritize, plan-new, plan-source
-//   planEdits.mjs   POST /api/plan-capture, plan-proposal, plan-bulk, plan-undo, lawyerPackage
+//   planEdits.mjs   POST /api/plan-capture, plan-proposal, plan-bulk, plan-undo
 //   actions.mjs     POST /api/action; GET /api/cloudPackage, cloud-bundles
 //   settings.mjs    POST /api/limit, setting, guidance, checks, helper, helper-add, proposals, proposals-undo,
 //                   update-dismiss, setup-record; GET /api/settings, checks
@@ -514,8 +513,6 @@ async function write(filePath, b) {
   if (filePath === '/api/plan-keep') return planKeep(b);
   if (filePath === '/api/direction') return direction(b, c);
   if (filePath === '/api/plan-to-task') return planToTask(b); // PC-3: "Add to queue" on a plan entry, always a proposed task
-  // The lawyer package (local draft, never sent).
-  if (filePath === '/api/lawyerPackage') return lawyerPackageWrite(b);
   // "Since you left": the seen mark (AW-3).
   if (filePath === '/api/seen') return seen(b, c);
   // The update banner's X: the same dismissal as `ravenseat update dismiss`.
@@ -674,16 +671,12 @@ const STATIC = {
   // served unchanged to the browser.
   '/plans/plans.js': [path.join('plans', 'plans.js'), 'text/javascript; charset=utf-8'],
   '/plans/plans.css': [path.join('plans', 'plans.css'), 'text/css; charset=utf-8'],
-  // The Documents and agreements view, drawn with the pure rules in queuePlanView.js.
-  '/plans/documents.js': [path.join('plans', 'documents.js'), 'text/javascript; charset=utf-8'],
   // The priority map and the deadline band.
   '/plans/map.js': [path.join('plans', 'map.js'), 'text/javascript; charset=utf-8'],
   // Tree map and dependencies for the selection.
   '/plans/structure.js': [path.join('plans', 'structure.js'), 'text/javascript; charset=utf-8'],
   // The reading view of documents and the Unregistered box.
   '/plans/read.js': [path.join('plans', 'read.js'), 'text/javascript; charset=utf-8'],
-  // The Legal, Decisions and Launch views.
-  '/plans/legal.js': [path.join('plans', 'legal.js'), 'text/javascript; charset=utf-8'],
   // Overview, and the keyboard, Ctrl+K, multi select and change in the row.
   '/plans/overview.js': [path.join('plans', 'overview.js'), 'text/javascript; charset=utf-8'],
   '/plans/work.js': [path.join('plans', 'work.js'), 'text/javascript; charset=utf-8'],
@@ -940,7 +933,7 @@ const { getState, getFollow, getSince, getSchedule, getStatistics, seen } = view
 const { bulk, undo, taskEdit, move, lane, getTask, getArchive } = taskRoutes(ctx);
 const { focus, area } = focusRoutes(ctx);
 const { planPrioritize, planNew, planSource, getPlans, getPlanSearch, getDoc, getPlanCheck, getPlanCleanup, planKeep } = planRoutes(ctx);
-const { planCapture, planProposal, planBulk, planUndo, lawyerPackageWrite, planToTask } = planEditRoutes(ctx);
+const { planCapture, planProposal, planBulk, planUndo, planToTask } = planEditRoutes(ctx);
 const { action, getCloudPackage, getCloudBundles, getIssues, getRouting } = actionRoutes(ctx);
 const { direction, getDirection } = directionRoutes(ctx);
 const { updateDismiss, setupRecord, limit, setting, guidance, checks, helper, proposals, proposalsUndo, helperAdd, getChecks, getSettings } =

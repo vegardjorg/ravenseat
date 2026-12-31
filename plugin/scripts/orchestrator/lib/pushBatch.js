@@ -730,7 +730,7 @@ function heldLine({ commits, base, cfg = {} }) {
 //   - it is not spent: from its first push it also covers the re-pushes (the CI fixes) while CI on a tip it pushed is
 //     red or pending, and it is spent once CI is green there (lib/ciWatch.js chatWordCi; acceptance 2 as written,
 //     fix round 6). With the CI watch off nothing is green: the 24 h limit ends it.
-// The owner rows are read as lib/approvalAsk.js ownerAnswerOf reads them (origin human, no sidechain, no compaction
+// The owner rows are read as lib/approval/transcript.js readAnswer reads them (origin human, no sidechain, no compaction
 // summary, no meta, task notification or scheduled turn; whole system reminder and system blocks are Claude Code's).
 // The word itself is always read from the transcript, never taken from a file. Whether a word was used (its pushed
 // tips) or spent is one marker file per word in the data folder's owner-said-spent/ (fix round 2: the folder the
@@ -990,13 +990,13 @@ function chatWordScan(jsonlText, earlier = [], holdMark = null, now = Date.now()
   // The owner lines after the word, and (PUSH-HOLD-FLOW-1) the secret codes the guard's own denies showed after it.
   let since = { later: [], blind: false, holds: [] };
   let hold = null; // the same after the row with holdMark
-  // The input queue, as lib/approval/transcript.js ownerAnswerOf keeps it: Claude Code's own entries are marked `system`,
+  // The input queue, as lib/approval/transcript.js readAnswer keeps it: Claude Code's own entries are marked `system`,
   // and `taken` holds the owner's entries a dequeue or remove took whose message has not come in yet.
   const queued = [];
   const taken = [];
   // When the owner last took waiting messages back to edit them (popAll), ms, or null. Those were never sent, but one may
   // come back as a stop: the push waits until an owner message typed after it comes in, at most QUEUED_MAX_MS. On purpose
-  // stricter than ownerAnswerOf, which only drops them: there a dropped entry frees an answer, here it would free a push.
+  // stricter than readAnswer, which only drops them: there a dropped entry frees an answer, here it would free a push.
   let tookBack = null;
   const isSystem = (text) => chatRowWords(text) === null || isScheduledText(text, scheduled);
   const hash = (line) => shortHash(line, 32);
@@ -1810,7 +1810,7 @@ function proofWordCheck({ cfg = {}, transcript = null, folder = null, timeLog = 
 // github", and the tag push was refused both times for the missing word "push". The owner's rule: a plain yes right after a
 // question that names the push, or a clear order of the one tag in question, lets that ONE push through, once.
 // The line and the question it answers come from the transcript as for every other owner step (approval/transcript.js
-// ownerAnswerOf: the newest owner line only, none while a message waits), and the use is recorded where theirs are
+// readAnswer: the newest owner line only, none while a message waits), and the use is recorded where theirs are
 // (approval/spend.js). Every word of the question and of the line must be known (allow-lists): a "not", an "or", an "if"
 // or another branch is not in them, so such a question holds, and the held text gives the form that counts.
 
@@ -2121,7 +2121,7 @@ function tagStoodAt(git, name, at) {
 /**
  * REVIEW-2612-REST-2: a line that let a tag through and says "push" is the chat word of a base or batch/ push too
  * (chatWordCheck, under a key of its own). This marks that word as spent, so the one answer sends one thing out. False
- * when it could not be recorded. answerKey: ownerAnswerOf's key; a row without a uuid has a shorter hash as chat word.
+ * when it could not be recorded. answerKey: readAnswer's key; a row without a uuid has a shorter hash as chat word.
  * The same for the "push" behind a push the owner's override word opened (`by` 'override').
  * PUSH-DOCS-1: the same for a line that let another branch through (`by` 'branch'). EXT-GUARDS-1: with each branch it was
  * used for (`name`), which git's own pre-push compares with what is pushed (chatLetsPush).

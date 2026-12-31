@@ -449,6 +449,33 @@ reported, since merged and rewritten tests look the same.
 It is a warning for the reviewer: it never stops a receive or a merge, asks the owner nothing and has no setting of its
 own (`testWeakening.enabled` false turns the whole check off).
 
+### A limit on new test lines
+
+Tests tend to grow faster than the code they cover, one task at a time. So a task has room for this many new test lines:
+
+    the larger of 100 and half of its new code lines, plus 40 for each fix round the queue has recorded
+
+A fix round that this limit started itself gives no 40, so a task sent back for its size has to get smaller.
+
+- **Counted as tests:** test files (`*.test.ts`, `test_*.py`, `*_test.go` ...) and every text file under a test folder, so
+  test data too, also under `fixtures`, `mocks`, `testdata`, `__snapshots__` and `cypress`. Removed test lines give room back.
+- A test file with a code ending counts also when git calls it binary (a NUL byte, UTF-16). Any other test file with a NUL
+  byte in it (an image) is not counted, and the review package names it.
+- **Counted as code:** new lines in code files. A line whose text was also removed in the same change is moved, not new.
+- **Counted as neither:** lock files, `.snap` and `.ambr` snapshots, docs, the changelog, and data files outside the test folders.
+- A blank line counts as nothing, and a long line counts once per started 120 characters.
+
+Only the task's own changes count, also after the base branch was merged into it. The precheck and `receive` make the same
+count, `receive` also for a PARTIAL delivery; merge never does. `testWeakening.room` decides what happens over the limit: `"warn"` (the default) prints one
+message, `"stop"` makes the precheck red and lets `receive` send the task back in a fix round, `"off"` counts nothing. The
+message says how much room there is, names the three largest new tests, and lists the ways out: join cases into one table,
+drop a case nobody asked for, or remove an old test that covers the same.
+
+No flag, no task field and no mission text gives one task more room; only the owner can change the setting. When the
+diff cannot be read, one line says so and nothing stops. `receive` keeps the numbers on the task (`test_room`; a task
+without it was not counted, which is not the same as 0), and the `Test room` section in `00-package.md` lists the titles
+of deleted tests. Known gaps: comments count as lines, and Rust tests inside `src/` count as code.
+
 ### Reuse and scope notes
 
 Parallel tracks tend to write the same helper again, open a folder nobody asked for, add a second library for a job

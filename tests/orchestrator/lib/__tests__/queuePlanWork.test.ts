@@ -36,7 +36,6 @@ function entry(id: string, extra: Post = {}): Post {
     maturity_plan: 'idea',
     size: 'M',
     ownerQuestions: [],
-    legal_open: 0,
     stale: false,
     blocks: [],
     active: null,
@@ -65,7 +64,6 @@ const DATA = {
         { id: 'SP-1', resolved: false },
         { id: 'SP-2', resolved: true },
       ],
-      legal_open: 2,
       blocks: ['PL-B', 'PL-C'],
     }),
     entry('PL-B', {
@@ -117,38 +115,10 @@ const DATA = {
       },
     ],
   },
-  jur_points: [
-    {
-      id: 'J-1',
-      question: 'Is an assessment needed?',
-      status: 'open',
-      open: true,
-      blocks: 'prod',
-      entry: 'PL-A',
-      deadline_days: null,
-      deadline: null,
-    },
-    {
-      id: 'J-2',
-      question: 'Closed',
-      status: 'resolved',
-      open: false,
-      blocks: 'prod',
-      entry: 'PL-A',
-    },
-    {
-      id: 'J-3',
-      question: 'On a dropped entry',
-      status: 'open',
-      open: true,
-      blocks: 'nothing',
-      entry: 'PL-C',
-    },
-  ],
 };
 
 describe('theOverview', () => {
-  it('the module cards: all modules, dropped apart, bars, built and three warning counts', () => {
+  it('the module cards: all modules, dropped apart, bars, built and two warning counts', () => {
     const k = V.moduleSummary(DATA);
     expect(k.map((x: Post) => x.oid)).toEqual(['alpha', 'beta', 'gamma', '(without-module)']);
     const alpha = k[0];
@@ -158,7 +128,6 @@ describe('theOverview', () => {
       dropped: 1,
       built: 1,
       ownerQuestions: 1,
-      legal: 2,
       stale: 1,
       active: 1,
     });
@@ -175,16 +144,11 @@ describe('theOverview', () => {
 
   it('"Waiting on you": urgent first, then what blocks the most, at most five, and never dropped entries', () => {
     const v = V.waitingOnYou(DATA);
-    expect(v.points.map((x: Post) => x.id)).toEqual(['SP-3', 'J-1', 'SP-1', 'SP-4']);
-    expect(v.total).toBe(4);
-    expect(v.points[1]).toMatchObject({
-      type: 'jur',
-      blocks: 3,
-      hinders: 'prod',
-      entry: 'PL-A',
-    });
+    expect(v.points.map((x: Post) => x.id)).toEqual(['SP-3', 'SP-1', 'SP-4']);
+    expect(v.total).toBe(3);
+    expect(v.points[1]).toMatchObject({ type: 'owner', blocks: 2, entry: 'PL-A' });
     expect(V.waitingOnYou(DATA, { max: 2 }).points).toHaveLength(2);
-    expect(V.surfaceCount(DATA).overview).toBe(4);
+    expect(V.surfaceCount(DATA).overview).toBe(3);
   });
 
   it('"Working now": entries with a live marker, newest pulse first', () => {
@@ -802,7 +766,7 @@ describe('the wiring (index.html, queue-board.mjs and the new files)', () => {
     expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.pulse/);
   });
   it('the warning counts on a module card: only over 0, and no red rule shared with the capacity warning', () => {
-    // One base rule for the counters (neutral); the red background belongs to .has.v-legal and the capacity warning.
+    // One base rule for the counters (neutral); the red background belongs to the capacity warning.
     expect(code(css).match(/^\.overview-warning \{/gm)?.length).toBe(1);
     expect(css).toMatch(/\.overview-capacity-warning \{/);
     // Run moduleCard's counters with a minimal h.el: a 0 gives no element.
@@ -824,8 +788,7 @@ describe('the wiring (index.html, queue-board.mjs and the new files)', () => {
       priority: [],
       maturity: [],
       ownerQuestions: 0,
-      legal: 2,
-      stale: 0,
+      stale: 2,
       active: 0,
     };
     const w: any = {
@@ -847,6 +810,6 @@ describe('the wiring (index.html, queue-board.mjs and the new files)', () => {
       // side() draws more than the cards; the counters are what this test looks at.
     }
     const warnings = made.filter((c) => c.startsWith('overview-warning '));
-    expect(warnings).toEqual(['overview-warning has v-legal']);
+    expect(warnings).toEqual(['overview-warning has v-stale']);
   });
 });

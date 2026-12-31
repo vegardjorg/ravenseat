@@ -185,10 +185,7 @@
             'fieldset',
             { class: 'plans-triage-categories' },
             h.el('legend', { text: 'Why now' }),
-            // UXD-6: "before prod" only with plans.launch on
-            LIMIT.CATEGORIES.filter(
-              (k) => k !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false,
-            ).map((k) => {
+            V.shownCategories(LIMIT.CATEGORIES).map((k) => {
               const id = `triage-${safeId(p.id)}-cat-${k}`;
               return h.el(
                 'span',

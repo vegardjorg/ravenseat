@@ -93,10 +93,9 @@ describe('form H readers follow RAVENSEAT_HOST (acceptance 1) and keep the Claud
     try {
       const file = path.join(dir, 'fake-session.jsonl');
       fs.writeFileSync(file, `${TEXT}\n`);
-      const want = AT.ownerAnswerOf(CLAUDE.transcripts.readTail(file, 1 << 20).text);
+      const want = AT.readAnswer(CLAUDE.transcripts.readTail(file, 1 << 20).text).answer;
       expect(AT.ownerAnswerOfTranscript(file, { host: CLAUDE_HOST })).toEqual(want);
       expect(AT.ownerAnswerOfTranscript(file, { host: CODEX_HOST })).toBeNull();
-      expect(AT.ownerLineOfTranscript(file, { host: CODEX_HOST })).toBeNull();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
