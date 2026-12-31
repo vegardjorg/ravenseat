@@ -84,7 +84,7 @@ describe('missionFlags (TOKEN-15)', () => {
   it('the Database block goes with a migration; without one a plain D task gets the one-line access question', () => {
     const text = (task: object, cls = 'D') => MT.filterClass(COMMON, cls, MT.missionFlags({ task, cls }));
     const parts = (t: string) => ['**Database:**', '**Self-review (D and D+):**', 'Say in the report if access, personal data or a limit changes'].map((w) => t.includes(w));
-    for (const task of [{ migr_block: '0040-0049' }, { migr_tens: 1 }, ...['db\\migrations\\1_a.js', 'db/migrations', 'x.sql', 'db/migrate/1_a.rb', 'alembic/versions/a.py', 'drizzle/0001.ts', 'flyway/V1.java', 'liquibase/a.xml','prisma/schema.prisma'].map((f) => ({ owned_files: [f] }))])
+    for (const task of [{ migr_block: '0040-0049' }, { migr_tens: 1 }, ...['db\\migrations\\1_a.js', 'db/migrations', 'x.sql', 'db/migrate/1_a.rb', 'alembic/versions/a.py', 'drizzle/0001.ts', 'flyway/V1.java', 'liquibase/a.xml','prisma/schema.prisma', 'src/main/resources/db/migration', 'db/migration/V2__x.java'].map((f) => ({ owned_files: [f] }))])
       expect(parts(text(task)), JSON.stringify(task)).toEqual([true, true, false]);
     // The project's own folder (migrations.folder) counts too.
     expect(MT.missionFlags({ task: { owned_files: ['db/changes/1.js'] }, cls: 'D', migrations: { folder: 'db/changes' } })).not.toHaveProperty('migration');

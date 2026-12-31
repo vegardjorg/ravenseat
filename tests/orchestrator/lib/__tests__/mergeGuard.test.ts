@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { NEW_TEST_FILES, assessGuard, foreignOwners, ownershipPulseLines, globMatch, isProtected, migrCovered, ownerNotes, readDiff, taskIdFromBranch, withPaths } from '../../../../plugin/scripts/orchestrator/lib/mergeGuard';
 import { mergePlan } from '../../../../plugin/scripts/orchestrator/lib/logic/merge';
@@ -262,6 +262,17 @@ describe('assessGuard', () => {
     expect(r.violations).toEqual([]);
     expect(r.drift).toEqual([]);
     expect(r.stop).toBe(false);
+  });
+  it('stops a local secret copy (worktree.copyFiles), also when the task owns the path', () => {
+    const copied = vi.spyOn(require('../../../../plugin/scripts/orchestrator/lib/worktreeSetup.js'), 'isCopiedFile').mockImplementation((p) => p === '.env.local');
+    try {
+      const r = assessGuard({ changes: changed('.env.local', 'src/x.ts'), ownedFiles: ['.env.local', 'src/x.ts'] });
+      expect(r.violations.map((b) => b.path)).toEqual(['.env.local']);
+      expect(r.violations[0].reason).toContain('never committed');
+      expect(r.stop).toBe(true);
+    } finally {
+      copied.mockRestore();
+    }
   });
   it('folder ownership with "/" last covers subfolders, but not look-alike names', () => {
     const r = assessGuard({

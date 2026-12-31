@@ -281,8 +281,9 @@ function guardFileHit(task, { gates = null, protectedPaths } = {}) {
 function hasMigration(task, migrations = null) {
   const { isMigrationPath } = require('./lib/mergeGuard.js');
   const owned = Array.isArray(task?.owned_files) ? task.owned_files.filter((f) => typeof f === 'string') : [];
-  // A folder can be owned without its last slash, which the path rule needs.
-  const hit = (f) => /\.sql$/i.test(f) || isMigrationPath(f, migrations) || isMigrationPath(`${f}/`, migrations);
+  // A folder can be owned without its last slash, which the path rule needs. Flyway's default folder is `db/migration`,
+  // in the singular, which the merge guard's rule does not name.
+  const hit = (f) => /\.sql$|(^|[\\/])migration([\\/]|$)/i.test(f) || isMigrationPath(f, migrations) || isMigrationPath(`${f}/`, migrations);
   return Boolean(task?.migr_block) || Number(task?.migr_tens) > 0 || owned.some((f) => hit(f.trim()));
 }
 

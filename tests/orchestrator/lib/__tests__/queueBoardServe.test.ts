@@ -672,7 +672,7 @@ describe('the key, the text-only client and the plan write routes (from the cut 
     expect(code).not.toMatch(/\.innerHTML\s*=|outerHTML\s*=|insertAdjacentHTML|\beval\(/);
     // mascot.js is outside board/, so boardSource() does not hold it. Off on the server is off for every viewer.
     const mascot = fs.readFileSync(path.join(CLIENT, 'mascot.js'), 'utf8');
-    expect(mascot).not.toMatch(/\.innerHTML\s*=/);
+    expect(mascot).not.toMatch(/\.innerHTML\s*=|outerHTML\s*=|insertAdjacentHTML|\beval\(/);
     expect(mascot).toMatch(/if \(locked\(\) \|\| gone\) return 'off';/);
   });
 
