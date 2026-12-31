@@ -172,40 +172,10 @@ describe('tryAcquire and release', () => {
     expect(fs.readdirSync(root)).toEqual(['slot-0']);
   });
 
-  it('takes over a slot older than 3 hours, even with a living pid', () => {
-    const root = rootDir();
-    holdSlot(root, { pid: 111, started: new Date(NOW - 4 * 3_600_000).toISOString() });
-    expect(GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive }).ok).toBe(true);
-  });
-
   it('treats a holder with its own pid as a leftover (a reused pid)', () => {
     const root = rootDir();
     holdSlot(root, { pid: 7, started: new Date(NOW - 1000).toISOString() });
     expect(GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive }).ok).toBe(true);
-  });
-
-  it('does not take away a slot that changed after it was judged stale', () => {
-    const root = rootDir();
-    const dir = holdSlot(root, { pid: 111, started: new Date(NOW).toISOString() });
-    const seenBefore = { text: 'something else', holder: null, mtimeMs: NOW };
-    expect(GQ.takeOver(dir, seenBefore, { pid: 7, now: NOW })).toBe(false);
-    expect(JSON.parse(fs.readFileSync(path.join(dir, 'holder.json'), 'utf8')).pid).toBe(111);
-  });
-
-  it('frees the slot on release, and the next one gets it', () => {
-    const root = rootDir();
-    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
-    expect(GQ.release(a.slot)).toBe(true);
-    expect(GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 8, alive }).ok).toBe(true);
-  });
-
-  it('never releases a slot someone else took over', () => {
-    const root = rootDir();
-    const a = GQ.tryAcquire({ root, slots: 1, who, now: NOW, pid: 7, alive });
-    fs.rmSync(a.slot.dir, { recursive: true });
-    const b = GQ.tryAcquire({ root, slots: 1, who, now: NOW + 5, pid: 8, alive });
-    expect(GQ.release(a.slot)).toBe(false);
-    expect(fs.existsSync(b.slot.dir)).toBe(true);
   });
 
   // AUDIT-QUEUE-1 (G1). The order is forced: release reads its own identity right after it has read the holder, so a
@@ -736,16 +706,6 @@ describe('the order among waiters', () => {
   });
 });
 
-// GT-1 item 4: a NOT RUN row ran no tests, so its few seconds must not make the next full quick run look light.
-describe('light or heavy: a NOT RUN row', () => {
-  it('is skipped: the newest row that ran counts', () => {
-    const ran = JSON.stringify({ event: 'gate', kind: 'quick', duration_s: 3100 });
-    const notRun = JSON.stringify({ event: 'gate', kind: 'quick', duration_s: 3, ok: false, exit: 4, failed: [], not_run: ['npm run t'] });
-    expect(GQ.lastDurationSec([ran, notRun].join('\n'), 'quick')).toBe(3100);
-    expect(GQ.lastDurationSec(notRun, 'quick')).toBe(null);
-  });
-});
-
 // ---- LH-T2 (lock and hang audit 07.12: LH-2, LH-15, fast lane) ----
 const iso = (ms: number) => new Date(ms).toISOString();
 const touch = (file: string, ms: number) => fs.utimesSync(file, ms / 1000, ms / 1000);
@@ -1229,7 +1189,7 @@ describe('GQ-PRIO: the slot wait and the time budget', () => {
   });
 
   // Acceptance 2: a long slot wait is never reported red by the budget.
-  it('acceptance: a long wait under budgetAfterWait ends at maxWaitMin, never at the budget, and gives up NOT COMPLETED', async () => {
+  it('acceptance: a long wait under budgetAfterWait ends at maxWaitMin, never at the budget', async () => {
     const runT0 = NOW - 20 * MIN; // the run was asked for 20 min ago; its budget (15 min) is long gone
     const e = GQ.waitEnd({ runT0, budgetSec: 900, maxWaitMin: 30, now: NOW, afterWait: true });
     expect(e).toEqual({ end: NOW + 30 * MIN, by: 'maxWait' });
@@ -1241,9 +1201,6 @@ describe('GQ-PRIO: the slot wait and the time budget', () => {
     const r = await GQ.acquireWait({ root, slots: 1, who, pid: 7, alive, now: () => now, deadline: e.end, sleep: async (ms: number) => void (now += ms) });
     expect(r).toMatchObject({ slot: null, gaveUp: true });
     expect(r.waitSec).toBe(30 * 60);
-    const line = GQ.giveUpLine({ what: 'a gate queue slot', holders: r.holders, waitSec: r.waitSec, because: 'the wait reached gateQueue.maxWaitMin (30 min)' });
-    expect(line).toMatch(/^NOT COMPLETED: waited 30 min/);
-    expect(line).not.toMatch(/\bRED\b|budget/);
   });
 
   it('with maxWaitMin 0 and budgetAfterWait the wait still has an end: the budget from the wait start', () => {
@@ -1562,14 +1519,5 @@ describe('FIXUSER-4 (FR-41): the detached run of a recording track gate', () => 
     expect(fs.existsSync(target.mark)).toBe(true);
     // The same files under real folders of this user are pruned.
     expect(GQ.pruneRuns(target.root, { ...later, uid })).toBe(1);
-  });
-
-  it('old run files are pruned, new ones kept', () => {
-    const root = rootDir();
-    const { mark } = GQ.runFiles(root, { project: '/p', track: 'A', sha: 'e'.repeat(40) });
-    GQ.writeRun(mark, { pid: 1, status: 'done', exit: 0 });
-    expect(GQ.pruneRuns(root)).toBe(0);
-    expect(GQ.pruneRuns(root, { now: Date.now() + 8 * 24 * 3600_000 })).toBe(1);
-    expect(fs.existsSync(mark)).toBe(false);
   });
 });

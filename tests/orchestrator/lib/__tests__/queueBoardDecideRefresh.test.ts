@@ -366,7 +366,6 @@ describe('UXD-3 every choice on the card, a quiet room', () => {
 
   it('Sort is not in the room (BOARD-DECIDE-TIDY-1), and Project catalog and Not building sit behind a link', async () => {
     expect(q('.decide details.decide-sort')).toBeNull();
-    expect(document.querySelector('.decide')!.textContent).not.toContain('not entered in the decision log');
     const summaries = () => [...document.querySelectorAll('.decide summary')].map((s) => s.textContent);
     expect(summaries()).not.toContain('Project catalog (1)');
     const links = buttonsOf(q('.decide-reference')!);

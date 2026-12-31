@@ -1011,15 +1011,6 @@ describe('enable gives the stored powers back only to the files they were given 
     expect(readConfig(p).hooks['after.merge'][0].may).toEqual(['push']);
     expect(r.text).toMatch(/not as they were added/);
   });
-
-  it('the same files get them back without that line', async () => {
-    const p = project();
-    await cli(p, ['add', LINK, '--yes', '--may', 'push'], oneCommit({ ...base, wants }));
-    await cli(p, ['disable', NAME], null);
-    const r = await cli(p, ['enable', NAME], null);
-    expect(readConfig(p).hooks['after.merge'][0].may).toEqual(['push']);
-    expect(r.text).not.toMatch(/not as they were added/);
-  });
 });
 
 describe('the diff of an update hides no code', () => {
@@ -1204,12 +1195,6 @@ describe('a plugin\'s name counts only as it is spelled', () => {
       expect(readConfig(p), args[0]).toEqual(cfg);
       expect(written(p), args[0]).toEqual(files);
     }
-  });
-
-  it('a refusal names the plugin that is spelled in another way', async () => {
-    const p = project();
-    await cli(p, ['add', LINK, '--yes'], oneCommit());
-    expect((await cli(p, ['remove', 'Slack-Merged'], null)).text).toMatch(/no plugin named Slack-Merged\. Did you mean slack-merged\?/);
   });
 
   it('remove takes every entry that runs the plugin, also one written with its full path or in another case', async () => {

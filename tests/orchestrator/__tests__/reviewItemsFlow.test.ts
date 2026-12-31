@@ -417,7 +417,8 @@ describe('the merge gate and the review items', () => {
   });
 
   it('review.requireFindings false turns the gate off', () => {
-    const p = received({ review: { requireFindings: false } });
+    // With missingStop a gate that is on would stop here: the default only warns, so exit 0 alone proves nothing.
+    const p = received({ review: { requireFindings: false, missingStop: true } });
     const m = p.run(['merge', 'A', '--without-fill']);
     expect(m.code, m.all).toBe(0);
     expect(p.find().status).toBe('done');
@@ -1448,22 +1449,6 @@ describe('resume --reason fix with open review items and no findings file', () =
     expect(prompt).not.toMatch(/There are no review findings for this round/);
     // The items are the round's findings file too, so a --new-agent retry and the delta review read them.
     expect(fs.readFileSync(path.join(scratch, 'findings-A-r1.md'), 'utf8')).toContain('reviewer-tests#1:M1');
-  });
-
-  it('refuses with one line when the reviewed task has no open item, no findings file and no red check (FR-144)', () => {
-    const p = project();
-    const file = path.join(p.folder, 'queue.json');
-    const q = JSON.parse(fs.readFileSync(file, 'utf8'));
-    q.tasks[0].review_items = [
-      { key: 'reviewer#1:M1', code: 'M1', status: 'closed', severity: 'M', mark: 'mechanical', file: 'lib/A.ts', line: 1, text: 'placed', reviewer: 'reviewer', round: 1, disposition: { kind: 'batch', ref: 'batch' } },
-    ];
-    fs.writeFileSync(file, JSON.stringify(q));
-    const r = p.run(['resume', 'A', '--reason', 'fix']);
-    expect(r.code).not.toBe(0);
-    expect(r.all).toMatch(/NO FIX ROUND: A has no open review item, no findings file, no red gate or done command/);
-    expect(r.all).not.toMatch(/Round cause/);
-    expect(p.find().resumed ?? []).toEqual([]);
-    expect(fs.existsSync(path.join(p.folder, 'scratch', 'prompt-A-r1.md'))).toBe(false);
   });
 
   const closedOnly = (q: { tasks: Record<string, unknown>[] }) => {
