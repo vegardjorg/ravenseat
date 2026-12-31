@@ -79,6 +79,22 @@ describe('setup --undo --apply gives the project back as it was', () => {
     expect(project()).toEqual(before);
   });
 
+  it('a second setup that added a setting: the settings file setup made is still removed', () => {
+    setup();
+    // As an older version left it: without the setting, and with no word of it in the record.
+    const { autoCompactWindow, ...older } = JSON.parse(read(SETTINGS));
+    expect(autoCompactWindow).toBeDefined();
+    const record = JSON.parse(read('scripts/.queue/setup.json'));
+    record.written.shared = record.written.shared.filter((n: string) => n !== 'autoCompactWindow');
+    delete record.added.shared.autoCompactWindow;
+    put('scripts/.queue/setup.json', JSON.stringify(record));
+    put(SETTINGS, `${JSON.stringify(older, null, 2)}\n`);
+    setup();
+    expect(read(SETTINGS)).toContain('autoCompactWindow');
+    expect(undo('--apply').code).toBe(0);
+    expect(has(SETTINGS)).toBe(false);
+  });
+
   it('AGENTS.md and no CLAUDE.md: the CLAUDE.md setup made is removed', () => {
     put('AGENTS.md', 'Be kind.\n');
     setup();

@@ -273,7 +273,8 @@ function plan({ target, dataDir, pluginRoot, copies }) {
           text: `${rel}: ${went.join(', ')}`,
           run() {
             if (before != null && shape(parseJson(before)) === shape(value)) return fs.writeFileSync(file, before);
-            if (before == null && !Object.keys(value).length) return removeFile(target, file);
+            // before may be setup's own earlier text, from a second setup; your own empty file came back on the line above.
+            if (!Object.keys(value).length) return removeFile(target, file);
             const next = `${JSON.stringify(value, null, 2)}\n`;
             fs.writeFileSync(file, text.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
           },
