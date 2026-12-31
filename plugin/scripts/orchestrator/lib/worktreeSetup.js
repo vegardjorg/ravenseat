@@ -41,7 +41,7 @@ const PENDING_ROWS = Object.freeze([
     'Gitignored local files (repo-relative paths, e.g. .env.test) copied from the main tree into each new agent worktree. ' +
       'Only files git ignores and does not track, inside the repo, no symlinks, at most 1 MB each; their contents are ' +
       'never printed, and the merge guard refuses a branch that changes one. A setup step such as prisma generate goes in ' +
-      'the worktree.created user hook (hooks in this file).',
+      'the worktree.created user hook (hooks in this file); worktrees share node_modules, so first give each Prisma generator its own output folder.',
     { protects: 'Keeps the copied local secret files out of commits, the review package and reports.' },
   ),
 ]);
