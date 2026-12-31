@@ -71,6 +71,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - `ravenseat plugins enable` asks about the powers a plugin wants and does not have, and lets `fair-share` and `team` decide the number of tracks or the task order, so you no longer edit `queue.config.json` by hand. Without a terminal, `--may` and `--decides` do the same, and `plugins pair` offers the missing power.
 - The queue backup also holds the fetched issues with your marks and checks, the log of what was posted to GitHub, the approved project direction and the false alarms of the secret scan, so a restore knows them; a backup that is on already says so once, and an issue source you had trusted without a check is checked again until you choose it again.
 - The folder list under Backup on the board has a tick, Share with the team, once the project has joined a team. Folders your colleagues offer are listed there too, to receive with a tick.
+- A task that adds more test lines than it has room for (half of its new code lines, at least 100, plus 40 per fix round the limit did not start itself) gets one warning in the precheck and at `receive`; `testWeakening.room` set to `stop` sends it back instead, and `off` turns the count off.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

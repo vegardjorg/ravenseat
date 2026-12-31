@@ -74,7 +74,7 @@ function partialHint(id, task, resumeCmd) {
 }
 
 /** GATE-STATE-1 (B3): only a green quick gate, or none set up, ends an open gate-red; deferred or timeout prove nothing. */
-const gateClosesRed = (gateCheck) => gateCheck?.status === 'green' || gateCheck?.status === 'off';
+export const gateClosesRed = (gateCheck) => gateCheck?.status === 'green' || gateCheck?.status === 'off';
 
 /** The longest piece of the track's own text (a PART line's note) receive prints in an UNFOLDED line. */
 const PART_NOTE_MAX = 200;
@@ -200,7 +200,7 @@ export function receiveRecord({
   gateCheck, doneCheck, recordAttempt, secretScan, evidenceRead, evidenceWarn, reviewerList, reviewers, reviewTip,
   reviewBase, picked, delta, copied, customReviewers, dbObjects, weak, signalRecord, signalNew, dangerValues, redBase,
   fixKind, catalogCheck, wiringRead, prompts, diff, pin, commitFixes = { claims: [], skipped: [] }, reportOnly = false,
-  reviewChoice = null, typed = {}, reviewRound = null,
+  reviewChoice = null, typed = {}, reviewRound = null, testRoom = null,
 }) {
   const PD = require('./lib/pluginDecide.js');
   const DSIG = require('./lib/decisionSignals.js');
@@ -245,6 +245,15 @@ export function receiveRecord({
     // The decision signals of this delivery replace the last ones ("Decided for you" reads them).
     if (signalRecord) o.decision_signals = signalRecord;
     else delete o.decision_signals;
+    // The test size of this delivery (lib/testRoom.js). Not checked: no numbers, which reads as unknown and never as 0.
+    const TR = require('./lib/testRoom.js');
+    const sizeBlock = TR.isSizeBlock(o, L.openBlockOf(o)); // read before the new record replaces what it compares with
+    const fits = testRoom?.over === false;
+    const size = TR.record(testRoom, {
+      at: new Date().toISOString(), tip: pin?.tip ?? reviewTip, task: o, block: sizeBlock && !fits ? o.test_room.block : null,
+    });
+    if (size) o.test_room = size;
+    else delete o.test_room;
     // This delivery's door and blast radius replace the last ones, the reviewers' calls with them (a new round is
     // reviewed again; merge records the reviewers' lines).
     if (dangerValues) o.merge_danger = MDG.record(dangerValues, { at: new Date().toISOString() });
@@ -291,7 +300,8 @@ export function receiveRecord({
     // The gates and the done command are green on this delivery: an earlier gate-red is over. GATE-STATE-1 (B3): only a
     // green gate (or none set up) closes it; a deferred gate or one stopped at its time budget proved nothing, so the
     // gate-red stays open (and merge honours no deferral while it is: lib/batchMerge.js standingDeferral).
-    if (result?.status !== 'PARTIAL' && gateClosesRed(gateCheck) && L.openBlockOf(o)?.code === 'gate-red') L.closeBlock(o);
+    // The size stop's own block needs no gate: it ends when a counted delivery fits, a PARTIAL one too.
+    if ((sizeBlock && fits) || (result?.status !== 'PARTIAL' && gateClosesRed(gateCheck) && L.openBlockOf(o)?.code === 'gate-red')) L.closeBlock(o);
     // The secret scan (H5): hits open secret-found and are kept on the task (secret_found), which the merge reads, so an
     // agent's own `ravenseat block` (which closes the open block) does not let the merge through. A clean, complete scan
     // closes both; an incomplete one (or atReceive off) changes nothing.

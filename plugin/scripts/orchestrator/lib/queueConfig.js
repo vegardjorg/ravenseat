@@ -765,7 +765,9 @@ const STANDARD = Object.freeze({
   // test-weakening, class test-weakening), so a weakened test counts when the same failure comes back. On by default: it
   // prints nothing and stops nothing; false = no row. silentSkip (GF-4): an added JS/TS test whose body returns before its
   // first assertion or only logs is one more part of the same warning. On: text only, 0 tokens, never a stop; false = off.
-  testWeakening: { enabled: true, focusStop: true, findingLog: true, silentSkip: true, testPaths: [], markers: [] },
+  // room (lib/testRoom.js): more new test lines than the task has room for: off, warn (one warning in the precheck and at
+  // receive) or stop (the precheck is red and receive starts a fix round). Warn by default: a stop is the owner's choice.
+  testWeakening: { enabled: true, focusStop: true, findingLog: true, silentSkip: true, room: 'warn', testPaths: [], markers: [] },
   // Decision signals at receive (lib/decisionSignals.js, phase 1 of the question level study): a new package, a migration
   // or schema file, at least 3 deleted non-test files, and unstated choices (a change of at least 300 lines without
   // Assumptions, or owner question text with ownerQuestions=0; both thresholds fixed since SETTINGS-CUT-B2). One SIGNALS

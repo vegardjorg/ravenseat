@@ -3511,6 +3511,15 @@
           "default": [],
           "type": "array"
         },
+        "room": {
+          "description": "Limit on new test lines per task. A task may add test lines up to half of its new code lines (100 are always fine), plus 40 for each fix round this limit did not start. Warn: one message in the precheck and at receive. Stop: the precheck is red and receive sends the task back. Off: not counted.",
+          "default": "warn",
+          "enum": [
+            "off",
+            "warn",
+            "stop"
+          ]
+        },
         "silentSkip": {
           "description": "Warn about an added test that cannot fail. An added JS or TS test (it or test) whose body returns before its first assertion, or only logs, is one more part of the test weakening warning at receive. Never a stop. Off: no such part; the rest of the warning stays.",
           "default": true,
