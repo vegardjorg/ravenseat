@@ -102,7 +102,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
 | `ntfy` | `queue.idle`, `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: that the queue is idle, how many new questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
 | `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
-| `discord` | `queue.idle`, `question.opened`, `question.answered` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
+| `discord` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
 | `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
@@ -110,8 +110,8 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task. Also lists your open issues on the Issues page, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
-| `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
-| `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
+| `slack` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
+| `telegram` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends each owner question and proposed task to your private Telegram chat, takes a tap or a reply as your answer, and says when a task is ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
 | `team` | `worktree.created`, `before.merge`, `after.push`, `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
 | `fair-share` | `agent.*`, `gate.finished`, `task.status-changed` | one number of running tasks for all your projects on this PC, in equal parts, and what one does not use is lent to the others, see [Several projects on one PC](../fair-share.md) | none | no |
@@ -338,7 +338,9 @@ marked. Tap a choice, or reply to the message with its number or your own words.
 - **Commands:** `/status`, `/pause` (no new starts), `/resume` and `/add <title>`, a proposal with the mission on the lines after
   the title. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
 - **Only you, in a private chat.** Messages from other users and from groups change nothing and get no answer.
+- `ravenseat telegram check` says which bot the token in this terminal belongs to, or why Telegram does not say it. It changes nothing.
 - When you answer on the board, the message in the chat shows the answer and loses its buttons.
+- **Short news in Telegram:** one message when a task is ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - While Telegram is down, what is to be sent waits, and comes when it answers again. Telegram keeps your taps and messages for up to
   24 hours. A message can take about 20 seconds to come, since the plugin is then waiting for one from you.
 - If Telegram took a message but its answer was lost on the way, that message comes twice. Only one answer counts.
@@ -393,11 +395,12 @@ message, with a number or your own words, and that is your answer. Make your own
 - **Only you.** Replies from others in the channel change nothing and get no answer. What an app writes, also this one, is never read
   as an answer. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
 - Only the threads of open questions are read, and the pairing message while nobody is paired. A message you write outside a thread
-  is not seen. A proposed task is not sent here: approve it on the board.
+  is not seen. A proposed task is only named here: approve it on the board.
 - A reply is read within about 15 seconds. With more than 7 open questions the threads take turns, so that Slack's limit holds: with
   20 it can take 45 seconds.
 - A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
 - When you answer on the board, the message in Slack shows the answer.
+- **Short news in Slack:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - **It replaces `slack-queue-idle`**, which still works. With both on you get two messages when the queue is idle, and
   `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
@@ -435,11 +438,12 @@ message, with a number or your own words, and that is your answer. Make your own
 - **Only you.** Another user's messages change nothing and get no answer. What a bot writes, also this one, is never read as an answer, and
   no message can mention anyone. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
 - **A message that is not a reply answers nothing**, since it does not say which question it is for. The bot then tells you how to reply.
-  While no question is open, your messages are not read. A proposed task is not sent here: approve it on the board.
+  While no question is open, your messages are not read. A proposed task is only named here: approve it on the board.
 - A bare number on a question without choices is not taken, and neither is a message with a file. The bot says what to write. A reply you edit
   is not read again.
 - The bot reads new messages about every 15 seconds. It is not shown as online, since it has no program that always runs.
 - When you answer on the board, the bot replies to the question's message with the answer.
+- **Short news in Discord:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - A long question is cut, and says so. The choices are always shown whole.
 - **It replaces `notify-discord`**, which still works. With both on you get two messages when the queue is idle, and `ravenseat plugins`
   warns you. The idle message holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
@@ -532,8 +536,8 @@ A test of these runs in the project's main folder, not in a new worktree.
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `slack`, `discord` | your own app or bot, `owner-answer`, pairing | sends the questions and their choices to the service. Your reply **answers the question** as you | not tried live | `test` **sends a real message** that the queue is idle. Then pair |
-| `telegram` | your own bot, `owner-answer`, pairing | the same, and proposed tasks. A tap can also **approve a proposed task**, and a command can pause the queue | not tried live | pairing: the bot says that you are paired. `test` sends nothing |
+| `slack`, `discord` | your own app or bot, `owner-answer`, pairing | sends the questions and their choices to the service, and the ids and titles of tasks. Your reply **answers the question** as you | not tried live | `test` **sends a real message** that the queue is idle. Then pair |
+| `telegram` | your own bot, `owner-answer`, pairing | the same, and proposed tasks. A tap can also **approve a proposed task**, and a command can pause the queue | not tried live | pairing: the bot says that you are paired. After that, `test` **sends a real message** that the queue is idle |
 
 What a message can and cannot do is the same for all three: [Answers from a chat](#answers-from-a-chat). To stop only the answers, run
 `ravenseat plugins unpair <name>`.
