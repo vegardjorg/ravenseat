@@ -314,7 +314,7 @@
               ),
             ),
           )
-        : h.el('p', { class: 'empty', text: 'Nothing is waiting on you.' }),
+        : h.el('p', { class: 'empty', text: 'No open questions. Plans that need a decision are on the Roadmap.' }),
     );
   }
 
