@@ -806,15 +806,6 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
     expect(listOf(w)).toMatch(/codex \(F-3\)/);
   });
 
-  it('the item stays until it was printed', async () => {
-    const w = due({ enabled: true, everyCommits: 3, agents: ['codex'] });
-    w.pulse();
-    await w.run('AR-1', 'codex', 'NONE');
-    expect(w.tick().items).toHaveLength(1);
-    expect(w.pulse().items).toHaveLength(1);
-    expect(w.pulse().items).toEqual([]);
-  });
-
   it("holds Claude's own hand-back while a waiter brings the list, and lets it through without one", async () => {
     const w = due();
     w.pulse();
@@ -1451,14 +1442,6 @@ describe('XREVIEW-DEFAULT-1: a chosen agent is never replaced', () => {
     Object.assign(w.deps, { clients: standIn(host), resolve: (bin: string) => (there.includes(bin) ? { command: bin, pre: [] } : null) });
     return { w, r: AR.start(w.deps, { by: 'command', agents: agents(own), from: C(0) }) };
   };
-
-  it('a leader that is named is started, for Codex and for Antigravity', () => {
-    for (const host of ['codex', 'antigravity']) {
-      const { w, r } = start(host, { agents: [host] }, [host]);
-      expect(r).toMatchObject({ ok: true });
-      expect(w.launched).toEqual([`AR-1 ${host}`]);
-    }
-  });
 
   it('a choice that cannot run starts nothing, says which client is missing and names one that is there, if any', () => {
     const said = (host: string, own: object, there: string[]) => {

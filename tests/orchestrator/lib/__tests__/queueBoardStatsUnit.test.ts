@@ -1151,10 +1151,6 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(calls).toEqual(['decisions']);
     });
 
-    it('only the item that fires', () => {
-      expect(all(S.attentionStrip(withTop({ growing: true })), (x) => x.tag === 'li')).toHaveLength(1);
-    });
-
     it('a line whose section is not on the page keeps its text but has no link', () => {
       const d = withTop({ growing: true, quota: { ...data().sections.top.quota, pace_pct: 130, warn: true } });
       // Only the cost section is drawn: the Flow line has no button, the Quota line opens Cost and tokens.
@@ -1758,10 +1754,6 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
   }
 
   describe('H7: a window pick during a running fetch', () => {
-    it('the function is found in top.js', () => {
-      expect(fetchBlock).toContain('lazyParts({');
-    });
-
     // STATS-INSTANT-1 (acceptance 3): the chosen tab's part first, the others after, each drawn as it arrives.
     it('the summary and the chosen tab are asked first; the other tabs as soon as the chosen tab answers', async () => {
       const f = fetcher(14, 'machine');

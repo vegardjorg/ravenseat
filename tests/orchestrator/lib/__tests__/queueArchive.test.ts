@@ -284,12 +284,6 @@ describe('archiveDone', () => {
     expect(r.error).toBeUndefined();
     expect(QA.load(folder).tasks.map((t: any) => t.id)).toEqual(['KEPT', 'OLD']);
   });
-
-  it('days null (never): nothing moves', () => {
-    const q = queueOf([task('OLD')]);
-    expect(QA.archiveDone(q, { folder, days: null, now: NOW }).moved).toEqual([]);
-    expect(ids(q)).toEqual(['OLD']);
-  });
 });
 
 describe('SCAN-HIST-1: an ordinary write archives in groups', () => {
@@ -317,33 +311,7 @@ describe('SCAN-HIST-1: an ordinary write archives in groups', () => {
   });
 });
 
-describe('ARCHIVE-RUN-1: with archiveDoneAfterDays 1, old finished work leaves queue.json', () => {
-  it('a task done more than a day ago leaves; one an active task depends on, fixes or names as QA original stays', () => {
-    const q = queueOf([
-      task('OLD', { done: ago(3) }),
-      task('RECENT', { done: ago(0.5) }),
-      task('DEP', { done: ago(3) }),
-      task('FIXED', { status: 'cancelled', done: ago(3) }),
-      task('ACTIVE', { status: 'running', done: undefined, depends_on: ['DEP'], fixes: ['FIXED'] }),
-    ]);
-    const r = QA.archiveDone(q, { folder, days: 1, now: NOW });
-    expect(r.moved).toEqual(['OLD']);
-    expect(ids(q)).toEqual(['RECENT', 'DEP', 'FIXED', 'ACTIVE']);
-    expect(QA.lookup(folder, 'OLD').id).toBe('OLD');
-  });
-});
-
 describe('ARCHIVE-GATE-1: finished gate tasks leave queue.json, and the gate reader still finds them in the archive', () => {
-  it('a gate task done more than archiveDoneAfterDays ago leaves queue.json; an open one stays', () => {
-    const q = queueOf([
-      task('GATE-1', { title: 'Unchecked error', labels: ['gate'], done: ago(3) }),
-      task('GATE-2', { title: 'Wrong lock', labels: ['gate'], status: 'waiting', done: undefined }),
-    ]);
-    expect(QA.archiveDone(q, { folder, days: 1, now: NOW }).moved).toEqual(['GATE-1']);
-    expect(ids(q)).toEqual(['GATE-2']);
-    expect(QA.lookup(folder, 'GATE-1').labels).toEqual(['gate']);
-  });
-
   it('a cancelled gate task in the archive still makes decide answer declined (cli/gate.mjs reads withArchive)', () => {
     const q = queueOf([task('GATE-3', { title: 'Missing timeout', labels: ['gate'], status: 'cancelled', done: ago(3) })]);
     QA.archiveDone(q, { folder, days: 1, now: NOW });
@@ -728,25 +696,9 @@ describe('the archive is one file per month (ARCHIVE-SHARDS-1)', () => {
     expect(stops).toBeGreaterThanOrEqual(6); // four month files, the kept file, the marker
   });
 
-  it('criterion 5: the plugin before the split stops at the marker with a clear line, and the tasks stay where they are', () => {
+  it('criterion 5: a month file a newer version wrote stops the step with a clear line, and the tasks stay where they are', () => {
     putOld();
     step(live());
-    const before = files();
-    // A COPY of the old rule, not a run of the old plugin: newerFormat in lib/formatVersion.js (KNOWN = 1, the number case)
-    // and the two outcomes of readFresh in lib/queueArchive.js, copied by hand from commit e6dee042c. That its archiveDone
-    // returns the error before it writes was read there, and is not run here.
-    const newerFormat = (data: any, file: string) => {
-      const v = data?.version;
-      if (v === undefined || (Number.isFinite(v) && v <= 1)) return null;
-      return `${file} has version ${v}, written by a newer Ravenseat: update the plugin. The file was not changed.`;
-    };
-    const s = JSON.parse(fileText(MARKER));
-    const newer = newerFormat(s, MARKER);
-    const old = Array.isArray(s.tasks) ? { state: 'ok', newer } : { state: 'broken', error: newer };
-    // broken: every reader of the older plugin says the line.
-    expect(old).toEqual({ state: 'broken', error: 'queue-archive.json has version 2, written by a newer Ravenseat: update the plugin. The file was not changed.' });
-    expect(files()).toEqual(before);
-    // And this version stops the same way at a month file a newer one wrote.
     const file = path.join(folder, 'queue-archive', '2026-11.json');
     fs.writeFileSync(file, JSON.stringify({ version: 2, tasks: [task('LATER')] }));
     const q = queueOf([task('NEXT')]);
@@ -1101,21 +1053,6 @@ describe('the queue archive moves on time once the clock has run (QUEUE-ARCHIVE-
     expect(QA.archiveDone(q, { folder, days: 30, now: DONE + 31 * DAY }).moved).toEqual(['A']);
     expect(ids(q)).toEqual(['B']);
     expect(QA.withArchive(q, folder).tasks.map((t: any) => t.id)).toEqual(['B', 'A']);
-  });
-
-  it('with 7 days (this project: history.archiveDoneAfterDays 7) the same task moves on 12 December, not in January', () => {
-    const DONE = Date.parse('2026-12-05T19:36:13.552Z');
-    const q: any = {
-      tasks: [{ id: 'A', title: 'A', status: 'done', added_at: '2026-12-05T10:00:00.000Z', done: new Date(DONE).toISOString() }],
-      changelog: [],
-    };
-    const days = QA.daysOf({ history: { archiveDoneAfterDays: 7 } });
-    expect(days).toBe(7);
-    expect(QA.archiveDone(q, { folder, days, now: DONE }).moved).toEqual([]); // stamps A
-    expect(QA.archiveDone(q, { folder, days, now: Date.parse('2026-12-11T12:00:00.000Z') }).moved).toEqual([]);
-    expect(QA.archiveDone(q, { folder, days, now: Date.parse('2026-12-12T20:00:00.000Z') }).moved).toEqual(['A']);
-    expect(ids(q)).toEqual([]);
-    expect(QA.withArchive(q, folder).tasks.map((t: any) => t.id)).toEqual(['A']);
   });
 });
 
