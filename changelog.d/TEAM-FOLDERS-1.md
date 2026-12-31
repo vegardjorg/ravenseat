@@ -1,0 +1,1 @@
+Added: people on one project can share folders that git leaves out, such as notes, both ways through the team's private repo: `ravenseat team folders`. When two change the same file, both versions are kept.

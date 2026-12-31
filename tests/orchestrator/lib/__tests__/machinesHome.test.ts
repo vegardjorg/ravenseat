@@ -511,9 +511,9 @@ describe('two people and one list in a bare repo', () => {
       fs.writeFileSync(path.join(root, '.git', 'info', 'exclude'), 'notes/\n');
       seedQueue(folder, { tasks: [] });
       const env = cleanEnvNoGit({ HOME: home, USERPROFILE: home, RAVENSEAT_CLI: CLI, QUEUE_ROOT: root, QUEUE_FOLDER: folder });
-      const run = (words: string[], event?: string) =>
+      const run = (words: string[], more: Record<string, string> = {}) =>
         new Promise<string>((resolve, reject) => {
-          const child = spawn(process.execPath, [TEAM, ...words], { cwd: root, env: { ...env, ...(event ? { RAVENSEAT_HOOK_EVENT: event } : {}) }, windowsHide: true });
+          const child = spawn(process.execPath, [TEAM, ...words], { cwd: root, env: { ...env, ...more }, windowsHide: true });
           let said = '';
           for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (said += d));
           child.on('error', reject);
@@ -521,11 +521,12 @@ describe('two people and one list in a bare repo', () => {
           child.stdin.end('{}');
         });
       const at = (f: string) => path.join(root, 'notes', f);
-      return { run, look: () => run([], 'events'), write: (f: string, text: string) => fs.writeFileSync(at(f), text), read: (f: string) => fs.readFileSync(at(f), 'utf8'), root };
+      return { run, look: () => run([], { RAVENSEAT_HOOK_EVENT: 'events' }), write: (f: string, text: string) => fs.writeFileSync(at(f), text), read: (f: string) => fs.readFileSync(at(f), 'utf8'), root };
     });
     for (const [p, name] of [[kari, 'kari'], [ola, 'ola']] as const) await p.run(['join', url, '--name', name]);
     fs.mkdirSync(path.join(kari.root, 'notes'));
     kari.write('plan \u00e5.md', 'one\r\n');
+    await expect(kari.run(['folders', 'add', 'notes'], { RAVENSEAT_TASK_ID: 'A-1' })).rejects.toThrow("the owner's own choice, so it is not made from a task");
     expect(await kari.run(['folders', 'add', 'notes'])).toContain('they stay in its history');
     expect(await ola.run(['folders', 'add', 'notes'])).toContain('notes is received here');
     expect(ola.read('plan \u00e5.md')).toBe('one\r\n');

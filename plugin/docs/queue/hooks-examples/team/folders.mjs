@@ -182,7 +182,11 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
   const BF = core('backupFolders.js');
   const { root } = share;
   const at = (args, { ms, ...o } = {}) => share.git(args, { timeoutMs: ms, ...o });
-  const rulesNow = () => BF.rulesOf({ root, folder, cfg, configFile });
+  function rulesNow() {
+    const bad = B.configProblem(cfg);
+    if (bad) throw new Fault(`${bad}, so the private paths are not known and no folder was exchanged`);
+    return BF.rulesOf({ root, folder, cfg, configFile });
+  }
 
   /** What is remembered here. Files go by keyOf(path). */
   function load() {
@@ -390,7 +394,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
           left.push({ path: was?.path ?? theirs.path, why: 'what is there on this computer is not shared' });
           continue;
         }
-        const row = { key, entry: f.dir ? f.path : null, act, here,theirs, was, path: here?.path ?? was?.path ?? theirs.path };
+        const row = { key, entry: f.dir ? f.path : null, act, here, theirs, was, path: here?.path ?? was?.path ?? theirs.path };
         if (act === 'send') {
           // In git a name is a file or a folder, never both: this file would take the place of a colleague's.
           const inTheWay = !theirs && (upwards(key).slice(1).some((k) => there.has(k)) || [...there.keys()].some((k) => k.startsWith(`${key}/`)));
@@ -416,7 +420,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
         todo.push(row);
       }
       // Who has which folder. What I had and nobody has any more leaves the repo with me, so a new tick begins clean.
-      const list =folders.map(({ path: p, dir }) => ({ path: p, dir }));
+      const list = folders.map(({ path: p, dir }) => ({ path: p, dir }));
       if (!list.length ? old : JSON.stringify(old?.folders) !== JSON.stringify(list)) {
         files[mine] = list.length ? { format: FORMAT, name: share.me(), folders: list } : null;
         const others = people.filter((p) => p !== old);
@@ -506,7 +510,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
       const sha = st?.isFile() && st.size <= LIMITS.file ? shaOf(fs.readFileSync(path.join(base, name))) : null;
       if (!st || sha === r.theirs.sha || (known && sha === known.sha)) copy = { name, sha };
     }
-    if (whyNotShared(rulesNow(), r.entry ?? copy.name, copy.name) ||!(await ignoredOf([copy.name])).has(copy.name)) throw new Left(`${copy.name} cannot be made beside it`);
+    if (whyNotShared(rulesNow(), r.entry ?? copy.name, copy.name) || !(await ignoredOf([copy.name])).has(copy.name)) throw new Left(`${copy.name} cannot be made beside it`);
     // Noted before it is written, so it is never sent on; and `waiting` after, since a copy that is gone means that the user is done with it.
     s.copies.set(keyOf(copy.name), { path: copy.name, sha: r.theirs.sha });
     save(s);

@@ -484,6 +484,18 @@ describe('when something goes wrong', () => {
     expect(ola.read('notes/a.md')).toBe('two');
   });
 
+  it('a config that cannot be read: the private paths are not known, so nothing goes either way', async () => {
+    const t = team();
+    const cfg: Obj = { privatePaths: ['notes/secret/'] };
+    const { kari } = await t.both({ cfg });
+    kari.write('notes/secret/a.md', 'mine');
+    t.plant('files/notes/b.md', 'b');
+    delete cfg.privatePaths;
+    cfg.configError = { message: 'broken', line: 3 };
+    await expect(kari.exchange()).rejects.toThrow(/queue\.config\.json could not be read \(line 3\), so the private paths are not known/);
+    expect([t.text('notes/secret/a.md'), kari.read('notes/b.md')]).toEqual([null, null]);
+  });
+
   it('a repo that was made public since gets no file', async () => {
     const t = team();
     const { kari } = await t.both();

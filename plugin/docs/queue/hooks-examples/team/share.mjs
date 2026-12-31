@@ -1,5 +1,6 @@
 // share.mjs: the team's shared list, kept in a small private git repo. Everything that is sent or fetched goes through this
-// file, so a server can take git's place later: list(), change(id, fn) and add(record), and join, leave and tick on top.
+// file, so a server can take git's place later: list(), change(id, fn) and add(record), and join, leave and tick on top. side()
+// is a branch of its own for what is no task.
 //
 // How two people never get the same task: every change is one commit on the newest list, sent without force. Git takes the
 // first one and refuses the other, which then fetches, asks its rule again and tries again.
