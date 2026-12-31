@@ -144,6 +144,7 @@ describe('bundle-size', () => {
     fs.writeFileSync(path.join(root, 'dist', 'index.js'), 'x'.repeat(MB));
     const git = (args: string[]) => {
       if (args[0] === 'worktree') return listing ?? `worktree ${root}\nHEAD 1\nbranch refs/heads/main\n\nworktree ${tree}\nHEAD 2\nbranch refs/heads/queue/A-1\n`;
+      if (args[0] === 'rev-parse') return 'tip\n';
       if (args[0] === 'merge-base') return 'abc\n';
       const [rev, , under = ''] = args.slice(args.indexOf('--full-tree') + 1);
       const at = Object.entries(committed).filter(([k]) => k.startsWith(`${rev}:`)).map(([k, n]) => [k.slice(rev.length + 1), n] as const);
@@ -236,14 +237,19 @@ describe('bundle-size', () => {
     expect(sizes).toEqual(['3.0', '1.0', '2.0', '2.0', 'not built']);
   });
 
-  it('nothing is built without BUNDLE_BUILD, nor for a bundle that is committed', async () => {
+  it('nothing is built without BUNDLE_BUILD', async () => {
     const s = setup();
     s.build(2048);
     await s.run();
-    await setup().run({ BUNDLE_BUILD: '  ' });
-    const committed = setup({ committed: { 'queue/A-1:dist/index.js': 1024, 'main:dist/index.js': 1024 } });
-    expect((await committed.run({ BUNDLE_BUILD: 'npm run build' })).note).toMatch(/is 1\.0 KB, within the limits$/);
-    expect([...s.jobs, ...committed.jobs]).toEqual([]);
+    await s.run({ BUNDLE_BUILD: '  ' });
+    expect(s.jobs).toEqual([]);
+  });
+
+  it('with BUNDLE_BUILD a committed file is never taken for the whole bundle: it is built, also without a worktree of the task', async () => {
+    const s = setup({ committed: { 'queue/A-1:dist/.gitkeep': 0, 'main:dist/.gitkeep': 0 }, listing: 'worktree /p\nHEAD 1\nbranch refs/heads/main\n' });
+    const built = { after: { files: [['dist/.gitkeep', 0], ['dist/a.js', 300 * 1024]] }, before: { files: [['dist/.gitkeep', 0], ['dist/a.js', 290 * 1024]] } };
+    expect(await s.run({ BUNDLE_BUILD: 'npm run build', BUNDLE_PATH: 'dist' }, built)).toEqual({ block: 'bundle-size: dist: 300.0 KB is over the limit of 250 KB. Grew most: a.js +10.0 KB' });
+    expect(s.jobs).toHaveLength(1);
   });
 
   it('BUNDLE_BUILD: both sides are built, in a cleaned environment, and the growth is checked', async () => {
@@ -252,14 +258,10 @@ describe('bundle-size', () => {
     const r = await s.run(env, { after: { files: [['dist/index.js', 60 * 1024]] }, before: { files: [['dist/index.js', 40 * 1024]] } });
     expect(r).toEqual({ block: 'bundle-size: dist/index.js: it grew 50.0% (40.0 KB to 60.0 KB), more than 10%' });
     const [{ job, env: got }] = s.jobs;
-    expect(job).toMatchObject({ root: s.root, folder: s.tree, sha: 'abc', build: 'npm run build', limitMs: 300_000 });
+    expect(job).toMatchObject({ root: s.root, shas: { after: 'tip', before: 'abc' }, build: 'npm run build', limitMs: 300_000 });
     expect(got).toMatchObject({ PATH: '/bin' });
     for (const name of ['GITHUB_TOKEN', 'QUEUE_TIME_LOG', 'GIT_DIR']) expect(got, name).not.toHaveProperty(name);
     expect(fs.existsSync(job.temp)).toBe(false);
-    // The base has it committed: only the task's own side is built.
-    const half = setup({ committed: { 'main:dist/index.js': 40 * 1024 } });
-    expect((await half.run(env, { after: { files: [['dist/index.js', 60 * 1024]] } })).block).toMatch(/it grew 50\.0%/);
-    expect(half.jobs[0].job.sha).toBeNull();
   });
 
   it('a build that fails, takes too long or writes something else is a note with --block too, and what is left is named first', async () => {
@@ -267,7 +269,7 @@ describe('bundle-size', () => {
     const files = [['dist/index.js', 1024]];
     expect(await run({ after: { failed: 'ended with exit 1: boom' } })).toEqual({ note: 'bundle-size: not built, so nothing checked: BUNDLE_BUILD ended with exit 1: boom' });
     expect(await run({ timedOut: true })).toEqual({ note: 'bundle-size: not built, so nothing checked: BUNDLE_BUILD was stopped after 300 s with everything it started' });
-    expect((await run({ after: { files: [] } })).note).toMatch(/not built: no dist\/index\.js .* BUNDLE_BUILD ran\. Does BUNDLE_PATH name what it writes\?$/);
+    expect((await run({ after: { files: [] } })).note).toBe('bundle-size: nothing checked: BUNDLE_BUILD ran, but there is no dist/index.js after it. Does BUNDLE_PATH name what it writes?');
     expect(await run({ after: { files }, before: { failed: 'ended with exit 2: old' } })).toEqual({ note: 'bundle-size: dist/index.js is 1.0 KB, within the limit. Only the limit was checked: the build of the base commit ended with exit 2: old' });
     expect((await run({ after: { files }, timedOut: true })).note).toMatch(/Only the limit was checked: the build of the base commit was stopped after 300 s/);
     expect((await run({ after: { files: [['dist/index.js', MB]] }, before: { files: [] }, alive: [7], left: [{ tree: '/t/base', links: [] }] })).block).toBe(

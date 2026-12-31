@@ -7,10 +7,13 @@
 //   BUNDLE_MAX_KB          the size limit in KB (default 250)
 //   BUNDLE_MAX_GROWTH_PCT  the largest growth against the base branch, in percent (default 10)
 //   BUNDLE_BUILD           the command that builds the bundle, such as: npm run build. Not set: nothing is built
-// A bundle that is committed on the task's branch is measured from the commit, and nothing is built. Any other is read from
-// the task's worktree: after BUNDLE_BUILD has run there, or as it was last built. The main project folder is never used, since
-// its build is of other code. When the base branch has no committed bundle either, BUNDLE_BUILD also builds the commit the task
-// started from, in a git worktree of its own in the system's temp folder. Without BUNDLE_BUILD only the limit is checked then.
+// With BUNDLE_BUILD the last commit of the task and the commit it started from are both built, each in a git worktree of its own
+// in the system's temp folder. So uncommitted files and what an earlier build left are not counted, and your folders stay as
+// they are. The folders in `sharedLinks` (node_modules) are linked there and the files in `worktree.copyFiles` (.env.local) are
+// copied; another file git ignores is not there. Committed files in the bundle's path are counted with what is built.
+// Without BUNDLE_BUILD a bundle that is committed on the task's branch is measured from the commit. Any other is read from the
+// task's worktree, as it was last built. When the base branch has no committed bundle, only the limit is checked. The build in
+// the main project folder is never used.
 // By default it answers { "note": ... }: the merge goes on, and the note is shown in the merge output and in hooks.log.
 // With the argument --block (ravenseat hooks enable bundle-size --block) it answers { "block": ... } for a bundle over a
 // limit, which stops the merge. A build that fails or takes too long is a note. It never approves or pushes.
@@ -18,10 +21,11 @@
 // THE BUILD GETS A CLEANED ENVIRONMENT, as a gate command does: without the variables whose NAME looks like a secret
 // (GITHUB_TOKEN, AWS_...) and without what points to the queue's data. This is no sandbox: the build runs as you.
 //
-// NOTHING IS LEFT RUNNING. A small guard (this file with --guard) starts the builds. It ends them and removes the worktree when it
-// is done, after LIMIT_SEC, and also when this hook itself is stopped: it notices that by its stdin closing. The merge waits
-// for the builds, so keep "timeoutSec" in the hook's entry above LIMIT_SEC (enable sets 600). Plain Node, no imports from
-// Ravenseat: edit it freely.
+// THE BUILDS ARE ENDED. A small guard (this file with --guard) starts them. It ends them and removes the worktrees when it is
+// done, after LIMIT_SEC, and also when this hook itself is stopped: it notices that by its stdin closing. One limit: a process
+// whose own starter has already ended, such as the daemon of a build tool, cannot always be traced, and can live on without a
+// note. The merge waits for the builds, so keep "timeoutSec" in the hook's entry above LIMIT_SEC (enable sets 600). Plain Node,
+// no imports from Ravenseat: edit it freely.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -236,8 +240,8 @@ export function grownFiles(before, after) {
  */
 export function answerFor(s, { before, after, grown = [], why = 'the base branch has no such bundle' }, { block = false } = {}) {
   if (after == null) {
-    const next = s.build ? 'BUNDLE_BUILD ran. Does BUNDLE_PATH name what it writes?' : 'Set BUNDLE_BUILD to the command that builds it';
-    return { note: `bundle-size: not built: no ${s.path} in the task's worktree, so nothing checked. ${next}` };
+    if (s.build) return { note: `bundle-size: nothing checked: BUNDLE_BUILD ran, but there is no ${s.path} after it. Does BUNDLE_PATH name what it writes?` };
+    return { note: `bundle-size: not built: no ${s.path} in the task's worktree, so nothing checked. Set BUNDLE_BUILD to the command that builds it` };
   }
   const over = [];
   const compared = before != null && before > 0;
@@ -384,7 +388,7 @@ export function startIn(runs, isOver, cmd, args, opts = {}) {
   return run;
 }
 
-/** The guard: builds in the task's worktree, then the base in one of its own, and prints { after, before } as JSON when nothing it made is left. */
+/** The guard: builds both sides, each in a worktree of its own, and prints { after, before } as JSON when the worktrees are removed. */
 function guard(job) {
   const runs = [];
   const trees = [];
@@ -393,7 +397,7 @@ function guard(job) {
   const start = (cmd, args, opts) => startIn(runs, () => over, cmd, args, opts);
   const git = (...args) => spawnSync('git', args, { cwd: job.root, encoding: 'utf8', windowsHide: true, timeout: 30_000 });
 
-  /** Every way out: ends all processes, removes the worktree, then answers. */
+  /** Every way out: ends all processes, removes the worktrees, then answers. */
   const end = async (more = {}) => {
     if (over) return;
     over = true;
@@ -409,24 +413,17 @@ function guard(job) {
     process.stdout.write(JSON.stringify({ ...result, ...more, alive, left, unchecked }), leave);
   };
 
-  /** One build: { files } as [name, bytes] rows, or { failed } with why there are none. */
-  const build = async (folder) => {
-    const r = await start(job.build, [], { cwd: folder, shell: true }).done;
-    if (over) return null;
-    return r.code === 0 ? { files: [...filesIn(folder, job.path)] } : { failed: `ended with exit ${r.code}: ${line(r.why) || 'no output'}` };
-  };
-
-  const main = async () => {
-    const after = await build(job.folder);
-    if (over) return undefined;
-    result.after = after;
-    if (!after.files?.length || !job.sha) return end();
-    const tree = path.join(job.temp, 'base');
+  /**
+   * One side: { files } as [name, bytes] rows, or { failed } with why there are none. null when the guard is ending. Never built
+   * in the task's own worktree: files of an earlier build there would count as growth.
+   */
+  const side = async (name) => {
+    const tree = path.join(job.temp, name);
     const links = []; // only those made here: a path the commit has as a link of its own can lead out of the worktree
     trees.push({ tree, links });
     // No hooks: a post-checkout hook of the project could install or change things.
-    const added = await start('git', ['-c', `core.hooksPath=${path.join(job.temp, 'no-hooks')}`, 'worktree', 'add', '--detach', tree, job.sha], { cwd: job.root }).done;
-    if (over) return undefined;
+    const added = await start('git', ['-c', `core.hooksPath=${path.join(job.temp, 'no-hooks')}`, 'worktree', 'add', '--detach', tree, job.shas[name]], { cwd: job.root }).done;
+    if (over) return null;
     if (added.code !== 0) throw new Error(`git worktree add: ${added.why}`);
     for (const { rel, from } of job.links) {
       const to = ownPlace(tree, rel);
@@ -438,9 +435,18 @@ function guard(job) {
       const to = ownPlace(tree, rel);
       if (to) fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
     }
-    const before = await build(tree);
-    if (over) return undefined;
-    result.before = before;
+    const r = await start(job.build, [], { cwd: tree, shell: true }).done;
+    if (over) return null;
+    return r.code === 0 ? { files: [...filesIn(tree, job.path)] } : { failed: `ended with exit ${r.code}: ${line(r.why) || 'no output'}` };
+  };
+
+  const main = async () => {
+    for (const name of ['after', 'before']) {
+      const built = await side(name);
+      if (over) return undefined;
+      result[name] = built;
+      if (!built.files?.length) break; // without a bundle of the task there is nothing to compare
+    }
     return end();
   };
 
@@ -520,21 +526,21 @@ function gitText(args, cwd) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, maxBuffer: 1 << 28 });
 }
 
-/** Builds with s.build and gives the answer. committed: the files of the bundle on the base branch, empty when it has none. */
-async function builtAnswer(s, { folder, committed, base, branch, root, env, git, exec, limitSec, block }) {
+/** Builds both sides with s.build and gives the answer. folder: where the installed packages are linked from. */
+async function builtAnswer(s, { folder, base, branch, root, env, git, exec, limitSec, block }) {
   let temp = null;
   let keepTemp = false;
   try {
     const config = readConfig(env, root);
     const runEnv = testEnv(env, root);
     for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete runEnv[name];
-    const sha = committed.size ? null : String(git(['merge-base', base, `refs/heads/${branch}`], root)).trim();
+    const after = String(git(['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], root)).trim();
+    const shas = { after, before: String(git(['merge-base', base, after], root)).trim() };
     temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bundle-size-')));
     const job = {
       root,
-      folder,
       temp,
-      sha,
+      shas,
       build: s.build,
       path: s.path,
       links: present(config.sharedLinks ?? ['node_modules'], folder, 'dir'),
@@ -553,10 +559,9 @@ async function builtAnswer(s, { folder, committed, base, branch, root, env, git,
     const stopped = r.timedOut ? `was stopped after ${limitSec} s with everything it started` : null;
     const why = (side) => side?.failed ?? stopped ?? line(r.error ?? 'gave no result');
     if (!r.after?.files) return say({ note: `bundle-size: not built, so nothing checked: BUNDLE_BUILD ${why(r.after)}` });
-    const after = new Map(r.after.files);
-    const before = committed.size ? committed : new Map(r.before?.files ?? []);
+    const [now, then] = [r.after.files, r.before?.files ?? []].map((files) => new Map(files));
     const none = r.before?.files ? 'the build of the base commit gave no such bundle' : `the build of the base commit ${why(r.before)}`;
-    return say(answerFor(s, { before: total(before), after: total(after), grown: grownFiles(before, after), why: none }, { block }));
+    return say(answerFor(s, { before: total(then), after: total(now), grown: grownFiles(then, now), why: none }, { block }));
   } catch (err) {
     return { note: `bundle-size: not built, so nothing checked: ${line(err?.message ?? err, 160)}` };
   } finally {
@@ -595,15 +600,15 @@ export function run({ input, block = false, env = process.env, git = gitText, ex
     return nothing('git could not read the files of the branches');
   }
   const answer = (why) => answerFor(s, { before: total(before), after: total(after), grown: grownFiles(before, after), why }, { block });
-  if (after.size) return answer(`${line(base, 40)} has no such bundle`);
+  // With BUNDLE_BUILD a committed file is no sign that the whole bundle is committed: dist/.gitkeep is one too.
+  if (after.size && !s.build) return answer(`${line(base, 40)} has no such bundle`);
   let folder;
   try {
     folder = worktreeOf(git(['worktree', 'list', '--porcelain'], root), branch);
   } catch {
     return nothing('git could not list the worktrees');
   }
-  if (s.build && folder && fs.existsSync(folder)) return builtAnswer(s, { folder, committed: before, base, branch, root, env, git, exec, limitSec, block });
-  if (s.build) return nothing(`${line(branch, 80)} has no worktree to build in`);
+  if (s.build) return builtAnswer(s, { folder: folder && fs.existsSync(folder) ? folder : root, base, branch, root, env, git, exec, limitSec, block });
   try {
     after = folder ? filesIn(folder, s.path) : after;
   } catch (err) {

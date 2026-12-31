@@ -10,7 +10,7 @@
 //   PLAYWRIGHT_CHECK_SEC   the time limit in seconds (default 300, at most 570). The merge waits this long, so keep the
 //                          run short, and keep "timeoutSec" in the hook's entry above it (enable sets 600).
 //   PLAYWRIGHT_CHECK_ENV   names of variables your tests need although they look like secrets, with commas between, such as
-//                          TEST_USER_PASSWORD,STRIPE_TEST_KEY.
+//                          TEST_USER_PASSWORD,STRIPE_TEST_KEY. Their values show as *** in the note and the saved report.
 //
 // THE TESTS GET A CLEANED ENVIRONMENT. They are code the task wrote, so what is dropped for a gate command is dropped here:
 // variables whose NAME looks like a secret (GITHUB_TOKEN, DB_PASSWORD, AWS_...), and what points to the queue's data. A secret
@@ -19,9 +19,10 @@
 // CI=1 is set for the run unless you have set CI, so the usual `reuseExistingServer: !process.env.CI` starts a server of its
 // own and never tests a server you have running from another folder.
 //
-// NOTHING IS LEFT RUNNING. Playwright runs under a small guard (this file with --guard). The guard ends Playwright and
+// A STOPPED RUN IS ENDED WHOLE. Playwright runs under a small guard (this file with --guard). The guard ends Playwright and
 // everything it started, browsers and the dev server too, at the time limit and also when this hook itself is stopped: it
-// notices that by its stdin closing, which happens however the hook ends. Plain Node, no imports from Ravenseat: edit it freely.
+// notices that by its stdin closing, which happens however the hook ends. After a run that ended by itself it looks for nothing:
+// Playwright closes its own. Plain Node, no imports from Ravenseat: edit it freely.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -122,12 +123,26 @@ function dataFolder(env, root) {
   }
 }
 
+/** The names in ENV_KEEP, in upper case. */
+const namesKept = (env) => new Set(String(env[ENV_KEEP] ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean));
+
+/**
+ * A function that puts *** for the values of the variables in ENV_KEEP, also as they stand in an address: a test can print one, and
+ * the config can hold one. A value under 4 characters stays, since it would hide parts of other words. Base64 output is not read.
+ */
+function masker(env) {
+  const names = namesKept(env);
+  const values = Object.entries(env).filter(([name, value]) => names.has(name.toUpperCase()) && String(value ?? '').length >= 4).map(([, value]) => String(value));
+  const hidden = [...new Set(values.flatMap((v) => [v, encodeURIComponent(v)]))].sort((a, b) => b.length - a.length); // one can hold another
+  return (text) => hidden.reduce((t, v) => t.replaceAll(v, '***'), text);
+}
+
 /**
  * The environment the tests get: the one of a gate command. ENV_KEEP brings back what looks like a secret, never what points
  * to the queue. root: the project's.
  */
 export function testEnv(env, root) {
-  const keep = new Set(String(env[ENV_KEEP] ?? '').toUpperCase().split(/[\s,]+/));
+  const keep = namesKept(env);
   const stores = [env.QUEUE_FOLDER, dataFolder(env, root), '.queue'].filter(Boolean).map((p) => path.resolve(root, p)).filter((p) => p !== path.resolve(root));
   const stays = ([name, value]) => {
     const why = value === undefined ? 'unset' : dropReason(name, value, { storePaths: stores, windows: WINDOWS });
@@ -360,7 +375,7 @@ function reportFolder(env, root, id) {
 /**
  * Saves the report in the task's report folder and gives the sentence about it, '' when there is none to save. Without a report
  * the one of an earlier run is removed: it would pass for this run's. Its "env" is left out: the config of a web server can
- * hold a secret that PLAYWRIGHT_CHECK_ENV let through.
+ * hold a secret there that no variable names. The values masker knows are out of the report already.
  */
 function saveReport(report, env, root, id) {
   try {
@@ -416,15 +431,16 @@ export async function run({ input, block = false, env = process.env, git = gitTe
     const args = [cli, 'test', '--reporter=json', `--output=${path.join(temp, 'results')}`];
     const changes = uncommitted(git, folder, runEnv); // before the run: the tests can write files
     const r = await exec({ cwd: folder, args, limitMs: limitSec * 1000, temp }, runEnv);
+    const mask = masker(env);
     let report = null;
     try {
-      report = JSON.parse(fs.readFileSync(reportFile, 'utf8'));
+      report = JSON.parse(fs.readFileSync(reportFile, 'utf8'), (key, value) => (typeof value === 'string' ? mask(value) : value));
       readReport(report); // throws on JSON of another shape, which is no report either
     } catch {
       report = null; // answerFor says that there is none
     }
     const saved = saveReport(report, env, e.projectRoot || cwd, String(e.task.id ?? ''));
-    return answerFor({ ...r, report, limitSec, changes, saved }, { block });
+    return answerFor({ ...r, tail: mask(String(r.tail ?? '')), report, limitSec, changes, saved }, { block });
   } catch (err) {
     return note(`could not run: ${line(err?.message ?? err)}`);
   } finally {

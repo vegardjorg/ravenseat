@@ -299,6 +299,20 @@ describe('the result of a run', () => {
     expect((await hook(installed(), { root, report: reportOf([]) })).answer.note).toBe('playwright-check: 2 passed, 1 skipped. The report could not be saved');
   });
 
+  it('the value of a variable that PLAYWRIGHT_CHECK_ENV let through is in neither the saved report nor the answer', async () => {
+    const scratch = worktree();
+    const root = worktree({ 'scripts/.queue/queue.json': JSON.stringify({ tasks: [{ id: 'A-1', scratchpad: scratch }] }) });
+    const env = { PLAYWRIGHT_CHECK_ENV: 'db_password,EMPTY,TINY', DB_PASSWORD: 'fake-a&b', EMPTY: '', TINY: '1' };
+    const report = reportOf([['logs in', 'no user fake-a&b']], { config: { webServer: { command: 'serve --key fake-a&b' } }, out: [{ text: 'GET /?p=fake-a%26b' }] });
+    const { answer } = await hook(installed(), { root, report, env, result: { code: 1 } });
+    expect(answer.note).toContain('1 failed: e2e/a.spec.ts:1 logs in (chromium): no user ***');
+    const saved = fs.readFileSync(path.join(scratch, 'A-1', 'playwright-report.json'), 'utf8');
+    expect(saved).not.toContain('fake-');
+    expect(JSON.parse(saved)).toMatchObject({ config: { webServer: { command: 'serve --key ***' } }, out: [{ text: 'GET /?p=***' }], stats: { unexpected: 1 } });
+    const broken = await hook(installed(), { root, env, result: { code: 1, tail: 'cannot reach fake-a&b' } });
+    expect(broken.answer.note).toBe('playwright-check: the run failed (exit 1): cannot reach ***');
+  });
+
   it('a run that breaks before a test never reads as passed', async () => {
     const error = reportOf([], { errors: [{ message: 'Error: http://localhost:3000 is already used' }] });
     expect((await hook(installed(), { report: error, result: { code: 1 } })).answer.note).toMatch(/the run failed \(exit 1\): .*already used/);

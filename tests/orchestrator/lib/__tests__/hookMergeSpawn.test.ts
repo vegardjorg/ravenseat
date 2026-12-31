@@ -350,13 +350,14 @@ describe('the page-shots sample, run as a merge runs it', () => {
   }, 120_000);
 });
 
-// A build: writes the bundle, and with the file "hangs" there a pid file, a child that outlives it, and no end.
+// A build: writes the bundle, and on the side that is to hang (its worktree is called after or before) a pid file, a child that
+// outlives it, and no end.
 const BUILD = `
 const fs = require('node:fs');
 fs.mkdirSync('dist', { recursive: true });
 fs.writeFileSync('dist/a.js', 'x'.repeat(Number(fs.readFileSync('size.txt', 'utf8'))));
-fs.writeFileSync('dist/env.txt', String(process.env.GITHUB_TOKEN));
-if (fs.existsSync('hangs') || !require('node:path').basename(process.cwd()).startsWith('track') && fs.existsSync(process.argv[2] + '.base')) {
+fs.writeFileSync(process.argv[2] + '.env', String(process.env.GITHUB_TOKEN));
+if (fs.existsSync(process.argv[2] + '.' + require('node:path').basename(process.cwd()))) {
   const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit', windowsHide: true, detached: true });
   fs.appendFileSync(process.argv[2], process.pid + ' ' + c.pid + '\\n');
   setTimeout(() => {}, 60000);
@@ -365,22 +366,22 @@ if (fs.existsSync('hangs') || !require('node:path').basename(process.cwd()).star
 
 describe('the bundle-size sample with BUNDLE_BUILD, run as a merge runs it', () => {
   /** A project with a task in a worktree: its commit makes the bundle twice as large. hangs: which build never ends. */
-  function project(hangs: 'none' | 'task' | 'base' = 'none') {
+  function project(hangs?: 'after' | 'before') {
     const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-bundle-')));
     dirs.push(top);
     const [root, tree, pids] = ['project', 'track', 'pids.txt'].map((n) => path.join(top, n));
     copyRepoWithWorktree(root, tree, {
       branch: 'main',
-      files: { 'build.js': BUILD, 'size.txt': '10240', '.gitignore': 'dist\nhangs\n.ravenseat\n' },
+      files: { 'build.js': BUILD, 'size.txt': '10240', 'dist/.gitkeep': '', '.gitignore': 'dist/*\n!dist/.gitkeep\n.ravenseat\n' },
       message: 'start',
       extraBranch: { name: 'queue/A-1', files: { 'size.txt': '20480' }, message: 'a' },
     });
-    if (hangs === 'task') fs.writeFileSync(path.join(tree, 'hangs'), '');
-    if (hangs === 'base') fs.writeFileSync(`${pids}.base`, '');
+    if (hangs) fs.writeFileSync(`${pids}.${hangs}`, '');
+    fs.writeFileSync(path.join(tree, 'dist', 'a-OLD.js'), 'x'.repeat(90 * 1024)); // from an earlier build: never counted
     fs.mkdirSync(path.join(root, '.ravenseat', 'hooks'), { recursive: true });
     fs.copyFileSync(path.join(HC.SAMPLE_DIR, 'bundle-size.mjs'), path.join(root, '.ravenseat', 'hooks', 'bundle-size.mjs'));
     const payload = { schema: 'ravenseat.hook.v1', event: 'before.merge', projectRoot: root, baseBranch: 'main', task: { id: 'A-1', branch: 'queue/A-1', files: [] } };
-    const env = cleanEnv({ BUNDLE_PATH: 'dist/*.js', BUNDLE_BUILD: `node build.js "${pids}"`, GITHUB_TOKEN: 'fake-token' });
+    const env = cleanEnv({ BUNDLE_PATH: 'dist', BUNDLE_BUILD: `node build.js "${pids}"`, GITHUB_TOKEN: 'fake-token' });
     const merge = (timeoutSec = 60) => UH.runHook('before.merge', payload, { entry: { cmd: [process.execPath, '.ravenseat/hooks/bundle-size.mjs'], timeoutSec }, root, env });
     /** Starts the hook, and ends it with every process below it once the build hangs, as a merge does on a slow machine. */
     async function endedWhole() {
@@ -400,31 +401,31 @@ describe('the bundle-size sample with BUNDLE_BUILD, run as a merge runs it', () 
       for (let i = 0; i < 200 && (all.some((p) => pidAlive(p)) || worktrees() > 2); i += 1) await new Promise((r) => setTimeout(r, 100));
       return { started: all.length, alive: all.filter((p) => pidAlive(p)), worktrees: worktrees() - 2 };
     }
-    return { root, tree, merge, endedWhole, limited, left };
+    return { root, tree, pids, merge, endedWhole, limited, left };
   }
 
-  it('builds the task and the base, without the secrets, and leaves no worktree', async () => {
+  it('builds the task and the base with a dist/.gitkeep committed, without the secrets, and changes nothing in your folders', async () => {
     const p = project();
-    expect(p.merge()).toMatchObject({ ok: true, note: 'bundle-size: dist/*.js: it grew 100.0% (10.0 KB to 20.0 KB), more than 10%. Grew most: dist/a.js +10.0 KB' });
-    expect(fs.readFileSync(path.join(p.tree, 'dist', 'env.txt'), 'utf8')).toBe('undefined');
-    expect(fs.existsSync(path.join(p.root, 'dist'))).toBe(false);
+    expect(p.merge()).toMatchObject({ ok: true, note: 'bundle-size: dist: it grew 100.0% (10.0 KB to 20.0 KB), more than 10%. Grew most: a.js +10.0 KB' });
+    expect(fs.readFileSync(`${p.pids}.env`, 'utf8')).toBe('undefined');
+    expect([p.root, p.tree].map((dir) => fs.readdirSync(path.join(dir, 'dist')).sort())).toEqual([['.gitkeep'], ['.gitkeep', 'a-OLD.js']]);
     expect(await p.left()).toEqual({ started: 0, alive: [], worktrees: 0 });
   }, 120_000);
 
   it('at its time limit no build and no worktree is left: the base build is stopped, and the limit is still checked', async () => {
-    const p = project('base');
-    expect((await p.limited(20)).note).toMatch(/^bundle-size: dist\/\*\.js is 20\.0 KB, within the limit\. Only the limit was checked: the build of the base commit was stopped after 20 s with everything it started$/);
+    const p = project('before');
+    expect((await p.limited(25)).note).toMatch(/^bundle-size: dist is 20\.0 KB, within the limit\. Only the limit was checked: the build of the base commit was stopped after 25 s with everything it started$/);
     expect(await p.left()).toEqual({ started: 2, alive: [], worktrees: 0 });
   }, 120_000);
 
-  it('when the hook itself is stopped no build is left', async () => {
-    const p = project('task');
-    expect(p.merge(12)).toMatchObject({ timedOut: true });
+  it('when the hook itself is stopped no build and no worktree is left', async () => {
+    const p = project('after');
+    expect(p.merge(15)).toMatchObject({ timedOut: true });
     expect(await p.left()).toEqual({ started: 2, alive: [], worktrees: 0 });
   }, 120_000);
 
   it('when the hook is ended with every process below it no build and no worktree is left', async () => {
-    const p = project('base');
+    const p = project('before');
     await p.endedWhole();
     expect(await p.left()).toEqual({ started: 2, alive: [], worktrees: 0 });
   }, 120_000);
