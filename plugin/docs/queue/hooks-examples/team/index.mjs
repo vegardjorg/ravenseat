@@ -8,14 +8,14 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
-import { allow, beforeMerge, forMe, isOld, look, order, overlaps, start } from './check.mjs';
+import { allow, awaySince, beforeMerge, forMe, isOld, look, order, overlaps, start } from './check.mjs';
 import { openFolders } from './folders.mjs';
 import { Fault, assignTo, core, drop, isEnded, isName, isStarted, linkOr, openShare, when } from './share.mjs';
 
 const COMMAND_MS = 30_000;
 /** The timer's run is ended after 120 s (timeoutSec): the folders get what the list left of this. */
 const LOOK_MS = 105_000;
-const NOTHING = { stops: {}, late: {}, lines: {}, seen: {}, ids: {} };
+const NOTHING = { stops: {}, late: {}, lines: {}, lost: {}, seen: {}, ids: {} };
 
 /**
  * The queue's word for a status as the team's, or null: then the shared task stays as it is (a task that waits again, say).
@@ -38,7 +38,7 @@ export const factsOf = (t, onMain) => ({
   db: t.owner_db ?? null,
   shared: t.shared_patch ?? null,
   link: linkOr(t.pr?.url),
-  local: { title: t.title, parked: core('logic/ranking.js').parkedNow(t), block: core('logic/base.js').openBlockOf(t) },
+  local: { title: t.title, description: t.description, done: t.status === 'done', parked: core('logic/ranking.js').parkedNow(t), block: core('logic/base.js').openBlockOf(t) },
 });
 
 /** What the checks may ask and do on this computer. The queue is read from its file, so that a look over many tasks is one read. */
@@ -81,7 +81,8 @@ function context(share, { now, ...given }) {
 /** `team status --json`: the last fetched list as the page and the checks read it. memory: what the checks remember here. */
 export function statusOf({ me, joined, lastExchange, lastFault, people, tasks }, now = Date.now(), memory = NOTHING, hotspots = []) {
   const rows = people.map((p) => ({ name: p.name, updatedAt: p.updatedAt, old: isOld(p, memory.seen[p.name], now), state: p.state }));
-  const seen = new Map(rows.map((p) => [p.name, p]));
+  const away = (name) => isOld(people.find((p) => p.name === name), memory.seen[name], now);
+  const waits = tasks.filter((t) => t.state === 'ok' && !isEnded(t) && me !== null && t.waitsFor?.name === me).map((t) => ({ id: t.id, title: t.title, name: t.startedBy ?? t.responsible, since: t.waitsFor.since }));
   return {
     format: 1,
     me,
@@ -90,32 +91,55 @@ export function statusOf({ me, joined, lastExchange, lastFault, people, tasks },
     lastFault,
     people: rows,
     // Old goes by the person's sign of life, not the task's own time: a long task that goes well has nothing new to say.
-    tasks: tasks.map((t) => ({ ...t, mine: me !== null && (t.startedBy ?? t.responsible) === me, old: t.state === 'ok' && isStarted(t) && (seen.get(t.startedBy)?.old ?? true) })),
+    tasks: tasks.map((t) => ({ ...t, mine: me !== null && (t.startedBy ?? t.responsible) === me, old: t.state === 'ok' && isStarted(t) && away(t.startedBy) })),
     overlaps: overlaps(tasks, me, memory, hotspots),
-    waitingOnMe: tasks.filter((t) => t.state === 'ok' && !isEnded(t) && me !== null && t.waitsFor?.name === me).map((t) => ({ id: t.id, title: t.title, name: t.startedBy ?? t.responsible, since: t.waitsFor.since })),
+    // Two who start at once can leave more than one record of a task: the user is told of it once.
+    waitingOnMe: waits.filter((w, i) => waits.findIndex((x) => x.name === w.name && x.title === w.title) === i),
   };
 }
 
-/** The lines of `team status` about the tasks in my own queue. given: what the team gave me and my queue has not taken in. */
-function ownLines(s, memory, given) {
+/** What became of a task I had started, in words, or that it is off the list. */
+function nowOf(t, me) {
+  if (!t || t.status === 'dropped') return 'it was taken off the list';
+  if (t.startedBy) return `${t.startedBy} has ${t.status === 'delivered' ? 'delivered' : 'started'} it`;
+  return `${t.responsible === null ? 'nobody is' : t.responsible === me ? 'you are' : `${t.responsible} is`} responsible for it`;
+}
+
+/**
+ * The lines of `team status` about the tasks in my own queue. given: what the team gave me and my queue has not taken in.
+ * unsent: the ids of those that are done here only.
+ */
+function ownLines(s, memory, given, unsent) {
   const out = s.overlaps.map((o) => {
     const what = [...o.files, ...o.db].join(', ');
     const theirs = `${o.with.name === s.me ? 'you, on another computer,' : o.with.name} with "${o.with.title}"${what ? ` (${what})` : ''}`;
     if (!memory.stops[o.localId]) return `${o.localId} changes the same as ${theirs}.`;
     return o.freeAgain ? `${o.localId} is free again. Let it start with: ravenseat unblock ${o.localId}` : `${o.localId} was stopped by ${theirs}. To start it anyway: ravenseat team allow ${o.localId}`;
   });
+  for (const [localId, id] of Object.entries(memory.lost)) out.push(`${localId} is not yours on the team's list any more: ${nowOf(s.tasks.find((t) => t.id === id), s.me)}. To go on with it, and tell the team: ravenseat team allow ${localId}`);
+  for (const id of unsent) out.push(`${id} is done here, but it is not on the shared main (not pushed yet, or the push was turned down), so its files stay taken for the others. ravenseat push-check says what is in the way.`);
   for (const [id, text] of Object.entries({ ...memory.lines, ...memory.late })) out.push(`${id}: ${text}`);
   for (const t of given) out.push(`For you from the team: "${t.title}". Take it into your queue as a proposal with: ravenseat team allow ${t.id}`);
-  return out;
+  return [...new Set(out)];
 }
 
-/** `team status` as text: the open tasks by who is responsible, nobody first. here: the tasks started on this computer. */
-function statusLines(s, here, now, own) {
+/** How long ago, in words: 5 minutes, 3 hours. */
+function ageOf(iso, now) {
+  const minutes = Math.max(0, Math.round((now - new Date(iso)) / 60_000));
+  const [n, unit] = minutes < 90 ? [minutes, 'minute'] : minutes < 48 * 60 ? [Math.round(minutes / 60), 'hour'] : [Math.round(minutes / 1440), 'day'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+
+/**
+ * `team status` as text: the open tasks by who is responsible, nobody first. here: the tasks started on this computer. fault: why
+ * the newest list could not be fetched, or null.
+ */
+function statusLines(s, { here, now, own, seen, fault }) {
   if (!s.joined) return ['You have not joined a team in this project. Start with: ravenseat team join <repo url> --name <your name>'];
   const out = [`You are ${s.me}. Last exchange: ${s.lastExchange ? when(s.lastExchange, now) : 'none yet'}.`];
-  if (s.lastFault) out.push(`Fault: ${s.lastFault}`);
+  if (fault) out.push(`This is the saved list, ${s.lastExchange ? `${ageOf(s.lastExchange, now)} old` : 'of unknown age'}: ${fault}`);
   const strange = { newer: 'needs a newer Ravenseat', unreadable: 'unreadable' };
-  out.push(`The team: ${s.people.map((p) => p.name + (strange[p.state] ? ` (${strange[p.state]})` : p.old ? ` (last seen ${when(p.updatedAt, now)})` : '')).join(', ')}`);
+  out.push(`The team: ${s.people.map((p) => p.name + (strange[p.state] ? ` (${strange[p.state]})` : p.old ? ` (last seen ${when(seen[p.name].at, now)})` : '')).join(', ')}`);
   for (const w of s.waitingOnMe) out.push(`${w.name} waits for you with "${w.title}"${w.since ? ` since ${when(w.since, now)}` : ''}.`);
   out.push(...own);
   const open = s.tasks.filter((t) => t.state !== 'ok' || !isEnded(t));
@@ -182,11 +206,23 @@ const COMMANDS = {
     words: [0, 0],
     usage: 'status [--json]',
     async run({ share, options, out, now, c }) {
+      let fault = null;
+      // --json is for the page, which asks often and has no time for a slow repo: it gets the saved list.
+      if (!options.json && share.me())
+        try {
+          await share.list();
+        } catch (e) {
+          if (!(e instanceof Fault)) throw e;
+          fault = e.message; // error-ignored: said with the saved list
+        }
       const picture = await share.picture();
       const memory = share.me() ? share.memory() : NOTHING;
       const s = statusOf(picture, now(), memory, c.hotspots());
-      for (const l of options.json ? [JSON.stringify(s)] : statusLines(s, picture.here, now(), ownLines(s, memory, s.joined ? forMe(c, picture, memory) : []))) out(l);
-      if (options.json || !s.joined) return;
+      if (options.json) return void out(JSON.stringify(s));
+      const unsent = Object.values(picture.here).filter((id) => { const f = c.ask(id); return f?.local.done && f.status === null; });
+      const own = ownLines(s, memory, s.joined ? forMe(c, picture, memory) : [], unsent);
+      for (const l of statusLines(s, { here: picture.here, now: now(), own, seen: memory.seen, fault })) out(l);
+      if (!s.joined) return;
       const f = c.folders().status();
       if (f.lastFault) out(`Shared folders: ${f.lastFault}`);
       if (f.twoVersions.length) out(`Shared folders: ${filesText(f.twoVersions.length)} with two versions. See: ravenseat team folders`);
@@ -241,14 +277,19 @@ const COMMANDS = {
     options: {},
     words: [2, 2],
     usage: 'assign <id> <name|none>',
-    run: async ({ share, words: [id, name], out }) => told(await share.change(id, assignTo(nameOf(name))), out, (t) => `${t.id} "${t.title}": ${t.responsible ?? 'nobody'} is responsible.`),
+    async run({ share, words: [id, name], out, now }) {
+      const away = awayFor(share, now);
+      return told(await share.change(id, assignTo(nameOf(name), away.since)), out, (t) => `${t.id} "${t.title}": ${t.responsible ?? 'nobody'} is responsible.${away.said()}`);
+    },
   },
   drop: {
     options: {},
     words: [1, 1],
     usage: 'drop <id>',
-    run: async ({ share, words: [id], out }) =>
-      told(await share.change(id, drop(share.me())), out, (t) => `Dropped ${t.id} "${t.title}".${t.localId ? ` ${t.localId} in your own queue is not touched.` : ''}`),
+    async run({ share, words: [id], out, now }) {
+      const away = awayFor(share, now);
+      return told(await share.change(id, drop(share.me(), away.since)), out, (t) => `Dropped ${t.id} "${t.title}".${away.said() || (t.localId ? ` ${t.localId} in your own queue is not touched.` : '')}`);
+    },
   },
   allow: {
     options: {},
@@ -281,11 +322,26 @@ const COMMANDS = {
         throw new Fault(`${e.message}. You have not left. If the repo is gone for good, delete the folder ${share.dir}`);
       }
       if (r.why) throw new Fault(`you have started ${r.tasks.map((t) => `${t.id} "${t.title}"`).join(', ')}. Finish it, or drop it with: ravenseat team drop <id>`);
-      out(`You have left the team.${r.back ? ` ${r.back} open tasks have nobody responsible now.` : ''} What you sent is still in the repo's history, and nothing in your folders was deleted.`);
+      if (r.gone) out(`You have left the team: ${r.gone}, so only the copy on this computer was removed. Nothing in your folders was deleted.`);
+      else out(`You have left the team.${r.back ? ` ${r.back} open tasks have nobody responsible now.` : ''} What you sent is still in the repo's history, and nothing in your folders was deleted.`);
       if (still) out(`The others still see your name at the folders you shared: ${still}.`);
     },
   },
 };
+
+/** Who is away, by what this computer has seen, for the rules that ask it. said: the last answer in words, or ''. */
+function awayFor(share, now) {
+  const { seen } = share.memory();
+  let words = '';
+  return {
+    since(name, { people }) {
+      const at = name === share.me() ? null : awaySince(people.find((p) => p.name === name), seen[name], now());
+      words = at ? ` ${name}, who had started it, has shown no sign of life since ${when(at, now())}.` : '';
+      return at;
+    },
+    said: () => words,
+  };
+}
 
 /** A name as typed, or null for nobody. */
 function nameOf(v) {

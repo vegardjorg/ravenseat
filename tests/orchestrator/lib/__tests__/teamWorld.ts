@@ -35,7 +35,7 @@ export function world() {
   fs.mkdirSync(root);
   const commits = new Map<string, { parent: string | null; files: Map<string, string> }>();
   const blobs = new Map<string, string>();
-  const remote = { tip: null as string | null, sends: 0, refused: 0, down: '' };
+  const remote = { tip: null as string | null, sends: 0, refused: 0, down: '', heads: [] as string[] }; // heads: branches that are not the list
   let count = 0;
   const id = (n: number) => n.toString(16).padStart(40, '0');
   const ok = (stdout: string | Buffer = '') => ({ code: 0, stdout: String(stdout), bytes: Buffer.from(stdout), stderr: '', timedOut: false });
@@ -107,6 +107,9 @@ export function world() {
           if (!remote.tip) return no("fatal: couldn't find remote ref refs/heads/ravenseat-team");
           refs['refs/team/theirs'] = remote.tip;
           return ok();
+        case 'ls-remote':
+          if (pc.down) return no('', 128, true);
+          return ok([...remote.heads, ...(remote.tip ? ['ravenseat-team'] : [])].map((b) => `${id(1)}\trefs/heads/${b}\n`).join(''));
         case 'rev-parse':
           return refs[a[2]] ? ok(`${refs[a[2]]}\n`) : no('fatal: Needed a single revision');
         case 'ls-tree':

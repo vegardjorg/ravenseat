@@ -23,8 +23,11 @@ issue in the Ravenseat repo.
 
 ## Set it up for two people
 
-You both have the project cloned, with Ravenseat set up in it. You also need one **empty, private** git repo that you can both push to. Make it
-at your Git host and give the other person access. It is not the project's own repo.
+You both have the project cloned, with Ravenseat set up in it: the file `queue.config.json` is there. If it is not, run `ravenseat init` first and
+commit what it changed. The project needs at least one commit too.
+
+You also need one **empty, private** git repo that you can both push to. Make it at your Git host, without a README, and give the other person
+access. It is not the project's own repo, and `join` refuses one that has other branches. Give its `https://` or `ssh` address: `http://` is refused.
 
 **You cannot be both people from one user account.** A second copy of the project on the same account is still you, and `join` with another
 name stops with "you are ola in ... already". Alone, you can join and use the list by yourself. The rest takes two accounts or two PCs.
@@ -69,7 +72,7 @@ name stops with "you are ola in ... already". Alone, you can join and use the li
    and leaves the rest of your order as it is. While a plugin decides the order, two tasks of yours that change the same file never run at once.
 
 7. **Try it:** one of you adds a task, and the other sets who is responsible for it on the page Team. The lists are exchanged about every 5
-   minutes, so give it that long to show.
+   minutes, so give the page that long to show it. `ravenseat team status` gets the newest list at once.
 
    ```bash
    ravenseat team add "Try the team list"
@@ -79,10 +82,10 @@ name stops with "you are ola in ... already". Alone, you can join and use the li
 
 | You want to | Command |
 |---|---|
-| see the list | `ravenseat team status`, or the page Team |
+| see the newest list | `ravenseat team status`. The page Team, and `--json`, show the list from the last exchange |
 | add a task | `ravenseat team add "Login form" --description "With a reset link" --link https://github.com/example/app/issues/7` |
 | set who is responsible, or nobody | `ravenseat team assign t-1a2b3c4d kari`, or `none` as the name |
-| take a task off the list | `ravenseat team drop t-1a2b3c4d`: one that nobody has started, or your own |
+| take a task off the list | `ravenseat team drop t-1a2b3c4d`: one that nobody has started, your own, or one whose person [is away](#when-someone-is-away) |
 | start a task of yours that was stopped | `ravenseat team allow LOGIN-2`, with the task's id in your own queue |
 | take a task you were given into your queue | `ravenseat team allow t-1a2b3c4d`. With `"may": ["queue"]` it comes by itself |
 | see the shared folders, or share one | `ravenseat team folders`, `ravenseat team folders add notes` |
@@ -92,19 +95,30 @@ copied too, since a page in this frame cannot open one. A link that is too long 
 `ravenseat team status` has the whole link. The list takes links of up to 500 characters.
 
 - **An issue in GitHub or Linear** goes in as the `--link`. The list is then what you two do now, and the issue keeps the discussion.
-- **A started task keeps its responsible person.** The page says who has it. Talk to them.
+- **A started task keeps its responsible person.** The page says who has it. Talk to them, or see [When someone is away](#when-someone-is-away).
 - **You both set the responsible person at the same time:** one of you is first. The page shows who it became after the next exchange.
-- **A task you start in your own queue** comes on the list by itself, with you as responsible.
+- **A task you start in your own queue** comes on the list by itself, with you as responsible. A new title or description there
+  reaches the list within about 5 minutes.
 - **A task you are given** comes into your queue once, as a proposal with the id `TEAM-...`. If you say no to it, it stays on the shared list:
   give it to someone else with `ravenseat team assign`.
 - **A started task is yours on the list** until its pull request is merged, or its commit is on the shared main. It is let go at once when you
   cancel or park it, and a parked task is checked again at its next start. `ravenseat team drop` is the way out when neither fits.
 - Delivered tasks leave the page after a week. A long description is cut there.
 
+## When someone is away
+
+A person who has shown no sign of life for a day no longer holds what they started. Your own computer measures the day, from when it first saw
+their last sign of life, so a clock that is wrong on theirs does not matter. Then anyone in the team can use `ravenseat team assign` or
+`ravenseat team drop` on a task they have started, and the answer says who was away and since when.
+
+When they are back, `ravenseat team status` tells them that the task is not theirs any more. Nothing takes it back by itself. If they go on with it
+anyway, `ravenseat team allow <id>` tells the team so.
+
 ## Deliver each task at once
 
 **Work that is only on your PC is not seen by the others.** They build on the old code, and your files stay taken until your work is on the
-shared main. So deliver each task when it is finished, not ten at the end of the week. Choose one way for the project:
+shared main. So deliver each task when it is finished, not ten at the end of the week. `ravenseat team status` names a task that is done on your
+PC only, such as after a push that was turned down. Choose one way for the project:
 
 - **Main is protected, or you review each other's work:** let Ravenseat deliver each finished task as a pull request. See
   [Settings](queue/configuration.md) for how a finished task is delivered.
@@ -181,7 +195,10 @@ folder out of what yours looks in. Share folders only with people you trust with
 
 Your own work goes on. After about 10 seconds without an answer a start goes on, with the line "not checked against the team" in
 `ravenseat team status` and `hooks.log`, so two of you can then start the same thing. It shows as an overlap when the network is back. The page
-keeps the last picture and says when the last exchange was and what went wrong.
+keeps the last picture and says when the last exchange was and what went wrong. `ravenseat team status` shows the saved list and how old it is.
+
+**If the list in the repo is set back or begun anew,** the tasks you have started are sent again at the next look. One that a colleague has now stays
+with them, and `ravenseat team status` says so.
 
 ## What the others can see
 
@@ -204,5 +221,5 @@ ravenseat plugins disable team
 ```
 
 `leave` hands back the tasks you have not started, takes your name off the list and deletes the copy of the list on your PC. While you have a
-started task it refuses and names it: deliver it or drop it first. The files in
-your shared folders stay where they are. When everyone has left, delete the shared repo at your Git host.
+started task it refuses and names it: deliver it or drop it first. Without contact it stops too, since your tasks were not handed back. If the
+list is gone from the repo, it removes only the copy on your PC and says so. The files in your shared folders stay where they are. When everyone has left, delete the shared repo at your Git host.

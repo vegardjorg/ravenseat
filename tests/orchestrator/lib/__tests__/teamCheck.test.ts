@@ -5,7 +5,7 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 import * as T from '../../../../plugin/docs/queue/hooks-examples/team/index.mjs';
-import { URL_, useTeamWorld, world, type Obj } from './teamWorld';
+import { PROJECT, URL_, useTeamWorld, world, type Obj } from './teamWorld';
 
 useTeamWorld();
 
@@ -82,6 +82,16 @@ describe('a start', () => {
   ])('stops for %s', async (_, task, what) => {
     const { ola } = await two();
     expect((await ola.start('B-1', task)).answer!.block).toContain(`kari has ${what} in "Login form"`);
+  });
+
+  it('a new title or description of my own task reaches the list, masked as at the start', async () => {
+    const { kari, of } = await two();
+    Object.assign(kari.queue['LOGIN-1'], { title: `Login page ghp_${'a1B2'.repeat(9)}`, description: 'With a reset link' });
+    await kari.look();
+    expect(of('LOGIN-1')).toMatchObject({ title: 'Login page [REDACTED:github-token]', description: 'With a reset link', startedBy: 'kari' });
+    delete kari.queue['LOGIN-1'].description;
+    await kari.look();
+    expect(of('LOGIN-1')!.description).toBe('');
   });
 
   it('that overlaps nothing is told to the team, field by field, and says nothing', async () => {
@@ -283,6 +293,14 @@ describe('when it is free again', () => {
     await ola.look();
     expect(of('LOGIN-1')!.status).toBe('working');
     expect(ola.ran).toEqual([]);
+    expect((await kari.team('status')).out).toContain('LOGIN-1 is done here, but it is not on the shared main');
+  });
+
+  it('who waits for me is said once for a task, also when a race left more than one record of it', async () => {
+    const { w, kari, of } = await stopped();
+    const his = of('RESET-1')!;
+    w.put(Object.fromEntries(['t-33333333', 't-44444444'].map((id) => [`tasks/${id}.json`, JSON.stringify({ ...his, id })])));
+    expect((await kari.team('status')).out.match(/ola waits for you with "RESET-1"/g)).toHaveLength(1);
   });
 
   it('a parked task that goes on without a new start is mine again, with a line', async () => {
@@ -393,6 +411,53 @@ describe('when it is free again', () => {
 });
 
 describe('a claim that is old', () => {
+  it.each([-26, 26])('her clock is %i hours wrong: she stops me at first sight, and is away only after a day by my own clock', async (off) => {
+    const w = world();
+    const his = { at: T0 };
+    const [kari, ola] = [person(w, 'kari', { at: T0 + off * HOUR }), person(w, 'ola', his)];
+    await kari.team('join', URL_, '--name', 'kari');
+    await kari.start('LOGIN-1', { owned_files: ['a.ts'] });
+    await ola.team('join', URL_, '--name', 'ola');
+    expect((await ola.start('A-1', { owned_files: ['a.ts'] })).answer).toHaveProperty('block');
+    his.at += 23 * HOUR;
+    expect((await ola.start('A-1')).answer).toHaveProperty('block');
+    his.at += 2 * HOUR;
+    expect((await ola.start('A-1')).answer).toEqual({ note: expect.stringContaining('no sign of life from kari for a day') });
+  });
+
+  it.each([
+    [['assign', 'ID', 'ola'], { status: 'open', startedBy: null, responsible: 'ola' }, 'ola is responsible for it'],
+    [['assign', 'ID', 'none'], { status: 'open', startedBy: null, responsible: null }, 'nobody is responsible for it'],
+    [['drop', 'ID'], { status: 'dropped' }, 'it was taken off the list'],
+  ])('%j on her started task is refused until she has been silent for a day, and she never takes it back by the timer', async (typed, now, line) => {
+    const { w, clock, kari, ola, of } = await two();
+    kari.queue['LOGIN-1'].attempts = [{ started: AT.toISOString() }];
+    const { id } = of('LOGIN-1')!;
+    const words = typed.map((x) => (x === 'ID' ? id : x));
+    const task = () => w.tasks().find((t) => t.id === id);
+    expect(await ola.team(...words)).toMatchObject({ code: 1, err: expect.stringContaining('kari has started "Login form"') });
+    await ola.look();
+    clock.at += 25 * HOUR;
+    await kari.look(); // a sign of life he has not seen yet
+    expect((await ola.team(...words)).code).toBe(1);
+    await ola.look();
+    const seen = new Date(clock.at);
+    clock.at += 25 * HOUR;
+    const r = await ola.team(...words);
+    expect(r).toMatchObject({ code: 0, err: '' });
+    expect(r.out).toContain(`kari, who had started it, has shown no sign of life since ${seen.getFullYear()}-`);
+    expect(task()).toMatchObject(now);
+    for (let n = 0; n < 3; n++) await kari.look();
+    expect(w.tasks()).toEqual([task()]);
+    expect(task()).toMatchObject(now);
+    expect((await kari.team('status')).out).toContain(`LOGIN-1 is not yours on the team's list any more: ${line}`);
+    // Her own word for it: then the list says that she works on it.
+    await kari.team('allow', 'LOGIN-1');
+    await kari.look();
+    expect(w.tasks().filter((t) => t.startedBy === 'kari' && t.status === 'working')).toHaveLength(1);
+    expect((await kari.team('status')).out).not.toContain('any more');
+  });
+
   it('gives a line, not a stop, after a day without a sign of life', async () => {
     const { clock, ola, of } = await two();
     await ola.look();
@@ -421,6 +486,62 @@ describe('a claim that is old', () => {
   });
 });
 
+describe('a list that was set back or begun anew', () => {
+  /** Ola's "Search" is kari's, and she has started it. back: the list is as it was before that. */
+  const started = async () => {
+    const x = await two();
+    await x.ola.team('add', 'Search', '--description', 'Fast', '--responsible', 'kari');
+    await x.kari.look();
+    const before = x.w.remote.tip;
+    const id = x.w.tasks().find((t) => t.title === 'Search')!.id as string;
+    const local = `TEAM-${id.slice(2)}`;
+    x.clock.at += 60_000;
+    await x.kari.start(local, { owned_files: ['s.ts'], attempts: [{ started: AT.toISOString() }] });
+    x.clock.at += HOUR;
+    await x.kari.look();
+    return { ...x, id, local, back: () => void (x.w.remote.tip = before) };
+  };
+  const anew = (w: ReturnType<typeof world>) => {
+    w.remote.tip = null;
+    w.put({ 'team.json': JSON.stringify({ format: 1, project: PROJECT }) });
+  };
+
+  it.each(['set back', 'begun anew'])('%s: my started tasks are there again after one look, as they were', async (how) => {
+    const { w, kari, ola, id, back } = await started();
+    const hers = () => w.tasks().filter((t) => t.startedBy === 'kari').map(({ updatedAt: _, mark: __, ...t }) => t).sort((a, b) => a.id.localeCompare(b.id));
+    const were = hers();
+    expect(were).toHaveLength(2);
+    if (how === 'set back') back();
+    else anew(w);
+    expect(hers()).not.toEqual(were);
+    await ola.team('status'); // another exchange may well be the first to see it
+    await kari.look();
+    expect(hers()).toEqual(were);
+    const { sends } = w.remote;
+    await kari.look();
+    expect(w.remote.sends).toBe(sends);
+    expect(w.tasks().find((t) => t.id === id)).toMatchObject({ title: 'Search', description: 'Fast', addedBy: 'ola' });
+  });
+
+  it('a colleague has taken the same task since: it stays with them, and one line says so', async () => {
+    const { w, kari, ola, id, local, back } = await started();
+    back();
+    await ola.team('assign', id, 'ola');
+    await ola.start(local);
+    for (let n = 0; n < 2; n++) await kari.look();
+    expect(w.tasks().filter((t) => t.title.includes('Search'))).toMatchObject([{ id, startedBy: 'ola' }]);
+    expect((await kari.team('status')).out.match(/is not yours on the team's list any more: ola has started it/g)).toHaveLength(1);
+  });
+
+  it('one that is finished here since is not sent again', async () => {
+    const { w, kari, local } = await started();
+    anew(w);
+    kari.queue[local].status = 'cancelled';
+    await kari.look();
+    expect(w.tasks()).toMatchObject([{ localId: 'LOGIN-1' }]);
+  });
+});
+
 describe('a task from the team', () => {
   const given = async () => {
     const x = await two();
@@ -444,6 +565,7 @@ describe('a task from the team', () => {
     const { w, ola, id } = await given();
     await ola.look();
     await ola.start(`TEAM-${id.slice(2)}`);
+    await ola.look(); // the text is hers, so mine never replaces it
     expect(w.tasks().filter((t) => t.title.includes('Search'))).toMatchObject([{ id, title: 'Search', status: 'working', startedBy: 'ola', addedBy: 'kari' }]);
   });
 

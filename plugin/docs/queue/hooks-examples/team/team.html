@@ -243,9 +243,11 @@ function fillPeople(select, all, now) {
   select.value = all.includes(now) ? now : '';
 }
 
-/** Who is responsible: a list and the command for the pick. On a started task only who has it. */
+/** Who is responsible: a list and the command for the pick. On a started task only who has it, unless they are away. */
 function responsible(t, p) {
-  if (t.started || (t.status && t.status !== 'open')) return t.status === 'delivered' ? null : quiet(`${t.started || t.who || 'Someone'} has started this, so who is responsible cannot be changed.`);
+  if (t.status === 'delivered') return null;
+  const away = t.started && t.old && !t.mine; // then the command takes it from them
+  if (!away && (t.started || (t.status && t.status !== 'open'))) return quiet(`${t.started || t.who || 'Someone'} has started this, so who is responsible cannot be changed.`);
   if (!ID.test(t.id)) return null;
   const all = names(p);
   const select = el('select', { id: `${t.id}-who` });
@@ -321,9 +323,11 @@ function drawTeam(p) {
   for (const t of p.tasks) if (!t.record) byName.set(t.who, [...(byName.get(t.who) ?? []), t]);
   if (!p.tasks.length) out.push(section('No tasks yet', quiet('The list is empty. Add the first task below. A task that someone starts in their own queue comes here too.')));
   for (const [who, tasks] of byName) {
-    if (!who && !tasks.length) continue;
-    const said = aboutPerson(p.people.find((x) => x.who === who));
-    out.push(section(`${who === '' ? 'Nobody yet' : who === me ? `${who} (you)` : who}, ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'}`, said ? quiet(said) : null, tasks.length ? cards(tasks.map((t) => taskCard(t, p))) : null));
+    const person = p.people.find((x) => x.who === who);
+    const count = Math.max(tasks.length, Number((who ? person?.tasks : p.team.nobody) ?? 0)); // some may not be shown
+    if (!who && !count) continue;
+    const said = aboutPerson(person);
+    out.push(section(`${who === '' ? 'Nobody yet' : who === me ? `${who} (you)` : who}, ${count} ${count === 1 ? 'task' : 'tasks'}`, said ? quiet(said) : null, tasks.length ? cards(tasks.map((t) => taskCard(t, p))) : null));
   }
   if (broken.length) out.push(section('Cannot be shown', cards(broken.map((t) => taskCard(t, p)))));
   if (p.people.length < 2) out.push(section('You are alone so far', quiet('Give the others access to the shared repo. Each of them then joins with the same command as you, and a name of their own.')));

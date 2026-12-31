@@ -36,8 +36,16 @@ const LOCK_MS = 30_000;
 const TRY_MS = 45_000; // five people at once took 28 s at most when it was measured
 const SEEN_MS = 8 * 60 * 60_000; // how often a person's own file is written when nothing else is sent
 
-/** A failure with a text for the user: one line that says what is wrong and what to do. */
-export class Fault extends Error {}
+/**
+ * A failure with a text for the user: one line that says what is wrong and what to do. gone: set when the repo did answer and
+ * the team's list is not in it any more, and says so in words for `leave`.
+ */
+export class Fault extends Error {
+  constructor(message, { gone = null } = {}) {
+    super(message);
+    this.gone = gone;
+  }
+}
 
 export const isName = (v) => typeof v === 'string' && NAME.test(v) && v !== 'none';
 export const isStarted = (r) => r.startedBy !== null && ['working', 'review', 'pr'].includes(r.status);
@@ -86,8 +94,8 @@ export const recordOf = (o) => ({
 
 const mask = (text) => core('backup.js').maskFile('text', text).text;
 /**
- * The title and description of a new task: secrets masked as in the backup, before the cut, which could split one.
- * Only for a new task: the values of this computer's .env must not rewrite what a colleague wrote.
+ * The title and description of a task: secrets masked as in the backup, before the cut, which could split one.
+ * Only for a person's own text: the values of this computer's .env must not rewrite what a colleague wrote.
  */
 const masked = ({ title, description }) => ({ title: line(mask(line(title, Infinity)), 200).trim(), description: lines(mask(lines(description, Infinity)), 2000).trim() });
 
@@ -129,12 +137,20 @@ export function when(iso, now = Date.now()) {
 }
 const since = (r) => (r.since ? ` since ${when(r.since)}` : '');
 
-/** Sets who is responsible (null: nobody). Never on a task that is started. The new person has no task for it in their queue yet. */
-export const assignTo = (name) => (r, { people }) => {
-  if (isStarted(r)) return `${r.startedBy} has started "${r.title}"${since(r)}, so the responsible person cannot be changed`;
+/** Is the one who started a task away? (name, view) => since when, or null. By default nobody is, so a started task is theirs. */
+const nobodyAway = () => null;
+
+/**
+ * Sets who is responsible (null: nobody). On a started task only when the one who started it is away: it is then open again.
+ * The new person has no task for it in their queue yet.
+ */
+export const assignTo = (name, away = nobodyAway) => (r, view) => {
+  const { people } = view;
+  const free = isStarted(r) && away(r.startedBy, view) !== null;
+  if (isStarted(r) && !free) return `${r.startedBy} has started "${r.title}"${since(r)}, so the responsible person cannot be changed`;
   if (isEnded(r)) return `"${r.title}" is ${r.status}, so nobody can be made responsible for it`;
   if (name !== null && !people.some((p) => p.name === name)) return `there is no ${name} in the team. The team: ${people.map((p) => p.name).join(', ')}`;
-  return r.responsible === name ? null : { ...r, responsible: name, localId: null, waitsFor: null };
+  return r.responsible === name && !free ? null : { ...r, status: 'open', startedBy: null, responsible: name, localId: null, waitsFor: null };
 };
 
 /** I start this task. facts: localId, branch, files, db, shared. */
@@ -146,12 +162,18 @@ export const take = (me, facts, at) => (r) => {
   return { ...r, localId, branch, files, db, shared, status: 'working', startedBy: me, responsible: me, waitsFor: null, since: at };
 };
 
-/** Takes away a task that nobody has started, or that I have. */
-export const drop = (me) => (r) => {
+/** Takes away a task that nobody has started, that I have, or that someone who is away has. */
+export const drop = (me, away = nobodyAway) => (r, view) => {
   if (isEnded(r)) return `"${r.title}" is already ${r.status}`;
-  if (isStarted(r) && r.startedBy !== me) return `${r.startedBy} has started "${r.title}"${since(r)}, so only ${r.startedBy} can drop it`;
+  if (isStarted(r) && r.startedBy !== me && away(r.startedBy, view) === null) return `${r.startedBy} has started "${r.title}"${since(r)}, so only ${r.startedBy} can drop it`;
   return { ...r, status: 'dropped', waitsFor: null };
 };
+
+/** A task of mine with what my queue says of it now. What is null there is not known, and stays. A parked one is let go. */
+export function updated(r, facts) {
+  const next = recordOf({ ...r, ...Object.fromEntries(Object.entries(facts ?? {}).filter(([, v]) => v !== null && v !== undefined)) });
+  return next.status === 'open' ? { ...next, startedBy: null } : next;
+}
 
 // ---- Git ----------------------------------------------------------------------------------------------------------------
 
@@ -263,7 +285,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   function checkTeam({ team }) {
     if (!team || team.state === 'unreadable') throw new Fault('the repo has no readable team.json, so nothing was changed there');
     if (team.state === 'newer') throw new Fault('the team\'s list needs a newer Ravenseat: update it first. Nothing was changed there');
-    if (team.raw.project !== project) throw new Fault('this repo is the list of another project (its first commit is not the same). Each project has its own');
+    if (team.raw.project !== project) throw new Fault(`this repo is the list of another project (its first commit is not the same). Each project has its own${joined ? '. To leave it: ravenseat team leave' : ''}`, { gone: 'the repo is the list of another project now' });
   }
 
   const sideLock = (name) => `${dir}.${name}.lock`;
@@ -283,14 +305,22 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     }
   }
 
-  /** Gets the newest list. The tip, or null when the repo has no list yet, which only a first join accepts. */
+  /** Refuses a repo that is used for something else. The team's own branches do not count: a colleague may have joined just now. */
+  async function mustBeEmpty(url, next) {
+    const r = await inRepo(['ls-remote', '--heads', url], { timeoutMs: FIRST_MS });
+    if (r.code !== 0) throw faultOf(r, FIRST_MS, next());
+    const others = r.stdout.split('\n').map((l) => l.split('\trefs/heads/')[1]?.trim()).filter((b) => b && b !== BRANCH && !b.startsWith(`${BRANCH}-`));
+    if (others.length) throw new Fault(`this repo has branches (${line(others.slice(0, 3).join(', '), 100)}${others.length > 3 ? ' and more' : ''}) but no team list, so it is used for something else. Use an empty one. Nothing was written to it`);
+  }
+
+  /** Gets the newest list. The tip, or null when the repo has no list yet, which only a first join accepts, in an empty repo. */
   async function fetchTip({ url, first, next }) {
     const timeoutMs = first ? FIRST_MS : ANSWER_MS;
     const r = await inRepo(['fetch', '-q', '--no-tags', '--no-recurse-submodules', url, `+refs/heads/${BRANCH}:${THEIRS}`], { timeoutMs });
     if (r.code === 0) return (await must(['rev-parse', '--verify', THEIRS])).stdout.trim();
     if (!/couldn't find remote ref/i.test(r.stderr)) throw faultOf(r, timeoutMs, next());
-    if (first) return null;
-    throw new Fault('the team\'s list is not in the repo any more. If it was removed on purpose: ravenseat team leave');
+    if (first) return mustBeEmpty(url, next).then(() => null);
+    throw new Fault('the team\'s list is not in the repo any more. If it was removed on purpose: ravenseat team leave', { gone: 'the team\'s list is not in the repo any more' });
   }
 
   /**
@@ -329,7 +359,8 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     };
     const next = () => {
       if (retried) return 'Your own work goes on; it is tried again by itself';
-      return readJson('sending.json')?.run === run ? 'It is not known whether the change arrived, so run the command again: it is not made twice' : 'The change was not sent, so run the command again';
+      if (readJson('sending.json')?.run === run) return 'It is not known whether the change arrived, so run the command again: it is not made twice';
+      return first ? 'You have not joined. Check the address, and that you may use the repo, and join again' : 'The change was not sent, so run the command again';
     };
     if (!url) throw new Fault('you have not joined a team in this project. Start with: ravenseat team join <repo url> --name <your name>');
     return locked(async () => {
@@ -380,11 +411,12 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
 
   /**
    * What the checks (check.mjs) remember on this computer. Never sent. fn changes it while no other process can; without fn it
-   * is only read. All but `seen` go by the task's id in this queue: ids (its shared id), stops, allowed, late, lines. proposed:
+   * is only read. All but `seen` go by the task's id in this queue: ids (its shared id), stops, allowed, late, lines, sent (the
+   * record of one that is started here), lost (the shared id of one that was started here and is not mine any more). proposed:
    * { shared id: local id }.
    */
   function memory(fn) {
-    const get = () => ({ ids: {}, stops: {}, allowed: {}, late: {}, lines: {}, proposed: {}, seen: {}, ...readJson('memory.json') });
+    const get = () => ({ ids: {}, stops: {}, allowed: {}, late: {}, lines: {}, sent: {}, lost: {}, proposed: {}, seen: {}, ...readJson('memory.json') });
     if (!fn) return get();
     const L = core('queueLock.js');
     const got = L.acquire(`${dir}.memory.lock`);
@@ -399,8 +431,8 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     }
   }
 
-  /** The record of a task that began in this queue. The title is masked, since it is new to the others. */
-  const draft = (title) => ({ ...masked({ title, description: '' }), responsible: joined.name, startedBy: null, status: 'open', link: null, addedBy: joined.name, since: stamp() });
+  /** The record of a task that began in this queue. The text is masked, since it is new to the others. */
+  const draft = ({ title, description }) => ({ ...masked({ title, description }), responsible: joined.name, startedBy: null, status: 'open', link: null, addedBy: joined.name, since: stamp() });
 
   /**
    * Changes one task by a rule. fn gets the task and the whole list, and gives the new task, a text (why not) or null (nothing
@@ -430,7 +462,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
         claimed = true;
       }
       return { files: { [`tasks/${made}.json`]: record }, value: { ok: true, record } };
-    }, { retried });
+    }, { retried, after: ({ ok, record }) => { if (ok && record && isEnded(record)) notHere(made); } }); // my own drop, so the timer need not wonder where it went
     return { ...value, earlier };
   }
 
@@ -506,16 +538,21 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   }
 
   /**
-   * Hands back my open tasks and forgets the team here. Refused while I have a started task: { why, tasks }.
+   * Hands back my open tasks and forgets the team here. Refused while I have a started task: { why, tasks }. When the repo
+   * answers and the list is gone there is nothing to hand back: { gone }, in words. No answer or no access is a fault as ever.
    * @param {{ last?: () => Promise<void> }} [o] last: what is to be done before the folder with the clones goes
    */
   async function leave({ last = async () => {} } = {}) {
-    const { value } = await exchange((view) => {
+    const handBack = (view) => {
       const mine = view.tasks.filter((t) => t.state === 'ok' && isStarted(t) && t.startedBy === joined.name);
       if (mine.length) return { value: { why: 'you have started tasks', tasks: mine } };
       const back = view.tasks.filter((t) => t.state === 'ok' && !isEnded(t) && t.responsible === joined.name);
       const known = view.people.some((p) => p.name === joined.name);
       return { files: { ...Object.fromEntries(back.map((t) => [`tasks/${t.id}.json`, sealed({ ...t, responsible: null, localId: null, waitsFor: null })])), ...(known ? { [`people/${joined.name}.json`]: null } : {}) }, value: { back: back.length } };
+    };
+    const { value } = await exchange(handBack).catch((e) => {
+      if (!e.gone) throw e;
+      return { value: { back: 0, gone: e.gone } };
     });
     if (value.why) return value;
     await last();
@@ -530,7 +567,8 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
    * and leaves here.json: only a check (start() in check.mjs) makes it mine again, since a colleague may have taken its files.
    * @param {(localId: string) => Promise<object|null>} factsOf the task's status, branch, files, db, shared and link now. null:
    *   not known, so the shared task stays as it is
-   * @param {(view: object) => object[]} [also] other tasks to send, asked on each newest list
+   * @param {(view: object) => object[]} [also] other tasks to send, asked on each newest list. One that is started by me is kept
+   *   as started here
    * @returns {Promise<{ people: object[], tasks: object[] }>} the list it went by
    */
   async function tick(factsOf, also = () => []) {
@@ -540,20 +578,22 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     await exchange((view) => {
       newest = view;
       const keep = {};
-      const files = Object.fromEntries(also(view).map((r) => [`tasks/${r.id}.json`, sealed(r)]));
+      const files = {};
+      for (const r of also(view)) {
+        files[`tasks/${r.id}.json`] = sealed(r);
+        if (isStarted(r) && r.startedBy === joined.name) keep[r.id] = r.localId;
+      }
       for (const [id, localId] of Object.entries(here())) {
         const t = view.tasks.find((x) => x.id === id);
         if (t?.state === 'newer' || t?.state === 'unreadable') keep[id] = localId;
         if (t?.state !== 'ok' || !isStarted(t) || t.startedBy !== joined.name || t.localId !== localId) continue;
-        const known = Object.fromEntries(Object.entries(facts[id] ?? {}).filter(([, v]) => v !== null && v !== undefined));
-        const next = recordOf({ ...t, ...known });
-        if (next.status === 'open') next.startedBy = null;
+        const next = updated(t, facts[id]);
         if (isStarted(next)) keep[id] = localId;
         if (JSON.stringify(next) !== JSON.stringify(recordOf(t))) files[`tasks/${id}.json`] = sealed(next);
       }
       const me = view.people.find((p) => p.name === joined.name);
       const seen = me?.updatedAt ? Date.parse(me.updatedAt) : NaN;
-      if (me?.state !== 'newer' && !(Number.isFinite(seen) && now() - seen < SEEN_MS)) files[`people/${joined.name}.json`] = person(joined.name);
+      if (me?.state !== 'newer' && !(Number.isFinite(seen) && Math.abs(now() - seen) < SEEN_MS)) files[`people/${joined.name}.json`] = person(joined.name);
       return { files, value: keep };
     }, { retried: true, after: (keep) => writeJson('here.json', keep) });
     return newest;
