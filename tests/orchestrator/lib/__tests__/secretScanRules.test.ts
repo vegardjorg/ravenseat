@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, matchLine, question, safeTestPrefix, scanLines,
+  addedLines, gitleaksFindings, isEnvFile, isQuietFile, isTestFake, isTestPath, matchLine, question, safeTestPrefix, sortLines,
 } from '../../../../plugin/scripts/orchestrator/lib/secretScan';
 
 // TSTL-5: the speed caps below are on pure computation, so they count the CPU time of this thread, not wall time (a busy
@@ -66,8 +66,8 @@ describe('addedLines', () => {
   });
 });
 
-describe('scanLines', () => {
-  const at = (text: string, file = 'src/config.ts') => scanLines([{ file, line: 7, text }]);
+describe('sortLines', () => {
+  const at = (text: string, file = 'src/config.ts') => sortLines([{ file, line: 7, text }]).hits;
   it('finds the provider formats and a private key header', () => {
     expect(at(`const k = "${AWS}";`)).toEqual([{ file: 'src/config.ts', line: 7, rule: 'aws-access-key' }]);
     expect(at(`token: ${GH}`)[0].rule).toBe('github-token');
@@ -97,8 +97,8 @@ describe('scanLines', () => {
   });
 });
 
-describe('scanLines: JWTs, cloud keys, URI credentials and .env files (M4)', () => {
-  const at = (text: string, file = 'src/config.ts') => scanLines([{ file, line: 3, text }]);
+describe('sortLines: JWTs, cloud keys, URI credentials and .env files (M4)', () => {
+  const at = (text: string, file = 'src/config.ts') => sortLines([{ file, line: 3, text }]).hits;
   it('a JWT and a Supabase secret key are provider formats (they hit in any file)', () => {
     expect(at(`SUPABASE_SERVICE_ROLE_KEY=${JWT}`)[0].rule).toBe('jwt');
     expect(at(`const k = '${JWT}'`, 'src/__tests__/a.test.ts')[0].rule).toBe('jwt');

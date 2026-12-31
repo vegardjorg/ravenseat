@@ -1,25 +1,23 @@
 // =============================================================
 // hookPromptShape.test.ts: promptShapeDeny in hook-prompt-shape.mjs (DIALOG-1), the PERM-12C part.
 //
-// Why: with approvals.ask off and a Permission prompts group in force, an owner call (resolve, decide, plan, catalog with
-// --by owner / --set-by owner) without a readable --owner-said asks the owner in a dialog; at night that stops the queue
-// until morning (owner 14.12). The shape check denies it at once with the fix line instead. Pure: no process is started;
-// the approval setup and hasQueue are given.
+// Why: a shape that opens a permission dialog is denied at once with the fix line; an owner call (resolve, decide, plan,
+// catalog with --by owner / --set-by owner) is never denied here, since the push guard reads the owner's line itself.
+// Pure: no process is started; hasQueue is given.
 // =============================================================
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
-import { promptShapeDeny, OFF_LINE, approvalSetup } from '../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs';
+import { promptShapeDeny, OFF_LINE } from '../../../../plugin/scripts/orchestrator/hook-prompt-shape.mjs';
 
 const require = createRequire(import.meta.url);
 
 const R = 'raven' + 'seat';
 const LINE = 'ja, ta anbefalingen';
 const bash = (command: string, agentId?: string) => ({ tool: { name: 'Bash', input: { command } }, agent: { id: agentId } });
-const opts = (setup: unknown = { ask: false, queueWork: { queueWork: true, queueRead: true } }) => ({
+const opts = () => ({
   env: {},
   hasQueue: () => true,
   shapeOn: () => true,
-  approvals: () => setup,
 });
 
 describe('promptShapeDeny: an owner call without --owner-said (PERM-12C; LOCK-GUARD-1 removed the deny)', () => {
@@ -36,21 +34,6 @@ describe('promptShapeDeny: an owner call without --owner-said (PERM-12C; LOCK-GU
   ])('passes with a readable --owner-said (the push guard checks the line itself): %s', (command) => {
     expect(promptShapeDeny(bash(command), opts())).toBeNull();
   });
-  it('approvals.ask on keeps its dialog: no deny', () => {
-    expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), opts({ ask: true, queueWork: true }))).toBeNull();
-  });
-  it('no group in force, no setup, or a setup that throws: no deny', () => {
-    expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), opts({ ask: false, queueWork: false }))).toBeNull();
-    expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), opts(null))).toBeNull();
-    const throws = {
-      env: {},
-      hasQueue: () => true,
-      approvals: () => {
-        throw new Error('fake-unreadable');
-      },
-    };
-    expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), throws)).toBeNull();
-  });
   it('a subagent, a project without a queue, QUEUE_PROMPT_SHAPE=off or another tool: no deny', () => {
     expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`, 'agent-1'), opts())).toBeNull();
     expect(promptShapeDeny(bash(`${R} resolve Q-1 --by owner`), { ...opts(), hasQueue: () => false })).toBeNull();
@@ -62,17 +45,6 @@ describe('promptShapeDeny: an owner call without --owner-said (PERM-12C; LOCK-GU
     expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner`), opts())).toBeNull();
     expect(promptShapeDeny(ps(`${R} resolve Q-1 --by owner --owner-said "${LINE}"`), opts())).toBeNull();
     expect(promptShapeDeny(ps('echo "$(date)"'), opts())).toBeNull();
-  });
-  it('a plain line never reads the setup', () => {
-    let reads = 0;
-    const approvals = () => {
-      reads += 1;
-      return { ask: false, queueWork: true };
-    };
-    const o = { env: {}, hasQueue: () => true, approvals };
-    expect(promptShapeDeny(bash('git status --short'), o)).toBeNull();
-    expect(promptShapeDeny(bash(`${R} show Q-1`), o)).toBeNull();
-    expect(reads).toBe(0);
   });
   it('the DIALOG-1 shapes are denied as before', () => {
     expect(promptShapeDeny(bash('echo "$(date)"'), opts())?.reason).toMatch(/^DIALOG GUARD: a command substitution/);
@@ -167,32 +139,5 @@ describe('promptShapeDeny: DIALOG-SHAPE-2 (kill, redirect, PowerShell, the hidde
     expect(row).toMatchObject({ category: 'files', type: 'onoff' });
     expect(row.weakens).toBeNull();
     expect(R.CORE).not.toContain('guards.promptShape');
-  });
-});
-
-// KS-S30 (example-RV32, EX-S18 review L1): the hook reads the groups the way the push guard does, record included.
-describe('approvalSetup: the permissions-managed.json record (as the push guard reads it)', () => {
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const path = require('node:path');
-  const PR = require('../../../../plugin/scripts/orchestrator/lib/permissionRules.js');
-  const PS = require('../../../../plugin/scripts/orchestrator/lib/permissionSync.js');
-  const withFolder = (record: string | null) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-s30-shape-'));
-    if (record != null) fs.writeFileSync(PS.recordFile(dir), record);
-    const qc = { config: () => ({}), dataFolder: () => dir };
-    try {
-      return approvalSetup(qc);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  };
-  it('a group whose allow rules Ravenseat wrote is in force though the config has it off; no record adds nothing; a broken one fails closed', () => {
-    const rule = PR.rulesFor({ switches: { enabled: true, queueWork: true } }).allow[0];
-    expect(withFolder(JSON.stringify({ allow: [rule] })).queueWork).toMatchObject({ queueWork: true });
-    expect(withFolder(null).queueWork).toBe(false);
-    expect(withFolder('{ not json').queueWork).toBe(true);
-    // With no data folder at all: the config alone.
-    expect(approvalSetup({ config: () => ({}), dataFolder: () => { throw new Error('no folder'); } }).queueWork).toBe(false);
   });
 });

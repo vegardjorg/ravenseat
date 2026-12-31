@@ -335,7 +335,7 @@ describe('chatWordScan (the transcript)', () => {
           `<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>${a}</command-args>`,
           `<command-name>/loop</command-name>\n<command-message>loop</command-message>\n<command-args>${a}</command-args>`,
         ];
-        const newest = (text: string) => TR.ownerAnswerOf(jsonl(owner('approve T-1', NOW - 5 * MIN), owner(text, NOW - MIN)), { now: NOW })?.text ?? null;
+        const newest = (text: string) => TR.readAnswer(jsonl(owner('approve T-1', NOW - 5 * MIN), owner(text, NOW - MIN)), { now: NOW }).answer?.text ?? null;
         for (const text of [...forms(args), ...forms(lines.loop.replace(/^\/loop /, ''))]) {
           expect(scanAt(jsonl(word, owner(text, NOW - MIN))), text).toMatchObject(free);
           expect(newest(text), text).toBe('approve T-1');
@@ -347,7 +347,7 @@ describe('chatWordScan (the transcript)', () => {
       });
     });
     it('r2: the approval reader: a stop after a flag is the owner\'s line; a call with other flags or values is no line, and hides the older one', () => {
-      const newest = (text: string) => TR.ownerAnswerOf(jsonl(owner('approve T-1', NOW - 5 * MIN), owner(text, NOW - MIN)), { now: NOW })?.text ?? null;
+      const newest = (text: string) => TR.readAnswer(jsonl(owner('approve T-1', NOW - 5 * MIN), owner(text, NOW - MIN)), { now: NOW }).answer?.text ?? null;
       const call = 'pulse-check --until 18:00';
       expect(newest(`${call} --agent`)).toBe('approve T-1');
       for (const text of ['stop', 'wait', 'no', 'stop.'])

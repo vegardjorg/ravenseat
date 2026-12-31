@@ -21,14 +21,6 @@ const OWNER_LINE_TAIL = 1024 * 1024;
  */
 const OWNER_LINE_FAR = 8 * OWNER_LINE_TAIL;
 
-/**
- * The owner's latest chat message in a transcript's JSONL text (the rule of clients/claude/ownerPending.js), or null,
- * also when a newer owner message still waits in the input queue (fail closed). Pure.
- */
-function ownerLineOf(jsonlText) {
-  return ownerAnswerOf(jsonlText)?.text ?? null;
-}
-
 /** OWNER-LINE-3 (FR-102): how a subagent hand-back can read when it arrives as a turn of its own. */
 const HANDBACK_TEXT = /^\s*(?:\[Subagent hand-back\]|Another Claude session sent a message)/i;
 
@@ -312,20 +304,6 @@ function askedEntry(list) {
   return list[list.length - 1] ?? null;
 }
 
-/**
- * ownerLineOf with the message's key: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`.
- * HF-FLOW-C: plus `asked`, the main session's question before that owner row (askedOf: its newest assistant message that
- * asks, else its newest one), when there is one. Fail closed: anything between that text and the owner row other than
- * the session's own texts and tool results clears it (a hand-back, a task notification, a system or reminder row, a
- * compaction, an API error row, a non-owner turn), and a mid-turn queued owner message never has one.
- * OWNER-LINE-MIDTURN-1: with `maxAgeMs`, a line older than that, or with no time, is no line.
- * OWNER-LINE-AGE-1: `at` is the line's time whenever its row has one that parses, also across a compaction.
- * general-RV52: `before` holds the scheduled prompts of the rows before the text (scheduledBefore).
- */
-function ownerAnswerOf(jsonlText, o = {}) {
-  return readAnswer(jsonlText, o).answer;
-}
-
 /** YES-LIST-1: the newest of the session's texts that is a numbered list of proposals (ownerCall.js proposalList), or null when a newer one asks something. */
 function listEntry(list) {
   const { proposalList } = require('./ownerCall.js');
@@ -340,7 +318,17 @@ function listEntry(list) {
 }
 
 /**
- * ownerAnswerOf as { answer, final, waits }. `final`: no answer, and no older row can give one (the newest line is BLIND, or
+ * The owner's latest chat message in a transcript's JSONL text (the rule of clients/claude/ownerPending.js) as { answer,
+ * final, waits }. `answer`: `{ text, key }`, key `uuid:<uuid>` or `row:<sha256 of the row>`, or null, also when a newer
+ * owner message still waits in the input queue (fail closed). Pure.
+ * HF-FLOW-C: plus `asked`, the main session's question before that owner row (askedOf: its newest assistant message that
+ * asks, else its newest one), when there is one. Fail closed: anything between that text and the owner row other than
+ * the session's own texts and tool results clears it (a hand-back, a task notification, a system or reminder row, a
+ * compaction, an API error row, a non-owner turn), and a mid-turn queued owner message never has one.
+ * OWNER-LINE-MIDTURN-1: with `maxAgeMs`, a line older than that, or with no time, is no line.
+ * OWNER-LINE-AGE-1: `at` is the line's time whenever its row has one that parses, also across a compaction.
+ * general-RV52: `before` holds the scheduled prompts of the rows before the text (scheduledBefore).
+ * `final`: no answer, and no older row can give one (the newest line is BLIND, or
  * older than `maxAgeMs`). YES-LIST-1 (FR-273): `waits`: there is no answer because a newer owner message is not read yet; the
  * line before it ({ text }, null when it is not known), for the hold's text only: it never passes a call.
  */
@@ -510,7 +498,7 @@ function addScheduled(buf, found) {
         // A tool call is an assistant row's; most rows that name one are long request or attachment rows, never parsed.
         if (mark === '"scheduled"' || row.includes('"assistant"')) for (const p of scheduledTexts(JSON.parse(row.toString('utf8')))) found.add(p);
       } catch {
-        // error-ignored: a row that is not JSON holds no prompt, as in ownerAnswerOf
+        // error-ignored: a row that is not JSON holds no prompt, as in readAnswer
       }
       i = buf.indexOf(mark, stop);
     }
@@ -563,11 +551,11 @@ function readScheduledBefore(fs, file, start, to, found) {
   }
 }
 
-/** A row marked human (ownerAnswerOf): with none in a text it has no owner line, whatever was scheduled before it. */
+/** A row marked human (readAnswer): with none in a text it has no owner line, whatever was scheduled before it. */
 const HUMAN_MARK = /"human"|"humanTurn"/;
 
 /**
- * ownerAnswerOf the last `bytes` of the file. The rows before them are read when they could change it: also with no answer,
+ * readAnswer of the last `bytes` of the file. The rows before them are read when they could change it: also with no answer,
  * since a prompt scheduled there and waiting in the queue reads as an owner message not read yet (REVIEW-2612-REST-1). They
  * add only which texts are scheduled prompts: a row that is nothing else stops being an owner message, so the owner's line
  * before it can be the newest. A row the guard could not read as the owner's never becomes one by it (humanWords), and any
@@ -586,14 +574,9 @@ function answerInTail(reader, fs, file, bytes, o = {}) {
 }
 
 /**
- * The owner's latest chat message from the end of the transcript file (transcript_path), or null. Never throws.
- * `host` is currentHost's { env, cursor } (default: this process; HN-3b).
+ * The owner's latest chat message, with its key (readAnswer's `answer`), from the end of the transcript file
+ * (transcript_path), or null. Never throws. `host` is currentHost's { env, cursor } (default: this process; HN-3b).
  */
-function ownerLineOfTranscript(file, { host } = {}) {
-  return ownerAnswerOfTranscript(file, { host })?.text ?? null;
-}
-
-/** r2: ownerLineOfTranscript with the message's key (ownerAnswerOf), or null. Never throws. */
 function ownerAnswerOfTranscript(file, o = {}) {
   return ownerReadOfTranscript(file, o).answer;
 }
@@ -619,13 +602,11 @@ function ownerReadOfTranscript(file, { host, fsImpl = require('node:fs') } = {})
 }
 
 module.exports = {
-  ownerLineOf,
   ownerTextOutsideFrames,
   isLoopRow,
   isReplEvent,
   isScheduledText,
-  ownerAnswerOf,
-  ownerLineOfTranscript,
+  readAnswer,
   ownerAnswerOfTranscript,
   ownerReadOfTranscript,
 };

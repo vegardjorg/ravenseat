@@ -478,7 +478,7 @@ function quotesQuestion(text) {
 
 /**
  * HF-FLOW-C (owner 16.12): a bare assent ("yes", "ok", "as recommended") names the ids of the call only when the
- * assistant's newest question before that owner line (line.asked, read from the transcript by ownerAnswerOf, never from
+ * assistant's newest question before that owner line (line.asked, read from the transcript by readAnswer, never from
  * the call; asksQuestion) names exactly the call's ids: every id of the call, and no other id. The call needs at
  * least one readable id, and the verbs rule of lineNamesCall holds on that text. Anything else is false (fail closed).
  * SHORT-YES-ANY-1 (FR-178): a question about T-1 names T-1.fixcap1 too (namesId), as the owner's own line does, one id of

@@ -1050,7 +1050,7 @@ function afterCompactText({
 const TRACK_AGENT_TYPES = new Set(['track', 'track-d']);
 
 /**
- * Hard context limit for tracks (tokens), the same value as the old guard (trackGuard.TRACK_THRESHOLD). With the default
+ * Hard context limit for tracks (tokens). With the default
  * autoCompactWindow (300k) the track compacts before it gets here, so the limit only triggers when the window is raised
  * (or the compaction does not happen). Overridden with TRACK_CONTEXT_WARNING in hook-track-context.mjs.
  */

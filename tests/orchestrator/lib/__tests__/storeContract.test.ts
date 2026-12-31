@@ -789,6 +789,5 @@ describe('FileBackend cache per fs', () => {
     // Same path, same virtual time, maybe the same size: only a per-fs cache keeps these apart.
     two.store().writeJson('plans', { entries: [] });
     expect(two.read('plans.json.prev')).toBeNull();
-    FB.clearCache();
   });
 });

@@ -1137,7 +1137,7 @@ describe('FIX-APPROVAL-IDS-1: every decide form names its ids to the guard; olde
 
   it('acceptance 2 (M5): an older owner line keeps its time, so a question asked after it is late', () => {
     const rows = [owner('ja', 'u-o1', 10), assistant('ok', 9), owner('vent litt', 'u-o2', 1)];
-    const got = TR.ownerAnswerOf(rows.join('\n'));
+    const got = TR.readAnswer(rows.join('\n')).answer;
     expect(got.loose.earlier[0].key).toBe('uuid:u-o1');
     expect(Number.isFinite(got.loose.earlier[0].at)).toBe(true);
     expect(got.loose.earlier[0].at).toBeLessThan(got.at);
