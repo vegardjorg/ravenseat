@@ -60,6 +60,13 @@ If a task needs your input, independent work can continue. Ask **“What's waiti
 
 </details>
 
+<details>
+<summary>See what happened while you were away</summary>
+
+![Since you left: tasks merged, recovered without you, blocked and waiting on you, with the cost and the latest events](assets/screenshots/light-40-since-you-left.jpg)
+
+</details>
+
 ### Plan as far ahead as you need
 
 > Build the smallest useful version first. Ask me before continuing.
@@ -224,6 +231,11 @@ Here's one way to split the work across three subscriptions.
 | Review individual changes | Claude Code |
 | Review the combined changes before a push | Codex and Antigravity |
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/dark-39-routing.jpg">
+  <img src="assets/screenshots/light-39-routing.jpg" alt="The Routing tab: one row per kind of work, with the client, model and company that does it">
+</picture>
+
 The board shows which clients are available, which model handles each role and which provider receives your code. In **Settings → Models**, choose a model and reasoning effort by task type. Override either for a single task.
 
 **Running low on quota?** Designate a spare client. When the primary reaches 90% of its reported quota, the spare can pick up eligible new tasks. Work already running stays with its original client.
@@ -255,6 +267,13 @@ Make a test, lint command or database probe a **gate** and Ravenseat runs it ind
 | Verified | A configured check passed. |
 | Audited | An agent reviewed the change, but no check ran. |
 | Unverified | The change merged without either. |
+
+<details>
+<summary>See a finished task with its proof</summary>
+
+![A finished task with its acceptance points and a history of the red check, the review, the repair round and the merge](assets/screenshots/light-41-finished-task.jpg)
+
+</details>
 
 ### Would the new test have caught the bug?
 
@@ -311,7 +330,7 @@ On the same project and model, **a turn in the earlier setup cost 2.4× as much 
 Saving the work on disk let me keep the context window small on a large project. [Full measurements, including a separate 19-day comparison of cost per commit against regular Claude Code at 300k](plugin/docs/costs.md)
 
 <details>
-<summary>Inspect costs by day, task and model</summary>
+<summary>Inspect costs by day, task and model (made-up demo data)</summary>
 
 ![The Statistics view with daily costs and estimated cost per merged task](assets/screenshots/light-38-statistics.jpg)
 
@@ -330,7 +349,7 @@ Running more agents helps until reviewing their work becomes your full-time job.
 Use it to decide how many agents to run, which models to use and which reviews are worth keeping.
 
 <details>
-<summary>See the Quality and autonomy tab</summary>
+<summary>See the Quality and autonomy tab (made-up demo data)</summary>
 
 ![Statistics with fix rounds, review findings and work done without the owner](assets/screenshots/light-17-statistics-quality.jpg)
 
