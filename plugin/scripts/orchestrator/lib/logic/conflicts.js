@@ -27,9 +27,10 @@ const {
 const { indexFor } = require('./projects.js');
 const { LOCKS } = require('../lockfiles.js');
 
-/** Normalizes a path: slashes, no leading ./. */
+/** Normalizes a path: slashes, no leading ./. The schedule calls it millions of times, so a path that is fine is only looked at. */
 function norm(p) {
-  return String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+  const s = String(p);
+  return s.includes('\\') || s.startsWith('./') ? s.replace(/\\/g, '/').replace(/^\.\//, '') : s;
 }
 
 /**
@@ -221,13 +222,27 @@ function hardLocks(c = cfg()) {
  * soft since SEC-EASE-2 (locks.protectedHard true: hard again unless program source in a protected code folder). A
  * folder entry ("docs/") is judged on its own name, so a folder that is itself covered (a migrations folder, a protected
  * folder) is hard; the caller treats a folder-to-folder overlap as hard anyway.
+ * The answer is kept per config object, so a config is never changed in place after its first use here.
  * @param {string} p
  * @param {object} [c] the config (default cfg())
  */
 function isHardPath(p, c = cfg()) {
+  const path = norm(p);
+  if (c === null || typeof c !== 'object') return judgeHardPath(path, c);
+  let known = hardPaths.get(c);
+  if (!known) hardPaths.set(c, (known = new Map()));
+  let hard = known.get(path);
+  if (hard === undefined) known.set(path, (hard = judgeHardPath(path, c)));
+  return hard;
+}
+
+/** isHardPath's answers: config object -> normalized path -> hard. Weak, so a config read again starts empty. */
+const hardPaths = new WeakMap();
+
+/** The rule of isHardPath for a normalized path: every list is matched, so it is slow to ask twice. */
+function judgeHardPath(path, c) {
   const G = require('../mergeGuard.js');
   const H = require('../hotspots.js');
-  const path = norm(p);
   if (G.isMigrationPath(path, c?.migrations ?? null)) return true;
   const protectedList = Array.isArray(c?.protectedPaths) ? c.protectedPaths : require('../queueConfig.js').STANDARD.protectedPaths;
   // SEC-EASE-2 (owner 17.12): a protected path is a soft lock like any other file (protection decides who may merge a

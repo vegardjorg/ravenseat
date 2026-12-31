@@ -643,6 +643,25 @@ describe('TM-1: transcripts are streamed, never read whole', () => {
     for (const chunkBytes of [1, 2, 3, 7, 64, 1 << 16]) expect([...TRS.readLines(f, { chunkBytes })]).toEqual(want);
   });
 
+  it('readLines searches each character once, also in a line far longer than a chunk', () => {
+    const long = 'x'.repeat(64_000);
+    const f = tmpFile(`a\n${long}\nb\n`);
+    const real = String.prototype.split;
+    let searched = 0;
+    let got: string[];
+    String.prototype.split = function (this: string, ...a: unknown[]) {
+      if (a[0] === '\n') searched += this.length;
+      return (real as (...x: unknown[]) => string[]).apply(this, a);
+    } as typeof real;
+    try {
+      got = [...TRS.readLines(f, { chunkBytes: 64 })];
+    } finally {
+      String.prototype.split = real;
+    }
+    expect(got).toEqual(['a', long, 'b']);
+    expect(searched).toBe(fs.statSync(f).size);
+  });
+
   it('readLines starts at a saved byte offset and gives nothing for a missing file', () => {
     const f = tmpFile('a\nbb\nccc\n');
     expect([...TRS.readLines(f, { start: 2 })]).toEqual(['bb', 'ccc']);
