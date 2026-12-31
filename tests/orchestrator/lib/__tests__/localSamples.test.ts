@@ -5,15 +5,20 @@
 // Locks: (1) migration-safety names dropped tables and columns of Knex, Rails, Alembic and Django and a DELETE without
 // WHERE, not a DROP CONSTRAINT and not the rollback part of a migration; a file git shows no text for is named as not
 // checked; with nothing found the note says what it can read; (2) bundle-size measures an uncommitted bundle in the task's
-// worktree, never in the main folder, and says "not built" without a size when there is none; (3) bootstrap-codegen never
-// runs drizzle-kit, which writes migration files. Unit level: no child process (git is a function passed in; hookMergeSpawn.test.ts has one case with the real git).
+// worktree, never in the main folder, and says "not built" without a size when there is none; it adds up a folder or a pattern,
+// and builds only with BUNDLE_BUILD; (3) bootstrap-codegen never runs drizzle-kit, which writes migration files; (4) notify-sound
+// says "no sound played" when it played none. Unit level: no child process (git, the build and the sound are functions passed
+// in; hookMergeSpawn.test.ts has the real git and the real builds).
 // =============================================================
 import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
 const EX = '../../../../plugin/docs/queue/hooks-examples';
+const require = createRequire(import.meta.url);
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const temps: string[] = [];
 function tempDir() {
@@ -129,7 +134,9 @@ describe('migration-safety', () => {
 describe('bundle-size', () => {
   const load = () => import(`${EX}/bundle-size.mjs`);
   const MB = 1024 * 1024;
-  /** A main folder with an old build of 1 MB, a worktree of queue/A-1, and git where only `committed` is in a commit. */
+  /** What git ls-tree -r -l -z prints for these files. */
+  const rows = (files: Record<string, number>) => Object.entries(files).map(([name, size]) => `100644 blob abc123 ${String(size).padStart(7)}\t${name}\0`).join('');
+  /** A main folder with an old build of 1 MB, a worktree of queue/A-1, and git where only `committed` ("<rev>:<file>") is in a commit. */
   function setup({ committed = {} as Record<string, number>, listing = null as string | null } = {}) {
     const root = tempDir();
     const tree = tempDir();
@@ -137,25 +144,36 @@ describe('bundle-size', () => {
     fs.writeFileSync(path.join(root, 'dist', 'index.js'), 'x'.repeat(MB));
     const git = (args: string[]) => {
       if (args[0] === 'worktree') return listing ?? `worktree ${root}\nHEAD 1\nbranch refs/heads/main\n\nworktree ${tree}\nHEAD 2\nbranch refs/heads/queue/A-1\n`;
-      if (args[2] in committed) return `${committed[args[2]]}\n`;
-      throw new Error('not in the commit');
+      if (args[0] === 'merge-base') return 'abc\n';
+      const [rev, , under = ''] = args.slice(args.indexOf('--full-tree') + 1);
+      const at = Object.entries(committed).filter(([k]) => k.startsWith(`${rev}:`)).map(([k, n]) => [k.slice(rev.length + 1), n] as const);
+      return rows(Object.fromEntries(at.filter(([f]) => !under || f === under || f.startsWith(`${under}/`))));
     };
     const input = JSON.stringify({ projectRoot: root, baseBranch: 'main', task: { branch: 'queue/A-1' } });
-    const run = async (env = {}) => (await load()).run({ input, block: true, env, git });
+    const jobs: Any[] = [];
+    /** build: what the stand-in for the builds answers. */
+    const run = async (env = {}, build: Any = null) => {
+      const exec = async (job: Any, runEnv: Any) => {
+        jobs.push({ job, env: runEnv });
+        temps.push(job.temp);
+        return build;
+      };
+      return (await load()).run({ input, block: true, env, git, exec });
+    };
     const build = (bytes: number) => {
       fs.mkdirSync(path.join(tree, 'dist'));
       fs.writeFileSync(path.join(tree, 'dist', 'index.js'), 'x'.repeat(bytes));
     };
-    return { root, tree, run, build };
+    return { root, tree, run, build, jobs };
   }
 
   it('an ignored dist folder: the file in the worktree of the task is measured, not the one in the main folder', async () => {
     const s = setup();
     s.build(2048);
-    expect(await s.run()).toEqual({ note: 'bundle-size: dist/index.js is 2.0 KB, within the limits' });
+    expect(await s.run()).toEqual({ note: 'bundle-size: dist/index.js is 2.0 KB, within the limit. Only the limit was checked: the bundle is not committed, and BUNDLE_BUILD is not set' });
   });
 
-  const notBuilt = { note: "bundle-size: not built: no dist/index.js in the task's worktree, so nothing checked" };
+  const notBuilt = { note: "bundle-size: not built: no dist/index.js in the task's worktree, so nothing checked. Set BUNDLE_BUILD to the command that builds it" };
   it('no built file in the worktree: "not built", no size, and the old build in the main folder is never used', async () => {
     const s = setup();
     expect(await s.run()).toEqual(notBuilt);
@@ -175,8 +193,7 @@ describe('bundle-size', () => {
     const s = setup();
     for (const p of [path.join(s.root, 'dist', 'index.js'), `../${path.basename(s.root)}/dist/index.js`]) {
       const r = await s.run({ BUNDLE_PATH: p });
-      expect(r.note).toMatch(/not built/);
-      expect(r.note).not.toMatch(/KB/);
+      expect(r).toEqual({ note: 'bundle-size: nothing checked: BUNDLE_PATH must be a path inside the project' });
     }
     fs.symlinkSync(path.join(s.root, 'dist'), path.join(s.tree, 'dist'), 'junction');
     expect(await s.run()).toEqual(notBuilt);
@@ -191,7 +208,108 @@ describe('bundle-size', () => {
       throw new Error('no git');
     };
     const input = JSON.stringify({ projectRoot: s.root, baseBranch: 'main', task: { branch: 'queue/A-1' } });
-    expect(BS.run({ input, block: true, env: {}, git })).toEqual({ note: 'bundle-size: nothing checked: git could not list the worktrees' });
+    expect(BS.run({ input, block: true, env: {}, git })).toEqual({ note: 'bundle-size: nothing checked: git could not read the files of the branches' });
+    const noList = (args: string[]) => (args[0] === 'worktree' ? git() : '');
+    expect(BS.run({ input, block: true, env: {}, git: noList })).toEqual({ note: 'bundle-size: nothing checked: git could not list the worktrees' });
+  });
+
+  it('a folder and a pattern: the sizes are added up, in the commits and in the worktree, and the files that grew most are named', async () => {
+    const files = { 'dist/assets/index-DiwrgTd1.js': 60 * 1024, 'dist/app.css': 30 * 1024, 'dist/app.js.map': 90 * 1024 };
+    const before = { 'dist/assets/index-AbCdEfG2.js': 40 * 1024, 'dist/app.css': 28 * 1024, 'dist/app.js.map': 90 * 1024, 'src/x.js': 1 };
+    const at = (rev: string, list: Record<string, number>) => Object.fromEntries(Object.entries(list).map(([f, n]) => [`${rev}:${f}`, n]));
+    const s = setup({ committed: { ...at('queue/A-1', files), ...at('main', before) } });
+    const env = { BUNDLE_MAX_KB: '170', BUNDLE_MAX_GROWTH_PCT: '10' };
+    const grew = 'Grew most: assets/index-*.js +20.0 KB, app.css +2.0 KB';
+    for (const dist of ['dist', './dist/', 'dist\\'])
+      expect(await s.run({ ...env, BUNDLE_PATH: dist }), dist).toEqual({ block: `bundle-size: dist: 180.0 KB is over the limit of 170 KB; it grew 13.9% (158.0 KB to 180.0 KB), more than 10%. ${grew}` });
+    expect((await s.run({ ...env, BUNDLE_PATH: 'dist/**/*.js' })).block).toMatch(/^bundle-size: dist\/\*\*\/\*\.js: it grew 50\.0% \(40\.0 KB to 60\.0 KB\)/);
+    expect(await s.run({ ...env, BUNDLE_PATH: 'dist/*.css' })).toEqual({ note: 'bundle-size: dist/*.css is 30.0 KB, within the limits' });
+    // The same in the worktree. What is installed, and what a link leads to, is not the bundle.
+    const w = setup();
+    for (const f of ['dist/a.js', 'dist/deep/b.js', 'dist/c.css', 'node_modules/x/dist/y.js']) {
+      fs.mkdirSync(path.dirname(path.join(w.tree, f)), { recursive: true });
+      fs.writeFileSync(path.join(w.tree, f), 'x'.repeat(1024));
+    }
+    fs.symlinkSync(path.join(w.root, 'dist'), path.join(w.tree, 'dist', 'linked'), 'junction');
+    const sizes: string[] = [];
+    for (const p of ['dist', 'dist/*.js', 'dist/**/*.js', '**/*.js', 'dist/*.txt']) sizes.push(/ is ([\d.]+) KB,|not built/.exec((await w.run({ BUNDLE_PATH: p })).note)?.[1] ?? 'not built');
+    expect(sizes).toEqual(['3.0', '1.0', '2.0', '2.0', 'not built']);
+  });
+
+  it('nothing is built without BUNDLE_BUILD, nor for a bundle that is committed', async () => {
+    const s = setup();
+    s.build(2048);
+    await s.run();
+    await setup().run({ BUNDLE_BUILD: '  ' });
+    const committed = setup({ committed: { 'queue/A-1:dist/index.js': 1024, 'main:dist/index.js': 1024 } });
+    expect((await committed.run({ BUNDLE_BUILD: 'npm run build' })).note).toMatch(/is 1\.0 KB, within the limits$/);
+    expect([...s.jobs, ...committed.jobs]).toEqual([]);
+  });
+
+  it('BUNDLE_BUILD: both sides are built, in a cleaned environment, and the growth is checked', async () => {
+    const s = setup();
+    const env = { BUNDLE_BUILD: 'npm run build', PATH: '/bin', GITHUB_TOKEN: 'fake-1', QUEUE_TIME_LOG: 'x', GIT_DIR: '/x' };
+    const r = await s.run(env, { after: { files: [['dist/index.js', 60 * 1024]] }, before: { files: [['dist/index.js', 40 * 1024]] } });
+    expect(r).toEqual({ block: 'bundle-size: dist/index.js: it grew 50.0% (40.0 KB to 60.0 KB), more than 10%' });
+    const [{ job, env: got }] = s.jobs;
+    expect(job).toMatchObject({ root: s.root, folder: s.tree, sha: 'abc', build: 'npm run build', limitMs: 300_000 });
+    expect(got).toMatchObject({ PATH: '/bin' });
+    for (const name of ['GITHUB_TOKEN', 'QUEUE_TIME_LOG', 'GIT_DIR']) expect(got, name).not.toHaveProperty(name);
+    expect(fs.existsSync(job.temp)).toBe(false);
+    // The base has it committed: only the task's own side is built.
+    const half = setup({ committed: { 'main:dist/index.js': 40 * 1024 } });
+    expect((await half.run(env, { after: { files: [['dist/index.js', 60 * 1024]] } })).block).toMatch(/it grew 50\.0%/);
+    expect(half.jobs[0].job.sha).toBeNull();
+  });
+
+  it('a build that fails, takes too long or writes something else is a note with --block too, and what is left is named first', async () => {
+    const run = async (r: Any) => await setup().run({ BUNDLE_BUILD: 'npm run build' }, r);
+    const files = [['dist/index.js', 1024]];
+    expect(await run({ after: { failed: 'ended with exit 1: boom' } })).toEqual({ note: 'bundle-size: not built, so nothing checked: BUNDLE_BUILD ended with exit 1: boom' });
+    expect(await run({ timedOut: true })).toEqual({ note: 'bundle-size: not built, so nothing checked: BUNDLE_BUILD was stopped after 300 s with everything it started' });
+    expect((await run({ after: { files: [] } })).note).toMatch(/not built: no dist\/index\.js .* BUNDLE_BUILD ran\. Does BUNDLE_PATH name what it writes\?$/);
+    expect(await run({ after: { files }, before: { failed: 'ended with exit 2: old' } })).toEqual({ note: 'bundle-size: dist/index.js is 1.0 KB, within the limit. Only the limit was checked: the build of the base commit ended with exit 2: old' });
+    expect((await run({ after: { files }, timedOut: true })).note).toMatch(/Only the limit was checked: the build of the base commit was stopped after 300 s/);
+    expect((await run({ after: { files: [['dist/index.js', MB]] }, before: { files: [] }, alive: [7], left: [{ tree: '/t/base', links: [] }] })).block).toBe(
+      'bundle-size: end process 7 yourself, it could not be stopped. could not remove /t/base: run git worktree remove --force on it. dist/index.js: 1024.0 KB is over the limit of 250 KB. Only the limit was checked: the build of the base commit gave no such bundle',
+    );
+  });
+
+  it('the parts it shares with page-shots are the same text, and it drops what lib/gateEnv.js drops', async () => {
+    const samples = path.resolve(__dirname, EX);
+    const text = (name: string) => fs.readFileSync(path.join(samples, name), 'utf8').replace(/\r\n/g, '\n');
+    const part = (name: string, from: string, to: string) => {
+      const [a, b] = [text(name).indexOf(from), text(name).indexOf(to)];
+      expect(a > 0 && b > a, `${name}: ${from}`).toBe(true);
+      return text(name).slice(a, b).trimEnd();
+    };
+    for (const [from, to] of [['/** Never dropped', '/** The environment the'], ['/** Every process below pid', 'const wait ='], ['/** Is this path in the worktree itself', '/** The guard: ']])
+      expect(part('bundle-size.mjs', from, to), from).toBe(part('page-shots.mjs', from, to));
+    const GV = require(path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/lib/gateEnv.js'));
+    const env = Object.fromEntries([...GV.KEEP, ...GV.SECRET_NAMES, 'PLAIN'].map((n: string) => [n, 'v']));
+    expect((await load()).testEnv(env, tempDir())).toEqual(GV.gateEnv(env).env);
+  });
+});
+
+describe('notify-sound', () => {
+  it('says "played" only when the command played, and never that a bell rang', async () => {
+    const NS = await import(`${EX}/notify-sound.mjs`);
+    const say = (o: Any) => {
+      const lines: string[] = [];
+      expect(NS.main({ input: JSON.stringify({ event: 'queue.idle' }), platform: 'linux', bell: () => {}, out: (l: string) => lines.push(l), ...o })).toBe(0);
+      return JSON.parse(lines[0]).note;
+    };
+    expect(say({ run: () => true })).toBe('notify-sound: played (queue.idle)');
+    const silent = [
+      say({ run: () => false }),
+      say({ platform: 'aix', run: () => expect.unreachable() }),
+      say({ input: JSON.stringify({ event: 'after.merge' }), run: () => expect.unreachable() }),
+      say({ input: 'x', run: () => expect.unreachable() }),
+    ];
+    for (const note of silent) {
+      expect(note).toMatch(/^notify-sound: no sound played: /);
+      expect(note).not.toMatch(/bell|rang/);
+    }
   });
 });
 

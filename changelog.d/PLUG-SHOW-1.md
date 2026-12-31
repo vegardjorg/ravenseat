@@ -1,0 +1,1 @@
+Changed: the page-shots plugin puts before and after side by side on one page, bundle-size adds up a folder or a pattern and builds both sides when you set `BUNDLE_BUILD`, playwright-check gives the first line of each error and saves the report, and notify-sound says when it played nothing.
