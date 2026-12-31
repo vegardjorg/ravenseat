@@ -237,6 +237,7 @@ describe('bundle-size', () => {
     expect(sizes).toEqual(['3.0', '1.0', '2.0', '2.0', 'not built']);
   });
 
+  it('a committed dist/.gitkeep alone is no bundle: the one built in the worktree is measured', async () => { const s = setup({ committed: { 'queue/A-1:dist/.gitkeep': 0 } }); expect((await s.run({ BUNDLE_PATH: 'dist' })).note).toMatch(/not built/); s.build(900 * 1024); expect((await s.run({ BUNDLE_PATH: 'dist' })).block).toMatch(/900\.0 KB is over the limit/); });
   it('nothing is built without BUNDLE_BUILD', async () => {
     const s = setup();
     s.build(2048);

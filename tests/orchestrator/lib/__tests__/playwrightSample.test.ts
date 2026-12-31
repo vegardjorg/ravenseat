@@ -313,6 +313,7 @@ describe('the result of a run', () => {
     expect(broken.answer.note).toBe('playwright-check: the run failed (exit 1): cannot reach ***');
   });
 
+  it.each([['URLSearchParams', new URLSearchParams({ p: 'fake-a!"b' }).toString()], ['JSON', JSON.stringify({ p: 'fake-a!"b' })]])('the value of a variable it let through is hidden as %s writes it', async (_name, tail) => { const env = { PLAYWRIGHT_CHECK_ENV: 'db_password', DB_PASSWORD: 'fake-a!"b' }; expect((await hook(installed(), { env, result: { code: 1, tail } })).answer.note).toMatch(/\*\*\*/); });
   it('a run that breaks before a test never reads as passed', async () => {
     const error = reportOf([], { errors: [{ message: 'Error: http://localhost:3000 is already used' }] });
     expect((await hook(installed(), { report: error, result: { code: 1 } })).answer.note).toMatch(/the run failed \(exit 1\): .*already used/);

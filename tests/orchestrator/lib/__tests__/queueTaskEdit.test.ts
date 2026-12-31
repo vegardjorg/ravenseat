@@ -338,6 +338,7 @@ describe('the rules (pure)', () => {
       field: { title: 'New', owned_files: ['src/a.js'], depends_on: ['GONE', 'B', 'OLD'] },
     });
     expect(plan({ depends_on: [] }).field).toEqual({ depends_on: [] });
+    expect(plan({ depends_on: ['other:X-1'] }).error.join()).not.toMatch(/no task in the queue/);
     expect(plan({ owned_files: '', depends_on: ['GONE'] }).error).toEqual(['nothing changed']);
     expect(plan({ title: ' ', owned_files: '/etc/x', depends_on: ['NOPE'] }).error).toEqual([
       'Title is missing',

@@ -141,6 +141,7 @@ describe('itemsFromReport and mergeItems', () => {
     ['reviewer-tests', 'L defer other', 'Repeats a.test.ts: remove this test.', 'open'],
     ['reviewer-tests', 'L defer test-weakening', 'No test covers the lock: its test is skipped now.', 'open'],
     ['reviewer-tests', 'L defer test-weakening', 'The test asserts on the mock, so no regression test would fail.', 'open'],
+    ['reviewer-tests', 'L defer other', 'No test covers the lock without a mock.', 'open'], ['reviewer-tests', 'L defer other', 'No test for the refresh, and the token is logged.', 'open'], ['reviewer-tests', 'L defer other', 'No test shows that a second receive waits.', 'closed'],
   ])('a LOW that only asks for a test is closed when it is read: %s, %s, "%s" is %s', (reviewer, head, text, status) => {
     const sev = head[0];
     const [x] = R.mergeItems([], itemsOf(`FINDINGS H=0 M=${sev === 'M' ? 1 : 0} L=${sev === 'L' ? 1 : 0}\nFINDING ${sev}1 ${head} @ lib/a.js:3 | ${text}`, reviewer, 1), { now: NOW }).added;
@@ -153,6 +154,7 @@ describe('itemsFromReport and mergeItems', () => {
     expect(items).toMatchObject([{ status: 'open', also: ['reviewer#1:L1'] }]);
   });
 
+  it.each([['reviewer', 1], ['reviewer-tests', 2], ['reviewer-tests', 1]])('a later finding of %s in round %i at the place of a closed "no test" one is an open item of its own', (who, round) => { const at = (text: string, by: string, n: number) => itemsOf('FINDINGS H=0 M=0 L=1\nFINDING L1 L defer other @ lib/a.js:3 | ' + text, by, n); const first = R.mergeItems([], at('No test for x.', 'reviewer-tests', 1), { now: NOW }).items; expect(R.mergeItems(first, at('The error is dropped.', who, round), { now: NOW }).items).toMatchObject([{ status: 'closed' }, { status: 'open' }]); });
   it('a clean report gives no item', () => {
     expect(itemsOf('FINDINGS H=0 M=0 L=0', 'reviewer', 1)).toEqual([]);
   });
