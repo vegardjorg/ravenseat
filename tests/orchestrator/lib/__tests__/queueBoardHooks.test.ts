@@ -121,11 +121,11 @@ describe('enable then disable round trip', () => {
 
   it('a sample on several events: on wires each of them, off removes each of them', () => {
     const p = project();
-    const { events } = HC.SAMPLES.find((x: { name: string }) => x.name === 'jira-sync');
+    const { events } = HC.SAMPLES.find((x: { name: string }) => x.name === 'notify-sound');
     expect(events.length).toBeGreaterThan(1);
-    expect(hooksToggle({ name: 'jira-sync', on: true }, p).status).toBe(200);
+    expect(hooksToggle({ name: 'notify-sound', on: true }, p).status).toBe(200);
     expect(Object.keys(readConfig(p.configFile).hooks).sort()).toEqual([...events].sort());
-    expect(hooksToggle({ name: 'jira-sync', on: false }, p).status).toBe(200);
+    expect(hooksToggle({ name: 'notify-sound', on: false }, p).status).toBe(200);
     expect(readConfig(p.configFile).hooks).toBeUndefined();
   });
 
@@ -134,7 +134,7 @@ describe('enable then disable round trip', () => {
     const before = fs.readFileSync(p.configFile, 'utf8');
     expect(hooksToggle({ name: '../evil', on: true }, p).status).toBe(400);
     expect(hooksToggle({ name: 'diff-hygiene', on: 'yes' }, p).status).toBe(400);
-    expect(hooksToggle({ name: 'slack-queue-idle', on: true, block: true }, p).status).toBe(400);
+    expect(hooksToggle({ name: 'notify-sound', on: true, block: true }, p).status).toBe(400);
     expect(fs.readFileSync(p.configFile, 'utf8')).toBe(before);
     expect(fs.existsSync(path.join(p.root, '.ravenseat'))).toBe(false);
   });
@@ -142,8 +142,7 @@ describe('enable then disable round trip', () => {
 
 describe('env shown as set or not set, never the value', () => {
   it('reads the variable names from the shipped samples', () => {
-    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'notify-discord.mjs'), 'utf8'))).toEqual(['DISCORD_WEBHOOK_URL']);
-    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'slack-queue-idle.mjs'), 'utf8'))).toEqual(['SLACK_WEBHOOK_URL']);
+    expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'sqlite-test-clone.mjs'), 'utf8'))).toEqual(['SQLITE_TEST_DB']);
     expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'diff-hygiene.mjs'), 'utf8'))).toEqual(['DIFF_HYGIENE_IGNORE']);
     expect(sampleEnv(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'commitlint.mjs'), 'utf8'))).toEqual([]);
   });
@@ -151,9 +150,9 @@ describe('env shown as set or not set, never the value', () => {
   it('sends { name, set } only; the value is nowhere in the answer', () => {
     const p = project();
     const secret = 'fake-https://hooks.example/T000/B000/XXXX';
-    const r = hooksList({ ...p, env: { SLACK_WEBHOOK_URL: secret, DISCORD_WEBHOOK_URL: '' } });
-    expect(r.samples.find((s: Sample) => s.name === 'slack-queue-idle').env).toEqual([{ name: 'SLACK_WEBHOOK_URL', set: true }]);
-    expect(r.samples.find((s: Sample) => s.name === 'notify-discord').env).toEqual([{ name: 'DISCORD_WEBHOOK_URL', set: false }]);
+    const r = hooksList({ ...p, env: { LINEAR_API_KEY: secret, SQLITE_TEST_DB: '' } });
+    expect(r.samples.find((s: Sample) => s.name === 'linear').env).toContainEqual({ name: 'LINEAR_API_KEY', set: true });
+    expect(r.samples.find((s: Sample) => s.name === 'sqlite-test-clone').env).toEqual([{ name: 'SQLITE_TEST_DB', set: false }]);
     expect(JSON.stringify(r)).not.toContain(secret);
     expect(JSON.stringify(V.hooksView(r))).not.toContain(secret);
   });
@@ -330,25 +329,25 @@ function drawnRow(sample: unknown): Node {
 
 describe('multi-event samples on the board', () => {
   it('lists every event of a multi-event sample, on when any event runs it, with the newest run over its events', () => {
-    const p = project({ hooks: { 'after.push': [{ cmd: ['node', '.ravenseat/hooks/linear-sync.mjs'], required: false }] } });
+    const p = project({ hooks: { 'queue.idle': [{ cmd: ['node', '.ravenseat/hooks/notify-sound.mjs'], required: false }] } });
     const rows = [
-      { time: '2026-12-18T09:00:00.000Z', event: 'task.added', hook: 'linear-sync.mjs', result: 'ok', exit: 0 },
-      { time: '2026-12-18T12:00:00.000Z', event: 'after.push', hook: 'linear-sync.mjs', result: 'crashed', exit: 1 },
-      { time: '2026-12-18T10:00:00.000Z', event: 'after.merge', hook: 'linear-sync.mjs', result: 'ok', exit: 0 },
+      { time: '2026-12-18T09:00:00.000Z', event: 'owner.needed', hook: 'notify-sound.mjs', result: 'ok', exit: 0 },
+      { time: '2026-12-18T12:00:00.000Z', event: 'queue.idle', hook: 'notify-sound.mjs', result: 'crashed', exit: 1 },
+      { time: '2026-12-18T10:00:00.000Z', event: 'owner.needed', hook: 'notify-sound.mjs', result: 'ok', exit: 0 },
     ];
     fs.writeFileSync(path.join(p.folder, 'hooks.log'), rows.map((x) => JSON.stringify(x)).join('\n') + '\n');
     const r = hooksList({ ...p, env: {} });
-    const s = r.samples.find((x: Sample) => x.name === 'linear-sync');
-    expect(s).toMatchObject({ events: ['task.added', 'after.merge', 'after.push'], onEvents: ['after.push'], on: true, blocking: false });
+    const s = r.samples.find((x: Sample) => x.name === 'notify-sound');
+    expect(s).toMatchObject({ events: ['owner.needed', 'queue.idle'], onEvents: ['queue.idle'], on: true, blocking: false });
     expect(s.last).toMatchObject({ time: '2026-12-18T12:00:00.000Z', result: 'crashed' });
-    // Enable wires all three; disable removes all three.
+    // Enable wires both.
     const q = project();
-    expect(hooksToggle({ name: 'linear-sync', on: true }, q).status).toBe(200);
-    expect(hooksList({ ...q, env: {} }).samples.find((x: Sample) => x.name === 'linear-sync').onEvents).toEqual(['task.added', 'after.merge', 'after.push']);
+    expect(hooksToggle({ name: 'notify-sound', on: true }, q).status).toBe(200);
+    expect(hooksList({ ...q, env: {} }).samples.find((x: Sample) => x.name === 'notify-sound').onEvents).toEqual(['owner.needed', 'queue.idle']);
     // The page draws each event once.
-    const view = V.hooksView(r).samples.find((x: { name: string }) => x.name === 'linear-sync');
-    expect(view.events).toEqual(['task.added', 'after.merge', 'after.push']);
-    expect(texts(drawnRow(view)).join('').match(/after\.push/g)).toHaveLength(1);
+    const view = V.hooksView(r).samples.find((x: { name: string }) => x.name === 'notify-sound');
+    expect(view.events).toEqual(['owner.needed', 'queue.idle']);
+    expect(texts(drawnRow(view)).join('').match(/queue\.idle/g)).toHaveLength(1);
     // An older server with `event` only still draws its one event.
     expect(V.hooksView({ ok: true, samples: [{ name: 'x', event: 'queue.idle', env: [] }], own: [] }).samples[0].events).toEqual(['queue.idle']);
   });
@@ -358,12 +357,12 @@ describe('multi-event samples on the board', () => {
 describe('event and env names in the catalog, drawn with the real el()', () => {
   it('are code elements with separators between them, never "[object HTMLElement]" text', () => {
     const p = project();
-    const view = V.hooksView(hooksList({ ...p, env: { LINEAR_API_KEY: 'fake-key' } })).samples.find((x: { name: string }) => x.name === 'linear-sync');
+    const view = V.hooksView(hooksList({ ...p, env: { LINEAR_API_KEY: 'fake-key' } })).samples.find((x: { name: string }) => x.name === 'linear');
     const row = drawnRow(view);
     expect(texts(row).join('')).not.toContain('[object');
-    expect(texts(row).join('')).toContain('After a task is merged after.merge, After the main branch is pushed after.push');
+    expect(texts(row).join('')).toMatch(/ task\.created, .+ task\.status-changed/);
     expect(view.env.length).toBeGreaterThan(1);
-    expect(codes(row)).toEqual(['task.added', 'after.merge', 'after.push', ...view.env.map((e: { name: string }) => e.name)]);
+    expect(codes(row)).toEqual(['task.created', 'task.status-changed', ...view.env.map((e: { name: string }) => e.name)]);
     expect(texts(row).join('')).toContain('LINEAR_API_KEY (set), ');
   });
 

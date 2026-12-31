@@ -1,7 +1,8 @@
-// jira 1.1.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Jira Cloud issue with a chosen label becomes a proposed
+// jira 1.2.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Jira Cloud issue with a chosen label becomes a proposed
 // task, and the issue then follows the task: in progress, done. Built like the plugin linear. issues.mjs gives the Issues page
 // the open issues, and shares the calls and the link files here. An issue made into a task or a plan on that page gives no
-// proposal here. `ravenseat jira check` is check() at the end: it only reads, in Jira and nowhere else.
+// proposal here. With JIRA_CREATE=on a new task also gets an issue (tasks.mjs). `ravenseat jira check` is check() at the end: it only
+// reads, in Jira and nowhere else.
 //
 // A LOOK (every 5 minutes) asks Jira for the issues in the project with the label that changed since the last look. Once an
 // hour it asks for all of them, and first if the account may see the project and move its issues: Jira answers a missing
@@ -19,7 +20,7 @@
 // as reporter text, and the issue's address, built from its key. Comments are never read: with your own token they carry your name, so they could not be told from yours.
 //
 // The token is only sent in the Authorization header, only to the two addresses of Jira Cloud (baseUrl), and never printed or
-// written to a file. No redirect is followed. An issue made or linked by the sample jira-sync is left to that one. Plain
+// written to a file. No redirect is followed. An issue made or linked by the older sample jira-sync is left alone while JIRA_CREATE is off. Plain
 // Node 18+, no imports from Ravenseat.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -27,12 +28,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { adopt, commentMerge, makeIssues, noteNew, syncIsOn } from './tasks.mjs'; // it imports from here too: used in functions only
+
 export const NAME = 'jira';
 const ENV_URL = 'JIRA_BASE_URL';
 const ENV_EMAIL = 'JIRA_EMAIL';
 const ENV_TOKEN = 'JIRA_API_TOKEN';
 const ENV_PROJECT = 'JIRA_PROJECT';
 const ENV_LABEL = 'JIRA_LABEL';
+const ENV_CREATE = 'JIRA_CREATE';
+const ENV_TYPE = 'JIRA_ISSUE_TYPE';
 const LABEL = 'ravenseat-import';
 export const REQUEST_MS = 10_000;
 const COMMAND_MS = 30_000;
@@ -43,7 +48,7 @@ const OVERLAP_MIN = 5; // Jira's search can lag behind by minutes
 const PAGE = 100;
 const IMPORT_MAX = 10; // issues per look
 const COMMANDS_MAX = 40; // per minute: Ravenseat pauses a plugin at more than 60
-const TRIES = 5;
+export const TRIES = 5;
 const TITLE_MAX = 160;
 const TELL_MAX = 40; // lines for the user per look: Ravenseat reads at most 100 lines of a run
 
@@ -113,7 +118,7 @@ export function configFrom(env = process.env) {
   if (!/^[\p{L}\p{N}_.:/-]{1,100}$/u.test(label)) return { skip: `${ENV_LABEL} may only have letters, digits and _ . : / -, so nothing was read or sent` };
   const auth = `Basic ${Buffer.from(`${get(ENV_EMAIL)}:${get(ENV_TOKEN)}`, 'utf8').toString('base64')}`;
   const login = createHash('sha256').update(`${base} ${auth}`).digest('hex').slice(0, 12); // to know another login, never the token
-  return { base, site: base.slice('https://'.length), auth, email: get(ENV_EMAIL), secret: get(ENV_TOKEN), login, project, label };
+  return { base, site: base.slice('https://'.length), auth, email: get(ENV_EMAIL), secret: get(ENV_TOKEN), login, project, label, type: clean(get(ENV_TYPE), 60) || 'Task' };
 }
 
 /** Is this the address people open Jira at? The other form is for programs only. base: of baseUrl. */
@@ -122,7 +127,7 @@ const isSite = (base) => base.endsWith('.atlassian.net');
 // ---- the files ----
 
 /** A JSON file: its object, `none` when it is not there, or null when it is damaged. Throws when it cannot be read. */
-function readJson(file, none, good) {
+export function readJson(file, none, good) {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
@@ -131,7 +136,7 @@ function readJson(file, none, good) {
     throw new Quiet(`${path.basename(file)} cannot be read (${e?.code ?? 'error'})`, { stop: true });
   }
   try {
-    const o = JSON.parse(text);
+    const o = JSON.parse(text.replace(/^\uFEFF/, ''));
     return isMap(o) && good(o) ? o : null;
   } catch {
     return null;
@@ -168,7 +173,7 @@ async function writeJson(file, o) {
 const linkFile = (dir) => path.join(path.dirname(dir), NAME, `${NAME}.json`);
 
 /** The link file's object: with no links when it is not there, null when it is damaged. */
-export const readLinks = (dir) => readJson(linkFile(dir), { links: {} }, (o) => isMap(o.links) && Object.values(o.links).every(isMap) && (o.page === undefined || isMap(o.page)));
+export const readLinks = (dir) => readJson(linkFile(dir), { links: {} }, (o) => isMap(o.links) && Object.values(o.links).every(isMap) && (o.page === undefined || isMap(o.page)) && (o.make === undefined || (isMap(o.make) && Object.values(o.make).every(isMap))));
 
 /** What to do when the links are those of another address, or null: the numbers Jira gives its issues are its own per site. */
 export function otherSite(data, cfg) {
@@ -181,10 +186,15 @@ export function otherSite(data, cfg) {
   );
 }
 
-/** The keys of the issues the sample jira-sync holds. */
-export function syncedIssues(dir) {
+/** The link file of the older sample jira-sync, or one without tasks. Only read. */
+export function readSync(dir) {
   const o = readJson(path.join(dir, 'jira-sync.json'), { tasks: {} }, (x) => isMap(x.tasks) && (x.waiting === undefined || isMap(x.waiting)));
   if (!o) throw new Quiet('jira-sync.json is damaged, so it is not known which issues are its own: nothing is imported or moved', { stop: true });
+  return o;
+}
+
+/** The keys of the issues jira-sync holds. o: readSync. */
+export function syncedIssues(o) {
   const named = Object.values(o.waiting ?? {}).map((w) => /\[([A-Z][A-Z0-9_]{0,9}-\d{1,9})\]/.exec(String(w?.title ?? ''))?.[1]);
   return new Set([...Object.values(o.tasks).map((l) => l?.issue), ...named].filter(Boolean));
 }
@@ -281,7 +291,7 @@ async function call(ctx, method, apiPath, body) {
 }
 
 /** A call whose HTTP 400 and 404 mean something else than for the others. */
-async function callOr(ctx, lines, ...args) {
+export async function callOr(ctx, lines, ...args) {
   try {
     return await call(ctx, ...args);
   } catch (e) {
@@ -313,7 +323,7 @@ export async function webAddress(ctx) {
   return web && isSite(web) ? web : null;
 }
 
-const KEY = /^[A-Z][A-Z0-9_]{1,9}-\d{1,9}$/;
+export const KEY = /^[A-Z][A-Z0-9_]{1,9}-\d{1,9}$/;
 
 /** The address of an issue, or null. web: webAddress. */
 export const addressOf = (key, web) => (web && KEY.test(key) ? `${web}/browse/${key}` : null);
@@ -430,6 +440,7 @@ async function move(id, link, ctx) {
       ctx.tell(`${link.issue} was not moved: from where it is, its workflow has no open step to a status of the category "${link.want}" (it has: ${seen})`);
     } else ctx.tell(`${link.issue} was not moved to the category "${link.want}": Jira shows no open step at all, so the account may lack the permission Transition issues`);
   }
+  if (link.commit) await commentMerge(id, link, ctx);
   settle(link);
 }
 
@@ -452,7 +463,7 @@ function askCli(env) {
 }
 
 /** The task, or the issue of the Issues page (jira:ENG-12), as `info --json` gives it. Null when there is none with this id. */
-async function taskOf(id, ctx) {
+export async function taskOf(id, ctx) {
   const r = await ctx.ask(['info', id, '--json']);
   if (r.code !== 0) {
     if (/unknown task/i.test(`${r.err}${r.out}`)) return null;
@@ -481,6 +492,7 @@ async function wantedOf(id, link, ctx) {
   }
   delete link.follows;
   delete link.declined;
+  delete link.commit;
   // A batch has no approval time of its own, so one on any task on the way counts. What was started was agreed on too.
   const agreed = (t) => Boolean(t?.approved || t?.started);
   let accepted = agreed(task);
@@ -494,10 +506,13 @@ async function wantedOf(id, link, ctx) {
     task = next;
     accepted ||= agreed(task);
   }
-  if (task?.status === 'cancelled' && !accepted) {
+  // An issue made for the task is the task's own, so it ends with it, also when that was only a proposal. One that a title named
+  // or jira-sync stored can be someone else's, so a cancelled task says nothing about it.
+  if (task?.status === 'cancelled' && (link.made ? link.made !== 'new' : !accepted)) {
     link.declined = true;
     return null;
   }
+  if (ctx.makes && link.made && link.sent !== 'done' && task?.status === 'done' && /^[0-9a-f]{7,64}$/i.test(task.merge_commit ?? '')) link.commit = task.merge_commit;
   return CATEGORIES[task?.status] ?? null;
 }
 
@@ -531,7 +546,7 @@ async function follow(ctx, place) {
   let failed = 0; // in a row
   for (const [id, link] of due) {
     if (ctx.left() <= 0) break;
-    if (ctx.synced.has(link.issue)) {
+    if (ctx.synced.has(link.issue) && !(ctx.makes && link.made)) {
       settle(link);
       continue;
     }
@@ -639,7 +654,7 @@ async function importNew(ctx, place) {
   if (place.all) await checkAccess(ctx);
   const issues = await readIssues(ctx, place.all ? null : place.since);
   const { links } = ctx.data;
-  const isNew = (n) => (!links[n.id] || links[n.id].pending) && !ctx.data.page?.[n.id] && categoryOf(n.fields?.status) !== 'done' && !ctx.synced.has(n.key) && !madeBySync(n);
+  const isNew = (n) => (!links[n.id] || links[n.id].pending) && !links[n.key] && !ctx.data.page?.[n.id] && categoryOf(n.fields?.status) !== 'done' && !ctx.synced.has(n.key) && !madeBySync(n);
   const open = issues.filter(isNew); // the one that waited longest first
   const gaveUp = (n) => links[n.id]?.gaveUp;
   const fresh = open.filter((n) => !gaveUp(n));
@@ -686,6 +701,32 @@ function placeOf(cursor, now) {
 
 // ---- one run ----
 
+/** Is JIRA_CREATE on? Only then does a task's title go out in a new issue. */
+const isOn = (env) => /^on$/i.test(String(env[ENV_CREATE] ?? '').trim());
+
+/**
+ * May this run make issues? Not while jira-sync is on: only one of them may, or a task gets two. Null when that is not known: a new
+ * task is then kept for later. The user is told once.
+ */
+function mayMake(ctx, root, env) {
+  const { data } = ctx;
+  let line = null;
+  let may = true;
+  try {
+    if (syncIsOn(root, env)) {
+      may = false;
+      line = `${ENV_CREATE} is on, but jira-sync is on too, so that one makes the issues and this plugin makes none. To change over: ravenseat plugins disable jira-sync`;
+    }
+  } catch (e) {
+    may = null;
+    line = reason(e);
+  }
+  if (line && data.why !== line) ctx.tell(line);
+  if (line) data.why = line;
+  else delete data.why;
+  return may;
+}
+
 /**
  * Handles one batch. An event run ends with 0 also when Jira is down: the change is in the link file, and batches that fail
  * would pause the plugin. A look that did not work ends with 1. One that only has lines for the user is a good one, with its cursor.
@@ -714,7 +755,11 @@ export async function main({
     say('stdin was not a ravenseat.events.v1 batch');
     return 1;
   }
-  const isLook = !batch.events.length;
+  const creates = isOn(env);
+  // With JIRA_CREATE off a new task is nothing to this plugin: as if the event did not come.
+  const events = batch.events.filter((e) => creates || e?.name !== 'task.created');
+  if (batch.events.length && !events.length) return 0;
+  const isLook = !events.length;
   const cfg = configFrom(env);
   if ('skip' in cfg) {
     say(cfg.skip);
@@ -758,12 +803,14 @@ export async function main({
     ctx.saved = JSON.stringify(ctx.data);
     const links = Object.values(ctx.data.links);
     const place = isLook ? placeOf(batch.poll?.cursor, now()) : null;
+    ctx.makes = creates && mayMake(ctx, path.resolve(dir, '..', '..'), env);
     // Once an hour, also for what changed while the plugin was off.
     if (isLook && place.all) for (const l of links) if (l.want || !(l.declined || ENDED.includes(l.sent))) l.check = true;
     if (!isLook) {
-      const changed = new Set(batch.events.filter((e) => e?.name === 'task.status-changed').map((e) => e.task));
+      const changed = new Set(events.filter((e) => e?.name === 'task.status-changed').map((e) => e.task));
       const mine = links.filter((l) => changed.has(l.task) || changed.has(l.follows));
-      if (!mine.length) return 0;
+      const isNew = ctx.makes !== false && noteNew(ctx.data, events);
+      if (!mine.length && !isNew) return 0;
       for (const l of mine) l.check = true;
     }
     if (!links.length && ctx.data.site !== cfg.site) {
@@ -774,8 +821,13 @@ export async function main({
     kept = true;
     const other = otherSite(ctx.data, cfg);
     if (other) throw new Quiet(other);
-    ctx.synced = syncedIssues(dir);
-    // The import first: it takes at most 30 of the commands, and many open tasks to look up could take them all.
+    const sync = readSync(dir);
+    ctx.synced = syncedIssues(sync);
+    if (ctx.makes) {
+      adopt(ctx.data, sync);
+      await makeIssues(ctx, place?.all);
+    }
+    // The import before the moves: it takes at most 30 of the commands, and many open tasks to look up could take them all.
     let works = true;
     if (isLook)
       try {
@@ -853,6 +905,7 @@ export async function check({ env = process.env, send = fetch, now = Date.now, o
       `The account may see the project${moves ? ' and move its issues' : ', but not move its issues (the permission Transition issues): they are imported, but do not follow their tasks'}`,
       ...(moves && !isSite(cfg.base) ? ['Jira does not say if the token has the scope write:jira-work: without it issues are imported, but do not follow their tasks'] : []),
       `Open issues with the label "${label}": ${new Set(nodes.map((n) => n?.id)).size}`,
+      ...(isOn(env) ? [`${ENV_CREATE} is on: a new task gets an issue of the type "${cfg.type}" in ${project}, with its id, title and class`] : []),
     ];
     for (const line of lines) out(hide(line));
     return 0;

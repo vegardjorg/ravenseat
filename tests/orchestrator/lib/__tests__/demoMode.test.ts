@@ -107,7 +107,7 @@ describe('the allow-list (lib/demoMode.js refusal)', () => {
   it('refuses the cloud package and bundles, and writes into the project files', () => {
     expect(no('GET', '/api/cloudPackage').refused).toBe('start');
     expect(no('GET', '/api/cloud-bundles').refused).toBe('start');
-    for (const route of ['/api/plan-new', '/api/plan-source', '/api/lawyerPackage', '/api/plan-capture', '/api/plan-proposal'])
+    for (const route of ['/api/plan-new', '/api/plan-source', '/api/plan-capture', '/api/plan-proposal'])
       expect(no('POST', route).refused).toBe('project');
     // "Keep as design choice" writes a draft into the project catalog.
     expect(no('POST', '/api/action', { type: 'resolve', sp: 'Q-TRIAL', keep: true }).refused).toBe('project');

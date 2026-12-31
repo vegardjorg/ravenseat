@@ -8,7 +8,7 @@
 // with a Permission prompts group in force, an override its allow rules cover still asks, unless it carries the owner's
 // latest chat line in --owner-said (one pass per message and call; CRITICAL never passes). dontAsk and bypassPermissions
 // deny instead. Why and limits: plugin/docs/queue/limits-and-safety.md ("The main session's overrides ask you").
-// Pure except the readers that name a file (never throw) and spendOwnerLine. Tests: lib/__tests__/approvalAsk.test.ts,
+// Pure except the readers that name a file (never throw) and the owner-line spends. Tests: lib/__tests__/approvalAsk.test.ts,
 // __tests__/redteam/approvalAsk.test.ts.
 // =============================================================
 // SPLIT-APPROVAL-1: the code lives in lib/approval/*.js by concern; this file only re-exports, so every caller and
@@ -57,9 +57,6 @@ module.exports = {
   ownerSaidSplit: OwnerSaid.ownerSaidSplit,
   cliValues: Calls.cliValues,
   ownerSaidEntry: Spend.ownerSaidEntry,
-  ownerLineOf: Transcript.ownerLineOf,
-  ownerLineOfTranscript: Transcript.ownerLineOfTranscript,
-  ownerAnswerOf: Transcript.ownerAnswerOf,
   ownerAnswerOfTranscript: Transcript.ownerAnswerOfTranscript,
   assentMode: Assent.assentMode,
   lineNamesCall: OwnerLine.lineNamesCall,
@@ -73,18 +70,14 @@ module.exports = {
   questionPart: Assent.questionPart,
   ASSENT_KEEP_MS: Assent.ASSENT_KEEP_MS,
   SPENT_DIR: Spend.SPENT_DIR,
-  spendOwnerLine: Spend.spendOwnerLine,
   ownerAnswerOptions: Spend.ownerAnswerOptions,
   closeChatAsks: Spend.closeChatAsks,
   holdOwnerSpend: Spend.holdOwnerSpend,
-  releaseOwnerSpend: Spend.releaseOwnerSpend,
   ownerRecordWriteFinding: Spend.ownerRecordWriteFinding,
   ownerRecordShellFinding: ShellWrites.ownerRecordShellFinding,
-  ASK_MODES: Setup.ASK_MODES,
   DENY_MODES: Setup.DENY_MODES,
   setupOf: Setup.setupOf,
   queueWorkOn: Setup.queueWorkOn,
-  queueWorkInFolder: Setup.queueWorkInFolder,
   writtenGroupsOf: Setup.writtenGroupsOf,
   forMode: AwayBridge.forMode,
   awayDeny: AwayBridge.awayDeny,

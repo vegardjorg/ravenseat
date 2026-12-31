@@ -18,7 +18,6 @@
 //                checkpoints, tests }); only `true` turns a group on, so a missing or odd value gives nothing
 //     gates      { quick: [], full: [] } from queue.config.json (or one array of commands)
 //   GROUPS       the fixed rule words per group (read only)
-//   GROUP_ASKS   ask rules a group writes besides its allows (gitLocal: the fetch forms that run a program)
 //   FORBIDDEN    command starts that never become an allow, whatever a group or a gate command says
 //   safeAllow(rule)   true when an allow rule clears FORBIDDEN and lib/broadPermissions.js findBroad
 //
@@ -113,11 +112,6 @@ const GROUPS = Object.freeze({
   queueWork: QUEUE_WORK,
   gitLocal: GIT_LOCAL,
   checkpoints: CHECKPOINTS,
-});
-
-/** Ask rules a group writes besides its allows (keyed like GROUPS; checkpoints is all asks and lives in GROUPS). */
-const GROUP_ASKS = Object.freeze({
-  gitLocal: GIT_LOCAL_ASK,
 });
 
 /**
@@ -293,4 +287,4 @@ function rulesFor({ switches, projectRoot, worktreeRoots, dataFolder, gates } = 
   return { allow: sorted(allow.filter(safeAllow)), ask: sorted(ask), additionalDirectories: sorted(additionalDirectories) };
 }
 
-module.exports = { rulesFor, safeAllow, GROUPS, GROUP_ASKS, FORBIDDEN };
+module.exports = { rulesFor, safeAllow, GROUPS, FORBIDDEN };

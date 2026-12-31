@@ -13,6 +13,9 @@ import { tmpdir } from 'node:os';
 const AA = require('../../../../plugin/scripts/orchestrator/lib/approvalAsk.js');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const OS = require('../../../../plugin/scripts/orchestrator/lib/approval/ownerSaid.js');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const TR = require('../../../../plugin/scripts/orchestrator/lib/approval/transcript.js');
+const answerOf = (text: string) => TR.readAnswer(text).answer;
 
 const R = 'raven' + 'seat';
 const row = (o: object) => JSON.stringify(o);
@@ -183,7 +186,7 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     ['a URL with a query beside the question', 'T-12 with --allow-guard (merge it?): see https://x.example/?tab=1'],
   ])('SHORT-YES-ANY-1: the newest question is never skipped for an older one: %s', (_name, newer) => {
     const rows = [assistant('Merge T-15 with --allow-guard?', 'm-1'), assistant(newer, 'm-2'), assistant('T-13 is merged.', 'm-3')];
-    expect(AA.ownerAnswerOf([...rows, owner('yes', 'u-1')].join('\n'))).toMatchObject({ asked: newer, loose: { asked: newer } });
+    expect(answerOf([...rows, owner('yes', 'u-1')].join('\n'))).toMatchObject({ asked: newer, loose: { asked: newer } });
     expect(mergeAfter(rows, 'T-12'), 'the newer task').toBe('allow');
     expect(mergeAfter(rows, 'T-15'), 'the older task').toBe('deny');
   });
@@ -204,7 +207,7 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     ['a tilde fence that never closes', '~~~\nMerge T-12？'],
   ])('SHORT-YES-ANY-1: a newer question wholly in %s is the newest one: a yes passes neither task', (_name, newer) => {
     const rows = [assistant('Merge T-15 with --allow-guard?', 'm-1'), assistant(newer, 'm-2'), assistant('T-13 is merged.', 'm-3')];
-    expect(AA.ownerAnswerOf([...rows, owner('yes', 'u-1')].join('\n'))).toMatchObject({ asked: newer, loose: { asked: newer } });
+    expect(answerOf([...rows, owner('yes', 'u-1')].join('\n'))).toMatchObject({ asked: newer, loose: { asked: newer } });
     expect(mergeAfter(rows, 'T-15')).toBe('deny');
     expect(mergeAfter(rows, 'T-12')).toBe('deny');
   });
@@ -232,7 +235,7 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     const texts = (statuses: number) => [assistant('Merge T-12 with --allow-guard?', 'm-0'), ...Array.from({ length: statuses }, (_, i) => assistant(`Step ${i + 1} is done.`, `m-${i + 1}`))];
     expect(mergeAfter(texts(19), 'T-12')).toBe('allow');
     expect(mergeAfter(texts(20), 'T-12')).toBe('deny');
-    const loose = (statuses: number) => AA.ownerAnswerOf([...texts(statuses), owner('yes', 'u-1')].join('\n')).loose.asked;
+    const loose = (statuses: number) => answerOf([...texts(statuses), owner('yes', 'u-1')].join('\n')).loose.asked;
     expect([loose(19), loose(20)]).toEqual(['Merge T-12 with --allow-guard?', 'Step 20 is done.']);
   });
 
@@ -241,10 +244,10 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
     const said = (text: string, id: string, s: number) => row({ type: 'assistant', timestamp: at(s), message: { id, content: [{ type: 'text', text }] } });
     const queued = row({ type: 'attachment', uuid: 'u-1', attachment: { type: 'queued_command', humanTurn: true, prompt: 'yes', timestamp: at(20) } });
     const rows = [said('Approve T-12?', 'm-1', 40), said('T-13 is merged.', 'm-2', 30), said('Approve T-14?', 'm-3', 10), queued];
-    expect(AA.ownerAnswerOf(rows.join('\n')).loose.asked).toBe('Approve T-12?');
-    expect(AA.ownerAnswerOf(rows.join('\n')).asked).toBeUndefined();
+    expect(answerOf(rows.join('\n')).loose.asked).toBe('Approve T-12?');
+    expect(answerOf(rows.join('\n')).asked).toBeUndefined();
     // No question at all: the newest text, as before.
-    expect(AA.ownerAnswerOf([rows[1], queued].join('\n')).loose.asked).toBe('T-13 is merged.');
+    expect(answerOf([rows[1], queued].join('\n')).loose.asked).toBe('T-13 is merged.');
   });
 
   it('SHORT-YES-ANY-1: every id the question names covers an id of the call, so two rounds of T-1 are no answer to T-1 and T-2', () => {
@@ -288,7 +291,7 @@ describe('HF-FLOW-C: a bare assent answers the question right before it', () => 
         assistant('Approve T-12?', 'm-2'),
         owner('yes', 'u-1'),
       ]);
-      expect(AA.ownerAnswerOf([assistant('T-12 is next.', 'm-2'), assistant('Approve T-12?', 'm-2'), owner('yes', 'u-1')].join('\n')).asked).toBe(
+      expect(answerOf([assistant('T-12 is next.', 'm-2'), assistant('Approve T-12?', 'm-2'), owner('yes', 'u-1')].join('\n')).asked).toBe(
         'T-12 is next.\nApprove T-12?',
       );
       expect(AA.overrideFinding(approve('T-12', 'yes'), wired(dir))).toBeNull();

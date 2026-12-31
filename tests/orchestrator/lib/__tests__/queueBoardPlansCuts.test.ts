@@ -7,9 +7,8 @@
 // -2026-12-17.md section 1.5).
 //
 // What the tests prove, with the real board scripts (plans/*.js) drawn in jsdom on a payload from V.plansData:
-//   - with plans.legal and plans.launch off, Plans shows no Legal tab (room or detail panel), no Legal resolution or
-//     Before prod filter (Filter menu, quick filters, document shortcuts) and no legal or health-law text (art. 9,
-//     DPIA, the legal points on the plan page); with them on, the Legal tab is back,
+//   - Plans shows no Legal tab (room or detail panel), no Legal resolution or Before prod filter and no legal or
+//     health-law text (art. 9, DPIA) for a plan with saved legal points, and an old link to those pages falls back,
 //   - Plans has no Decisions tab of its own (an old surface=decision link falls back), and the owner questions link to
 //     the app's Decisions room,
 //   - 1 to 4 on Plan entries never change a priority at once: they do what they do on the Roadmap (an Inbox
@@ -29,7 +28,7 @@ type Any = any;
 /* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any */
 
 const CLIENT = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue-board');
-const SCRIPTS = ['documents', 'map', 'structure', 'read', 'legal', 'overview', 'work', 'roadmap', 'filter', 'capture', 'triage', 'cleanup', 'issues', 'plans'].map(
+const SCRIPTS = ['map', 'structure', 'read', 'overview', 'work', 'roadmap', 'filter', 'capture', 'triage', 'cleanup', 'issues', 'plans'].map(
   (n) => [n, fs.readFileSync(path.join(CLIENT, 'plans', `${n}.js`), 'utf8')] as const,
 );
 
@@ -129,7 +128,7 @@ function boardWrite(t: Any = { key: 'fake-key', stale: null }) {
 }
 
 /** Loads the Plans room at `search`with the given module switches, and waits until the register is drawn. */
-async function room(search: string, on: Record<string, boolean>, payload: Any = PAYLOAD) {
+async function room(search: string, on: Record<string, boolean> = {}, payload: Any = PAYLOAD) {
   flags = on;
   posts = [];
   dropListeners();
@@ -169,16 +168,15 @@ async function room(search: string, on: Record<string, boolean>, payload: Any = 
   return r;
 }
 
-const OFF = { 'plans.legal': false, 'plans.launch': false };
 const buttons = (r: HTMLElement) => [...r.querySelectorAll('button, summary')].map((b) => (b.textContent ?? '').trim());
 
 beforeEach(() => {
   vi.useRealTimers();
 });
 
-describe('1. plans.legal and plans.launch off: no legal or launch surface, filter or text', () => {
+describe('1. no legal or launch surface, filter or text, also with legal points saved on a plan', () => {
   it('Plan entries with a plan open: no Legal tab, no Decisions tab, no legal text', async () => {
-    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH&tab=legal', OFF);
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH&tab=legal');
     expect(r.querySelector('.plans-detail')).not.toBeNull();
     const roomTabs = [...r.querySelectorAll('.plans-surfaces [role="tab"]')].map((b) => b.textContent ?? '');
     expect(roomTabs.some((t) => /^Legal|^Launch|^Decisions/.test(t))).toBe(false);
@@ -192,7 +190,7 @@ describe('1. plans.legal and plans.launch off: no legal or launch surface, filte
   });
 
   it('the Filter menu has no Legal resolution and no Before prod (quick filter or Now category)', async () => {
-    const r = await room('?room=plans&surface=entries', OFF);
+    const r = await room('?room=plans&surface=entries');
     const filter = [...r.querySelectorAll('button')].find((b) => /^Filter/.test(b.textContent ?? '')) as HTMLButtonElement;
     expect(filter).toBeTruthy();
     filter.click();
@@ -200,31 +198,16 @@ describe('1. plans.legal and plans.launch off: no legal or launch surface, filte
     expect(menu).not.toBeNull();
     expect(menu.textContent).toContain('Waiting on');
     expect(menu.textContent).not.toMatch(/Legal resolution|Before prod|before prod/i);
-    // the switch is the only difference: with the modules on, both are back
-    const on = await room('?room=plans&surface=entries', { 'plans.legal': true, 'plans.launch': true });
-    ([...on.querySelectorAll('button')].find((b) => /^Filter/.test(b.textContent ?? '')) as HTMLButtonElement).click();
-    expect(on.querySelector('.plans-filter-menu')?.textContent).toMatch(/Legal resolution/);
-    expect(on.querySelector('.plans-filter-menu')?.textContent).toMatch(/Before prod/);
   });
 
-  it('the plan page has no legal points, and the document shortcuts drop To lawyer and Before prod', async () => {
-    const page = await room('?room=plans&surface=roadmap&entry=PL-HEALTH', OFF);
+  it('the plan page has no legal points', async () => {
+    const page = await room('?room=plans&surface=roadmap&entry=PL-HEALTH');
     expect(page.querySelector('.plans-page')).not.toBeNull();
     expect({ hit: (page.textContent ?? '').match(/.{0,80}(art\. 9|DPIA|legal point|J-ART9).{0,40}/i)?.[0] }).toEqual({ hit: undefined });
-    const W = window as Any;
-    const featureOn = (n: string) => OFF[n as keyof typeof OFF] ?? true;
-    expect(W.QueuePlanFilter.quickFilters(featureOn).map((q: Any) => q.id)).not.toContain('for-prod');
-    expect(W.QueuePlanFilter.quickFilters(() => true).map((q: Any) => q.id)).toContain('for-prod');
-    expect(W.QueuePlanFilter.optionShown('waiting', 'lawyer', featureOn)).toBe(false);
-    expect(W.QueuePlanFilter.optionShown('cat', 'for-prod', featureOn)).toBe(false);
-    expect(W.QueuePlanFilter.optionShown('waiting', 'owner', featureOn)).toBe(true);
-    const docs = fs.readFileSync(path.join(CLIENT, 'plans', 'documents.js'), 'utf8');
-    expect(docs).toMatch(/name: 'To lawyer'[^\n]*feature: 'plans\.legal'/);
-    expect(docs).toMatch(/name: 'Before prod'[^\n]*feature: 'plans\.launch'/);
   });
 
-  it('a visible Now plan with the before prod category: no "before prod" label anywhere with plans.launch off', async () => {
-    const r = await room('?room=plans&surface=entries&entry=PL-NOW', OFF);
+  it('a visible Now plan with the before prod category: no "before prod" label anywhere', async () => {
+    const r = await room('?room=plans&surface=entries&entry=PL-NOW');
     const row = r.querySelector('.plans-middle .plans-entry[data-entry="PL-NOW"]') as HTMLElement;
     expect(row).not.toBeNull();
     expect(row.querySelector('.plans-pri > span:last-child')?.textContent).toBe('Now');
@@ -232,13 +215,10 @@ describe('1. plans.legal and plans.launch off: no legal or launch surface, filte
     // the Spec / Docs tab has no second Add to queue (the one primary button sits above the tabs)
     (r.querySelector('#plans-tab-doc') as HTMLButtonElement).click();
     expect([...r.querySelectorAll('.plans-detail button')].filter((b) => b.textContent === 'Add to queue').length).toBe(1);
-    // with plans.launch on the category is named again
-    const on = await room('?room=plans&surface=entries&entry=PL-NOW', { 'plans.legal': true, 'plans.launch': true });
-    expect(on.querySelector('.plans-middle .plans-entry[data-entry="PL-NOW"] .plans-pri > span:last-child')?.textContent).toBe('Now · before prod');
   });
 
-  it('the Priority map has no "Now: before prod" column with plans.launch off; its plan sits under Now: important', async () => {
-    const r = await room('?room=plans&surface=entries&show=map', OFF);
+  it('the Priority map has no "Now: before prod" column; its plan sits under Now: important', async () => {
+    const r = await room('?room=plans&surface=entries&show=map');
     const table = r.querySelector('table.map') as HTMLTableElement;
     expect(table).not.toBeNull();
     const heads = [...table.querySelectorAll('thead th')].map((x) => (x.textContent ?? '').replace(/\d+$/, ''));
@@ -247,83 +227,38 @@ describe('1. plans.legal and plans.launch off: no legal or launch surface, filte
     expect(table.querySelector('[data-column="now-for-prod"]')).toBeNull();
     expect(table.querySelector('[data-column="now-important"]')?.textContent).toContain('PL-NOW');
     expect(table.textContent).not.toMatch(/before prod/i);
-    const on = await room('?room=plans&surface=entries&show=map', { 'plans.legal': true, 'plans.launch': true });
-    expect(on.querySelector('table.map thead')?.textContent).toMatch(/Now: before prod/);
-  });
-
-  it('with plans.legal on the Legal tab and the row mark are back', async () => {
-    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH&tab=legal', { 'plans.legal': true, 'plans.launch': true });
-    const detailTabs = [...r.querySelectorAll('.plans-tabs [role="tab"]')].map((b) => (b.textContent ?? '').replace(/\d+$/, ''));
-    expect(detailTabs).toContain('Legal');
-    expect(detailTabs).not.toContain('Decisions');
-    expect(r.querySelector('.plans-tabs [aria-selected="true"]')?.id).toBe('plans-tab-legal');
-    expect(r.textContent).toMatch(/art\. 9 data/);
   });
 });
 
 describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing everywhere', () => {
-  it('surface=decision falls back, and no Decisions tab even with every module on', async () => {
-    const r = await room('?room=plans&surface=decision', { 'plans.legal': true, 'plans.launch': true });
+  it('surface=decision falls back, and no Decisions tab', async () => {
+    const r = await room('?room=plans&surface=decision');
     const roomTabs = [...r.querySelectorAll('.plans-surfaces [role="tab"]')].map((b) => b.textContent ?? '');
+    expect(roomTabs.length).toBeGreaterThan(0);
     expect(roomTabs.some((t) => /^Decisions/.test(t))).toBe(false);
-    expect(roomTabs.some((t) => /^Legal/.test(t))).toBe(true);
-    expect(r.querySelector('.jb-row, [aria-label*="Decisions" i].plans-surface')).toBeNull();
+    expect(r.querySelector('[aria-label*="Decisions" i].plans-surface')).toBeNull();
   });
 
   it('an old link with surface=decision, a question id and decision filters opens the overview, and drops those words', async () => {
-    const on = { 'plans.legal': true, 'plans.launch': true };
     const old = '?room=plans&surface=decision&sp=SP-1&bst=answered&bty=owner-task&bfr=overdue,30&bbl=many&bmod=core&bq=export';
     const decisions = { ...(PAYLOAD.decisions ?? {}), openOnes: [{ id: 'SP-1', text: 'Which export?', entries: ['PL-HEALTH'] }] };
-    const r = await room(old, on, { ...PAYLOAD, decisions });
+    const r = await room(old, {}, { ...PAYLOAD, decisions });
     expect(r.querySelector('.plans-overview')).not.toBeNull();
     expect(r.querySelector('[data-focus="answer:owner:SP-1"]')).not.toBeNull();
-    expect(r.querySelector('.jb-grid, .plans-detail')).toBeNull();
+    expect(r.querySelector('.plans-detail')).toBeNull();
     expect(V.writeUrl(V.readUrl(old))).toBe('?room=plans&surface=decision');
   });
 
-  it('Legal and Launch with every module on: the rows, filters, chips and details', async () => {
-    const on = { 'plans.legal': true, 'plans.launch': true };
-    const point = (id: string, status: string, blocks: string) => ({ id, question: `Question ${id}?`, status, blocks });
-    const points = [point('J-OPEN', 'open', 'prod'), point('J-LAW', 'to-lawyer', 'nothing'), point('J-DONE', 'resolved', 'prod')];
-    const [health, now] = REGISTER.entries as Any[];
-    const register = { ...REGISTER, entries: [health, { ...now, legal: { ...health.legal, points } }] };
-    const payload = { ...V.plansData(register, { tasks: [], projects: {} }, { now: new Date('2026-12-17T10:00:00Z') }), exists: true };
-    const rows = (r: HTMLElement) => [...r.querySelectorAll('.jb-row .plans-entry-id')].map((x) => x.textContent);
-
-    const all = await room('?room=plans&surface=jur&jur=J-LAW', on, payload);
-    expect(rows(all)).toEqual(['J-ART9', 'J-OPEN', 'J-LAW']);
-    expect([...all.querySelectorAll('.jb-group .plans-group-title')].map((x) => x.textContent)).toEqual(['Open', 'To lawyer']);
-    expect([...all.querySelectorAll('.plans-facet-title')].map((x) => x.textContent)).toEqual(['Status (3)', 'Blocks (2)', 'Area (1)']);
-    expect(all.querySelector('.plans-match')?.textContent).toBe('3 of 4 legal points');
-    expect(all.querySelector('.plans-detail-title')?.textContent).toBe('Question J-LAW?');
-    expect(all.querySelector('.jb-row.selected .plans-entry-id')?.textContent).toBe('J-LAW');
-    expect(all.querySelector('.jb-package button')?.textContent).toBe('Preview lawyer package');
-
-    const picked = await room('?room=plans&surface=jur&jst=resolved,open&jbl=prod&jq=j-', on, payload);
-    expect(rows(picked)).toEqual(['J-ART9', 'J-OPEN', 'J-DONE']);
-    expect([...picked.querySelectorAll('.plans-chip')].map((x) => x.firstChild?.textContent)).toEqual([
-      'Status: Resolved',
-      'Status: Open',
-      'Blocks: Prod',
-      'Search: j-',
-    ]);
-    (picked.querySelector('[data-focus="jur-reset"]') as HTMLButtonElement).click();
-    expect(rows(picked)).toEqual(['J-ART9', 'J-OPEN', 'J-LAW']);
-    expect(location.search).toBe('?room=plans&surface=jur');
-
-    const launch = await room('?room=plans&surface=launch', on, payload);
-    expect([...launch.querySelectorAll('.jb-launch-del h3')].map((x) => x.textContent)).toEqual([
-      'Entries before prod (1)',
-      'Legal points that block prod (2)',
-      'Owner tasks (0)',
-      'Owner questions on entries before prod (0)',
-      'Documents before prod that need something done (0)',
-    ]);
-    expect(launch.querySelector('[data-focus="launch-legal:J-OPEN"]')?.textContent).toBe('J-OPEN Question J-OPEN?');
+  it('an old link to Documents, Legal or Launch opens the overview', async () => {
+    for (const old of ['surface=doc&doc=DOC-TERMS&dgr=privacy', 'surface=jur&jur=J-ART9&jst=open', 'surface=launch']) {
+      const r = await room(`?room=plans&${old}`);
+      expect(r.querySelector('.plans-overview'), old).not.toBeNull();
+      expect(r.textContent, old).not.toMatch(/J-ART9|DOC-TERMS|art\. 9/);
+    }
   });
 
   it('the open owner questions link to the Decisions room', async () => {
-    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH', OFF);
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH');
     // the payload has no open owner questions, so no link; the link opens the board's Decisions tab
     expect(r.querySelector('.plans-decisions-link')).toBeNull();
     const plans = fs.readFileSync(path.join(CLIENT, 'plans', 'plans.js'), 'utf8');
@@ -332,7 +267,7 @@ describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing every
   });
 
   it('2 on a Plan entries row changes no priority and posts nothing', async () => {
-    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH', OFF);
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH');
     // the open entry is the row the keys act on (work.js keyPress: the focused row, else the selected entry)
     expect(r.querySelector('.plans-detail')).not.toBeNull();
     for (const key of ['1', '2', '3', '4']) document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
@@ -342,7 +277,7 @@ describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing every
   });
 
   it('1 to 4 on Plan entries never reach the Inbox triage (no proposal block is drawn there), and the help says so', async () => {
-    const r = await room('?room=plans&surface=entries&entry=PL-NOW', OFF);
+    const r = await room('?room=plans&surface=entries&entry=PL-NOW');
     const triage = (window as Any).QueuePlanTriage;
     const seen: string[] = [];
     const key = triage?.key;
@@ -359,7 +294,7 @@ describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing every
 
   it('an owner question under Waiting on you opens the Decisions room, not a Plans tab', async () => {
     const decisions = { ...(PAYLOAD.decisions ?? {}), openOnes: [{ id: 'SP-1', text: 'Which export?', entries: ['PL-HEALTH'] }] };
-    const r = await room('?room=plans&surface=overview', OFF, { ...PAYLOAD, decisions });
+    const r = await room('?room=plans&surface=overview', {},{ ...PAYLOAD, decisions });
     let opened = 0;
     document.getElementById('show-decisions')!.addEventListener('click', () => (opened += 1));
     const answer = r.querySelector('[data-focus="answer:owner:SP-1"]') as HTMLButtonElement;
@@ -368,7 +303,7 @@ describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing every
     answer.click();
     expect(opened).toBe(1);
     // with it, the room opens on the question's card (decide.js card key decide:<id>)
-    const again = await room('?room=plans&surface=overview', OFF, { ...PAYLOAD, decisions });
+    const again = await room('?room=plans&surface=overview', {},{ ...PAYLOAD, decisions });
     const keys: unknown[] = [];
     (window as Any).openDecisions = (key: unknown) => keys.push(key);
     (again.querySelector('[data-focus="answer:owner:SP-1"]') as HTMLButtonElement).click();
@@ -381,7 +316,7 @@ describe('2. no Decisions tab of its own; 1 to 4 do the same kind of thing every
 
 describe('3. one primary Add to queue on a plan page, opening the existing dialog', () => {
   it('the plan page has exactly one Add to queue, filled, and it opens the Add to queue dialog', async () => {
-    const r = await room('?room=plans&surface=roadmap&entry=PL-NOW', OFF);
+    const r = await room('?room=plans&surface=roadmap&entry=PL-NOW');
     const page = r.querySelector('.plans-page') as HTMLElement;
     expect(page).not.toBeNull();
     const adds = [...page.querySelectorAll('button')].filter((b) => b.textContent === 'Add to queue');
@@ -399,7 +334,7 @@ describe('3. one primary Add to queue on a plan page, opening the existing dialo
   });
 
   it('the detail panel: Add to queue is the one primary action; the Claude prompt is under More', async () => {
-    const r = await room('?room=plans&surface=entries&entry=PL-NOW', OFF);
+    const r = await room('?room=plans&surface=entries&entry=PL-NOW');
     const actions = r.querySelector('.plans-actions') as HTMLElement;
     expect([...actions.querySelectorAll('.button-filled')].map((b) => b.textContent)).toEqual(['Add to queue']);
     const more = actions.querySelector('details') as HTMLDetailsElement;
@@ -412,7 +347,7 @@ describe('3. one primary Add to queue on a plan page, opening the existing dialo
 
 describe('clutter and plain words', () => {
   it('no per-row Copy, no permanent Unregistered line, Tools holds the secondary tools', async () => {
-    const r = await room('?room=plans&surface=entries', OFF);
+    const r = await room('?room=plans&surface=entries');
     expect(r.querySelector('.plans-middle')).not.toBeNull();
     expect(r.querySelectorAll('.plans-middle .plans-copy').length).toBe(0);
     expect(r.textContent).not.toContain('Unregistered: none');
@@ -425,7 +360,7 @@ describe('clutter and plain words', () => {
   });
 
   it('Issues is under Tools while no source is on, and a tab with the new count while one is; Decisions can open it', async () => {
-    const r = await room('?room=plans&surface=entries', OFF);
+    const r = await room('?room=plans&surface=entries');
     const tabs = () => [...r.querySelectorAll('.plans-surfaces [role="tab"]')].map((b) => b.textContent);
     expect(tabs()).not.toContain('Issues');
     const item = { id: 'github:1', source: 'github', key: '1', title: '<b>Crash</b>', url: 'https://github.com/a/b/issues/1', state: 'new', check: null, assess: null };
@@ -451,7 +386,7 @@ describe('clutter and plain words', () => {
   });
 
   it('Clean up plans: Select all and Unselect group keep the focus on their own button (WEEKEND-REVIEW-1)', async () => {
-    const r = await room('?room=plans&surface=entries', OFF);
+    const r = await room('?room=plans&surface=entries');
     const rows = ['PL-HEALTH', 'PL-NOW'].flatMap((id) => [{ id, title: id, verdict: 'stale', label: 'stale?', evidence: 'old' }]);
     const extra = ['PL-X', 'PL-Y'].map((id) => ({ id, title: id, verdict: 'dead-path', label: 'source missing', evidence: 'gone' }));
     (globalThis as Any).fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true, rows: [...rows, ...extra] }) }));
@@ -468,18 +403,17 @@ describe('clutter and plain words', () => {
   });
 
   it('the deadline band is a closed pill by default', async () => {
-    const r = await room('?room=plans&surface=entries', OFF);
+    const r = await room('?room=plans&surface=entries');
     const band = r.querySelector('.deadlineBand') as HTMLDetailsElement;
     expect(band).not.toBeNull();
     expect(band.open).toBe(false);
   });
 
   it('Needs decision, Spec / Docs, Check before adding to the queue, Recently changed, Change n', async () => {
-    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH', OFF);
+    const r = await room('?room=plans&surface=entries&entry=PL-HEALTH');
     expect(r.querySelector('.plans-detail .plans-pri')?.textContent).toContain('Needs decision');
     const all = SCRIPTS.map(([, src]) => src).join('\n');
     expect(all).not.toMatch(/Check before packing|Recent changed|'Depended on by'|`nr\. /);
-    expect(fs.readFileSync(path.join(CLIENT, 'plans', 'documents.js'), 'utf8')).toMatch(/'Depends on',\s*h\.list\(\s*x\.depends_on_docs/);
   });
 });
 
@@ -522,7 +456,7 @@ describe('the Inbox beside the Roadmap (WEEKEND-REVIEW-1)', () => {
   const focused = () => (document.activeElement as HTMLElement | null)?.dataset?.focus;
 
   it('Drop on a row moves focus to the next title, on the last row to the one before, and on an emptied list to its heading', async () => {
-    const r = await room('?room=plans&surface=inbox', OFF, payloadOf([A, B, C]));
+    const r = await room('?room=plans&surface=inbox', {},payloadOf([A, B, C]));
     const ids = () => [...r.querySelectorAll('[data-inbox-entry]')].map((x) => x.getAttribute('data-inbox-entry'));
     expect(ids()).toEqual(['PL-IN-A', 'PL-IN-B', 'PL-IN-C']);
     answerWith([A, C]);
@@ -539,7 +473,7 @@ describe('the Inbox beside the Roadmap (WEEKEND-REVIEW-1)', () => {
   });
 
   it('a bulk Drop moves focus to the first row left after the dropped ones', async () => {
-    const r = await room('?room=plans&surface=inbox', OFF, payloadOf([A, B, C]));
+    const r = await room('?room=plans&surface=inbox', {},payloadOf([A, B, C]));
     for (const id of ['PL-IN-A', 'PL-IN-B']) (r.querySelector(`[data-focus="inbox-check:${id}"]`) as HTMLInputElement).click();
     answerWith([C]);
     byText(r, /^Drop selected \(2\)$/)!.click();
@@ -551,7 +485,7 @@ describe('the Inbox beside the Roadmap (WEEKEND-REVIEW-1)', () => {
     const own = { ...REGISTER.entries[1], title: 'Release export' };
     // found by its source path on the Roadmap, but the Inbox search does not read sources
     const bySource = plan('PL-IN-D', 'Delta', { sources: [{ path: 'docs/export.md', role: 'plan' }] });
-    const r = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([own, A, B, C, bySource]));
+    const r = await room('?room=plans&surface=roadmap&q=export', {},payloadOf([own, A, B, C, bySource]));
     expect(r.querySelector('.roadmap-body')?.textContent).toContain('Release export');
     const more = byText(r, /more in Inbox$/)!;
     expect(more?.textContent).toBe('2 more in Inbox');
@@ -561,17 +495,17 @@ describe('the Inbox beside the Roadmap (WEEKEND-REVIEW-1)', () => {
 
   it('with only Inbox matches, Open Inbox counts what the Inbox lists, and is not offered for an empty list', async () => {
     const both = plan('PL-IN-D', 'Delta', { sources: [{ path: 'docs/export.md', role: 'plan' }] });
-    const r = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([REGISTER.entries[1], A, both]));
+    const r = await room('?room=plans&surface=roadmap&q=export', {},payloadOf([REGISTER.entries[1], A, both]));
     const open = byText(r, /^Open Inbox/)!;
     expect(open.textContent).toBe('Open Inbox (1)');
     open.click();
     expect(r.querySelectorAll('[data-inbox-entry]').length).toBe(1);
-    const none = await room('?room=plans&surface=roadmap&q=export', OFF, payloadOf([REGISTER.entries[1], both]));
+    const none = await room('?room=plans&surface=roadmap&q=export', {},payloadOf([REGISTER.entries[1], both]));
     expect(byText(none, /^Open Inbox/)).toBeUndefined();
   });
 
   it('autonomi-RV17: a Roadmap section with no plans says "Nothing here."', async () => {
-    const r = await room('?room=plans&surface=roadmap', OFF, payloadOf([REGISTER.entries[1]]));
+    const r = await room('?room=plans&surface=roadmap', {},payloadOf([REGISTER.entries[1]]));
     byText(r, /^Columns$/)!.click(); // only the column layout keeps the empty sections
     const empty = [...r.querySelectorAll('.roadmap-section-empty')].map((x) => x.textContent);
     expect(empty.length).toBeGreaterThan(0);
@@ -580,7 +514,7 @@ describe('the Inbox beside the Roadmap (WEEKEND-REVIEW-1)', () => {
 
   it('Without project on the Roadmap opens the same rows in the Inbox', async () => {
     const other = plan('PL-IN-E', 'Echo', { project: 'app' });
-    const r = await room('?room=plans&surface=roadmap&project=(without-project)', OFF, payloadOf([A, other]));
+    const r = await room('?room=plans&surface=roadmap&project=(without-project)', {},payloadOf([A, other]));
     const open = byText(r, /^Open Inbox/)!;
     expect(open.textContent).toBe('Open Inbox (1)');
     open.click();
@@ -592,12 +526,12 @@ describe('the jsdom window between runs (TEST-LEAKS-1)', () => {
   it('drawing the room again keeps the same number of window and document listeners, never a pile', async () => {
     // A warm-up run first: a late async draw from the test before (any order, --sequence.shuffle) may still add its
     // install() listeners during it.
-    await room('?room=plans&surface=entries', OFF);
-    await room('?room=plans&surface=entries', OFF);
+    await room('?room=plans&surface=entries');
+    await room('?room=plans&surface=entries');
     const once = listeners.length;
     expect(once).toBeGreaterThan(0);
-    await room('?room=plans&surface=entries', OFF);
-    await room('?room=plans&surface=entries', OFF);
+    await room('?room=plans&surface=entries');
+    await room('?room=plans&surface=entries');
     expect(listeners.length).toBe(once);
   });
 });
@@ -619,7 +553,6 @@ describe('writes from the Plans room', () => {
     cleanup: 'post({}, path, body)',
     work: 'postJson(path, body)',
     read: 'postJson(path, body)',
-    legal: 'postJson(path, body)',
     map: 'postJson(body)',
   };
   const PAUSED = { key: 'fake-key', stale: { kind: 'old' } };
@@ -652,7 +585,7 @@ describe('writes from the Plans room', () => {
     const send = sender(name);
     const sent = answers(200, { ok: true, message: 'Saved.' });
     const ok = await send('/api/plan-prioritize', { a: 1 });
-    expect(name === 'legal' ? ok : { status: 200, answer: ok }).toEqual({ status: 200, answer: { ok: true, message: 'Saved.' } });
+    expect(ok).toEqual({ ok: true, message: 'Saved.' });
     expect(sent.mock.calls).toEqual([
       [
         '/api/plan-prioritize',
@@ -660,20 +593,17 @@ describe('writes from the Plans room', () => {
       ],
     ]);
 
-    // legal.js returns the status and the answer (409 asks first); the others throw.
     const conflict = { ok: false, outdated: true, confirm: true, message: 'The register has changed.', warnings: ['w'] };
     answers(409, conflict);
     const e = await errorOf(send('/api/x', { a: 1 }));
-    if (name === 'legal') expect(e.value).toEqual({ status: 409, answer: conflict });
-    else expect(e.message).toBe('The register has changed.');
+    expect(e.message).toBe('The register has changed.');
     if (name === 'map' || name === 'read') expect(e.answer).toEqual(conflict);
     if (name === 'cleanup') expect(e.outdated).toBe(true);
 
     // No message from the server: the status, as before.
     answers(500, undefined);
     const e500 = await errorOf(send('/api/x', { a: 1 }));
-    if (name === 'legal') expect(e500.value).toEqual({ status: 500, answer: { ok: false, message: 'HTTP 500' } });
-    else expect(e500.message).toBe('HTTP 500');
+    expect(e500.message).toBe('HTTP 500');
 
     // No answer at all: the browser's own error, as before.
     (globalThis as Any).fetch = vi.fn(async () => {
@@ -687,7 +617,7 @@ describe('writes from the Plans room', () => {
   });
 
   it('New plan while changes are paused: the form stays open and says why, and nothing is sent', async () => {
-    const r = await room('?room=plans&surface=inbox', OFF);
+    const r = await room('?room=plans&surface=inbox');
     (window as Any).QueueBoard.write = boardWrite(PAUSED);
     [...r.querySelectorAll('button')].find((b) => b.textContent === '+ New plan')!.click();
     const title = r.querySelector('#plans-capture-title') as HTMLInputElement;

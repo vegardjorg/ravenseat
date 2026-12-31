@@ -116,11 +116,6 @@ body.room-plans .top.figure-mascot .mascot {
   padding: 0 var(--distance-sm);
 }
 
-/* The filter button for the drawer is shown only on narrow screens. */
-.plans-drawer-button {
-  display: none;
-}
-
 /* ---- The three panes ---- */
 
 .plans-grid {
@@ -130,17 +125,11 @@ body.room-plans .top.figure-mascot .mascot {
   grid-template-columns: minmax(220px, 260px) minmax(0, 1fr) minmax(320px, 420px);
 }
 
-.plans-filters,
 .plans-middle,
 .plans-detail {
   min-height: 0;
   overflow: auto;
   padding: var(--distance-md);
-}
-
-.plans-filters {
-  border-right: 1px solid var(--color-outline-variant);
-  background: var(--color-surface-container-lowest);
 }
 
 .plans-detail {
@@ -154,37 +143,10 @@ body.room-plans .top.figure-mascot .mascot {
   font-weight: 600;
 }
 
-/* ---- Left: search, views and facets ---- */
+/* ---- The search ---- */
 
 .plans-search {
   width: 100%;
-}
-
-.plans-view-list,
-.plans-facet-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.plans-view {
-  display: flex;
-  align-items: center;
-  gap: var(--distance-xs);
-}
-
-.plans-view .link-button {
-  flex: 1;
-  margin: 0 0 var(--distance-xs);
-  text-align: left;
-}
-
-/* The chosen view in the Plans list: the same neutral chosen state as a segmented switch (hover surface, 600),
-   not a filled purple. Purple is kept for the heavy class (D+) only. */
-.plans-view .link-button[aria-pressed='true'] {
-  background: var(--color-surface-container-high);
-  color: var(--color-on-surface);
-  font-weight: 600;
 }
 
 .plans-remove {
@@ -205,38 +167,6 @@ body.room-plans .top.figure-mascot .mascot {
 
 .plans-save-name {
   width: 100%;
-}
-
-.plans-facet {
-  margin-top: var(--distance-sm);
-  border-top: 1px solid var(--color-outline-variant);
-  padding-top: var(--distance-xs);
-}
-
-.plans-facet-title {
-  min-height: 32px;
-  display: flex;
-  align-items: center;
-  cursor: pointer;
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.plans-facet-option {
-  display: flex;
-  align-items: center;
-  gap: var(--distance-sm);
-  min-height: 32px;
-  cursor: pointer;
-  font-size: var(--text-sm);
-}
-
-.plans-facet-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .plans-count {
@@ -472,13 +402,11 @@ body.room-plans .top.figure-mascot .mascot {
 
 /* The same priority colors as the area cards (B32, B33): strong primary for Now, the warn tone for Owner (waits on
    you), a muted neutral for Later. Never red: red in Plans means an error or a deadline. */
-.plans-pri.pri-now .plans-pri-symbol,
-.plans-facet-option .plans-pri.pri-now {
+.plans-pri.pri-now .plans-pri-symbol {
   color: var(--color-primary);
 }
 
-.plans-pri.pri-owner .plans-pri-symbol,
-.plans-facet-option .plans-pri.pri-owner {
+.plans-pri.pri-owner .plans-pri-symbol {
   color: var(--color-on-tone-warn);
 }
 
@@ -488,10 +416,6 @@ body.room-plans .top.figure-mascot .mascot {
 
 .plans-pri.pri-drop .plans-pri-symbol {
   color: var(--color-on-surface-variant);
-}
-
-.plans-facet-option .plans-pri {
-  min-width: 0;
 }
 
 .plans-entry.selected .plans-pri-symbol {
@@ -512,8 +436,7 @@ body.room-plans .top.figure-mascot .mascot {
   font-size: var(--text-xs);
 }
 
-.plans-warning.v-deadline-overdue,
-.plans-warning.v-legal {
+.plans-warning.v-deadline-overdue {
   background: var(--color-error-container);
   color: var(--color-on-error-container);
 }
@@ -697,31 +620,11 @@ body.room-plans .top.figure-mascot .mascot {
   border-color: var(--color-outline);
 }
 
-/* ---- Narrow screen: the filters become a drawer, and the panel lies over the list ---- */
+/* ---- Narrow screen: the panel lies over the list ---- */
 
 @media (max-width: 1100px) {
   .plans-grid {
     grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
-  }
-
-  .plans-drawer-button {
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .plans-filters {
-    display: none;
-  }
-
-  .plans-room.drawer-open .plans-filters {
-    display: block;
-    position: fixed;
-    z-index: 20;
-    top: 0;
-    bottom: 0;
-    left: 0;
-    width: min(320px, 90vw);
-    box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--color-inverse-surface) 40%, transparent);
   }
 }
 
@@ -765,8 +668,7 @@ body.room-plans .top.figure-mascot .mascot {
 
 @media (forced-colors: active) {
   .plans-entry.selected .plans-entry-button,
-  .plans-tab[aria-selected='true'],
-  .plans-view .link-button[aria-pressed='true'] {
+  .plans-tab[aria-selected='true'] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
@@ -784,8 +686,6 @@ body.room-plans .top.figure-mascot .mascot {
   .plans-fold,
   .plans-entry-button,
   .plans-tab,
-  .plans-facet-title,
-  .plans-facet-option,
   .plans-chip-remove,
   .plans-remove {
     min-height: 44px;
@@ -793,7 +693,7 @@ body.room-plans .top.figure-mascot .mascot {
   }
 }
 
-/* ---- The surfaces in the room, and Documents and agreements ----
+/* ---- The surfaces in the room ----
    Same tokens and components as the plan entries. Status, priority and notices always have symbol and text;
    the color is only a bonus. */
 
@@ -829,329 +729,16 @@ body.room-plans .top.figure-mascot .mascot {
   font-weight: 600;
 }
 
-.doc-section-title {
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  gap: var(--distance-xs);
-  font-size: var(--text-sm);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.doc-must,
-.doc-time {
-  margin-bottom: var(--distance-md);
-  padding: 0 var(--distance-sm) var(--distance-xs);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius);
-}
-
-.doc-must {
-  border-left: 4px solid var(--color-error);
-}
-
-.doc-alt-ok {
-  margin: 0 0 var(--distance-md);
-  font-size: var(--text-sm);
-  color: var(--color-on-surface-variant);
-}
-
-.doc-must-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.doc-must-list li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--distance-xs) var(--distance-sm);
-  padding: var(--distance-xs) 0;
-  border-top: 1px solid var(--color-outline-variant);
-  font-size: var(--text-sm);
-}
-
-.doc-must-reasons,
-.doc-small,
-.doc-group-summary {
-  font-size: var(--text-xs);
-  color: var(--color-on-surface-variant);
-}
-
-.doc-group-summary {
-  flex: none;
-}
-
-/* The timeline: one column per month, scrollable horizontally. */
-.doc-time-band {
-  display: flex;
-  gap: var(--distance-sm);
-  margin: 0;
-  padding: 0 0 var(--distance-xs);
-  list-style: none;
-  overflow-x: auto;
-}
-
-.doc-time-month {
-  flex: none;
-  min-width: 150px;
-  padding: var(--distance-xs) var(--distance-sm);
-  border-top: 3px solid var(--color-tertiary);
-  background: var(--color-surface-container-lowest);
-}
-
-.doc-time-month.overdue {
-  border-top-color: var(--color-error);
-  background: var(--color-error-container);
-  color: var(--color-on-error-container);
-}
-
-.doc-time-month-title {
-  margin: 0 0 var(--distance-xs);
-  font-size: var(--text-xs);
-  font-weight: 600;
-}
-
-.doc-time-month ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.doc-time-point {
-  display: flex;
-  flex-direction: column;
-  padding: var(--distance-xs) 0;
-  font-size: var(--text-xs);
-}
-
-/* The table per group. */
-.doc-group {
-  margin-bottom: var(--distance-md);
-}
-
-.doc-table-frame {
-  overflow-x: auto;
-}
-
-.doc-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--text-sm);
-}
-
-.doc-table th,
-.doc-table td {
-  padding: var(--distance-xs) var(--distance-sm);
-  border-bottom: 1px solid var(--color-outline-variant);
-  text-align: left;
-  vertical-align: middle;
-}
-
-.doc-table thead th {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--color-on-surface-variant);
-  white-space: nowrap;
-}
-
-.doc-table th.doc-name {
-  font-weight: 400;
-  padding: 0;
-}
-
-.doc-select {
-  width: 100%;
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  gap: var(--distance-sm);
-  padding: 0 var(--distance-sm);
-  border: 0;
-  border-left: 4px solid transparent;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.doc-select:hover {
-  background: var(--color-surface-container-high);
-}
-
-/* Selected row: surface, edge on the left and bold title (not only color). */
-.doc-row.selected {
-  background: var(--color-tertiary-container);
-  color: var(--color-on-tertiary-container);
-}
-
-.doc-row.selected .doc-select {
-  border-left-color: var(--color-tertiary);
-}
-
-.doc-row.selected .doc-title {
-  font-weight: 600;
-}
-
-.doc-row.selected .plans-entry-id,
-.doc-row.selected .doc-small {
-  color: inherit;
-}
-
-.doc-row:hover .plans-copy,
-.doc-row:focus-within .plans-copy {
-  opacity: 1;
-}
-
-.doc-status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--distance-xs);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.doc-status.st-missing .doc-status-symbol,
-.doc-status.st-outdated .doc-status-symbol,
-.doc-facet-symbol.st-missing,
-.doc-facet-symbol.st-outdated {
-  color: var(--color-error);
-}
-
-.doc-status.st-to-lawyer .doc-status-symbol,
-.doc-status.st-ai-assessed .doc-status-symbol,
-.doc-facet-symbol.st-to-lawyer,
-.doc-facet-symbol.st-ai-assessed {
-  color: var(--color-tertiary);
-}
-
-.doc-status.st-approved .doc-status-symbol,
-.doc-status.st-published .doc-status-symbol,
-.doc-facet-symbol.st-approved,
-.doc-facet-symbol.st-published {
-  color: var(--color-primary);
-}
-
-.doc-row.selected .doc-status-symbol {
-  color: inherit;
-}
-
-.doc-warning {
-  display: inline-block;
-  margin-left: var(--distance-xs);
-  padding: 0 var(--distance-xs);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-
-.doc-warning.v-high,
-.doc-warning.v-miss,
-.doc-warning.v-must {
-  background: var(--color-error-container);
-  color: var(--color-on-error-container);
-}
-
-.doc-overdue {
-  color: var(--color-error);
-  font-weight: 600;
-}
-
-.doc-soon {
-  font-weight: 600;
-}
-
-/* Detail panel. */
-.doc-section {
-  margin-top: var(--distance-sm);
-}
-
-.doc-miss,
-.doc-problem.a-high {
-  color: var(--color-error);
-}
-
-.doc-rev-line {
-  margin: 0;
-  padding: 0 0 0 var(--distance-md);
-  list-style: none;
-  border-left: 2px solid var(--color-outline-variant);
-}
-
-.doc-rev {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  padding: var(--distance-xs) 0;
-  font-size: var(--text-sm);
-}
-
-.doc-rev::before {
-  content: '';
-  position: absolute;
-  left: calc(-1 * var(--distance-md) - 5px);
-  top: 10px;
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  background: var(--color-tertiary);
-}
-
-.doc-rev.next::before {
-  background: var(--color-surface);
-  border: 2px solid var(--color-tertiary);
-}
-
-.doc-rev.overdue::before {
-  border-color: var(--color-error);
-}
-
-.doc-rev-date {
-  font-size: var(--text-xs);
-  font-weight: 600;
-  color: var(--color-on-surface-variant);
-}
-
 @media (forced-colors: active) {
-  .plans-surface[aria-selected='true'],
-  .doc-row.selected .doc-select {
+  .plans-surface[aria-selected='true'] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
 }
 
 @media (pointer: coarse) {
-  .plans-surface,
-  .doc-select,
-  .doc-section-title {
+  .plans-surface {
     min-height: 44px;
-  }
-}
-
-@media (max-width: 720px) {
-  .doc-table thead {
-    display: none;
-  }
-
-  .doc-table tr {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--distance-xs);
-    border-bottom: 1px solid var(--color-outline-variant);
-  }
-
-  .doc-table th,
-  .doc-table td {
-    border-bottom: 0;
-  }
-
-  .doc-table th.doc-name {
-    flex-basis: 100%;
   }
 }
 
@@ -1978,160 +1565,6 @@ body.room-plans .top.figure-mascot .mascot {
   }
 }
 
-/* ---- The Legal and Launch surfaces ----
-   Same building blocks as the plan entries and documents (plans-grid, plans-facet, doc-group, plans-detail).
-   Status and blocking always have symbol and text; the color is only an extra carrier. */
-.jb-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
-.jb-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--distance-xs) var(--distance-sm);
-  padding: var(--distance-xs) var(--distance-sm);
-  border-bottom: 1px solid var(--color-outline-variant);
-}
-
-.jb-select {
-  display: flex;
-  flex: 1 1 22rem;
-  gap: var(--distance-sm);
-  align-items: baseline;
-  min-height: 44px;
-  padding: var(--distance-xs) var(--distance-sm);
-  border: 0;
-  border-left: 4px solid transparent;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.jb-select:hover {
-  background: var(--color-surface-container-high);
-}
-
-/* Selected row: surface, edge on the left and bold text (not only color). */
-.jb-row.selected {
-  background: var(--color-tertiary-container);
-  color: var(--color-on-tertiary-container);
-}
-
-.jb-row.selected .jb-select {
-  border-left-color: var(--color-tertiary);
-}
-
-.jb-row.selected .jb-text {
-  font-weight: 600;
-}
-
-.jb-row.selected .plans-entry-id {
-  color: inherit;
-}
-
-.jb-row.resolved .jb-text {
-  color: var(--color-on-surface-variant);
-}
-
-.jb-row .plans-copy {
-  opacity: 0;
-}
-
-.jb-row:hover .plans-copy,
-.jb-row:focus-within .plans-copy {
-  opacity: 1;
-}
-
-.jb-meta {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--distance-xs);
-  align-items: center;
-  font-size: var(--text-sm);
-}
-
-.jb-entry {
-  color: var(--color-on-surface-variant);
-  font-size: var(--text-xs);
-}
-
-.jb-badge.jst-open,
-.jb-badge.jbl-prod,
-.jb-facet-symbol.jbl-prod,
-.jb-overdue {
-  color: var(--color-error);
-}
-
-.jb-badge.jst-to-lawyer,
-.jb-badge.jst-ai-assessed,
-.jb-facet-symbol.jst-to-lawyer,
-.jb-facet-symbol.jst-ai-assessed {
-  color: var(--color-tertiary);
-}
-
-.jb-badge.jst-resolved,
-.jb-facet-symbol.jst-resolved,
-.jb-check {
-  color: var(--color-primary);
-}
-
-.jb-overdue {
-  font-weight: 600;
-}
-
-.jb-package {
-  margin: var(--distance-sm) 0;
-  padding: var(--distance-sm) var(--distance-md);
-  border: 1px solid var(--color-outline-variant);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-container-low);
-}
-
-.jb-package-header {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--distance-sm);
-  align-items: center;
-  justify-content: space-between;
-}
-
-.jb-package-header p {
-  margin: 0;
-}
-
-.jb-package-text {
-  max-height: 24rem;
-  overflow: auto;
-  padding: var(--distance-sm);
-  border: 1px solid var(--color-outline-variant);
-  background: var(--color-surface);
-  color: var(--color-on-surface);
-  font-size: var(--text-xs);
-  white-space: pre-wrap;
-}
-
-.jb-launch {
-  padding: var(--distance-md);
-}
-
-.jb-launch-header {
-  margin-bottom: var(--distance-md);
-}
-
-.jb-launch-del {
-  margin-bottom: var(--distance-lg);
-}
-
-.jb-check {
-  min-width: 1.2em;
-  font-weight: 600;
-}
-
 /* ---- The overview ---- */
 
 .plans-overview {
@@ -2458,11 +1891,6 @@ body.room-plans .top.figure-mascot .mascot {
 
 .overview-warning.has.v-owner {
   background: var(--color-module-amber-container);
-}
-
-.overview-warning.has.v-legal {
-  background: var(--color-error-container);
-  color: var(--color-on-error-container);
 }
 
 .overview-bottom {

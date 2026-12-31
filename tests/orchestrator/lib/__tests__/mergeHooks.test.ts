@@ -85,8 +85,8 @@ describe('lib/outsideEnv.js & lib/mergeHooks.js config hardening (SEAM-4)', () =
   it('registers merge-hold in BLOCK_CODES and audits command-bearing config keys outside CLI', () => {
     expect(MON.BLOCK_CODES.some((b: { code: string }) => b.code === 'merge-hold')).toBe(true);
     const cfg = { merge: { hooks: { preGate: ['node', 'h.mjs'], postGate: null, postPush: null, timeoutSec: 60 } } };
-    expect(GL.outsideCliCommands(cfg, [])).toEqual(['merge.hooks.preGate']);
-    expect(GL.outsideCliCommands(cfg, [{ event: 'setting-weakened', key: 'merge.hooks.preGate', to: ['node', 'h.mjs'] }])).toEqual([]);
+    expect(GL.outsideCliFindings({ cfg, rows: [] }).map((x: { key: string }) => x.key)).toEqual(['merge.hooks.preGate']);
+    expect(GL.outsideCliFindings({ cfg, rows: [{ event: 'setting-weakened', key: 'merge.hooks.preGate', to: ['node', 'h.mjs'] }] })).toEqual([]);
   });
 });
 

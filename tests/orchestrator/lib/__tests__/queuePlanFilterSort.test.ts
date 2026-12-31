@@ -34,7 +34,6 @@ function entry(id: string, extra: Post = {}): Post {
     deadline: null,
     sources: [],
     ownerQuestions: [],
-    legal_open: 0,
     stale: false,
     finished: 0,
     total: 0,
@@ -112,7 +111,6 @@ describe('Quick filters', () => {
       'Inbox',
       'Being built',
       'Ready to become tasks',
-      'Before prod',
       'Security',
       'Stale',
       'Dropped by Claude',
@@ -127,7 +125,7 @@ describe('Quick filters', () => {
 
   it('the old ready-made views keep their ids (and DONE_VIEWS still names the list)', () => {
     const ids = V.QUICK_FILTERS.map((v: Post) => v.id);
-    for (const id of ['for-prod', 'security', 'waiting', 'stale', 'drop-agent']) expect(ids).toContain(id);
+    for (const id of ['security', 'waiting', 'stale', 'drop-agent']) expect(ids).toContain(id);
     expect(V.DONE_VIEWS).toBe(V.QUICK_FILTERS);
   });
 });

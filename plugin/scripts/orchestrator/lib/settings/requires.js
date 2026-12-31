@@ -40,6 +40,8 @@ const REQUIRES = Object.freeze({
   'testWeakening.findingLog': ['testWeakening.enabled'],
   'testWeakening.markers': ['testWeakening.enabled'],
   'testWeakening.silentSkip': ['testWeakening.enabled'],
+  // lib/testRoom.js modeOf: off with the parent.
+  'testWeakening.room': ['testWeakening.enabled'],
   // board/checks.js drawChecksTab: the dot sits on the tab, which is hidden with the tab off.
   'checksPanel.marker': ['checksPanel.mode'],
   // cli/inspection.mjs: with inspection.mode off nothing is scanned or proposed.
@@ -82,10 +84,6 @@ const REQUIRES = Object.freeze({
   'scopeNotes.driftGapShare': ['scopeNotes.driftGap'],
   // lib/catalogChecks.js: checks off tries no rule, so there is nothing to stop on.
   'catalog.checkStop': ['catalog.checks'],
-  // lib/queueConfig.js features: a part is off while its parent is off.
-  'features.plans.legal': ['features.plans'],
-  'features.plans.launch': ['features.plans'],
-  'features.plans.documents': ['features.plans'],
   // lib/loadSlots.js: adaptive off keeps every slot open, so the scaling numbers are not read.
   'loadGuard.minSlots': ['loadGuard.adaptive'],
   'loadGuard.allSlotsFreeMemoryPct': ['loadGuard.adaptive'],

@@ -298,6 +298,8 @@ describe('make-mission.mjs writes the static protocol first, then the read-first
       expect(t1.indexOf('Do it.')).toBeLessThan(t1.indexOf('## Before you deliver'));
       for (const w of ['src/own.ts', '1. it works', 'gates --precheck', 'npm run check']) expect(end, w).toContain(w);
       expect(end).toContain('go straight to a WIRE line: src/held.ts.'); // FRICTION-CUT-2: what another running task holds
+      expect(end).toContain('at most half of your new code lines (100 is always fine), plus 40 for each fix round'); // lib/testRoom.js
+      expect(end.match(/Test size:/g)).toHaveLength(1);
       expect(t1.split('\n').at(-1)).toMatch(/^- \[ \] /); // the checklist is the very end
       const t2 = fs.readFileSync(path.join(root, 'prompt-T2.md'), 'utf8');
       expect(t2).toContain('## Before you deliver (checklist)');

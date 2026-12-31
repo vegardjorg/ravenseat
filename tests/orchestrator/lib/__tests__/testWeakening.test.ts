@@ -8,11 +8,13 @@
 // that ran at the base and is only a comment at the tip is named, a moved or rewritten one is not. The receive block runs
 // queue.mjs against a temporary queue and git repo, as queueDoneCheck.test.ts. Never the main repo or the real queue.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+import { changedFiles, testRoomCheck } from '../../../../plugin/scripts/orchestrator/cli/gates/precheck.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const TW = require('../../../../plugin/scripts/orchestrator/lib/testWeakening') as {
@@ -215,7 +217,7 @@ afterAll(() => {
 
 describe('queue.mjs receive with test weakening', () => {
   /** A queue with task A on queue/A, which skips one test and deletes another; `config` is queue.config.json. */
-  const setup = (config: object, a = { base: "it('a', () => {});\n", tip: "it.skip('a', () => {});\n" }) => {
+  const setup = (config: object, a: { base: string; tip: string; status?: string } = { base: "it('a', () => {});\n", tip: "it.skip('a', () => {});\n" }) => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-weak-'));
     temporary.push(folder);
     const repo = path.join(folder, 'repo');
@@ -264,7 +266,9 @@ describe('queue.mjs receive with test weakening', () => {
     fs.mkdirSync(path.join(scratch, 'A'), { recursive: true });
     fs.writeFileSync(
       path.join(scratch, 'A', 'track-result.md'),
-      'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n',
+      a.status === 'PARTIAL'
+        ? 'RESULT status=PARTIAL branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=1 edge=-\n\n## Owner questions\n\n- Which colour?\n'
+        : 'RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-\n',
     );
     const env = {
       ...process.env,
@@ -277,14 +281,56 @@ describe('queue.mjs receive with test weakening', () => {
     } as NodeJS.ProcessEnv;
     delete env.QUEUE_SCRATCHPAD;
     delete env.QUEUE_SESSION;
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], {
-      encoding: 'utf8',
-      env,
-      cwd: folder,
-    });
-    const pkg = path.join(scratch, 'rev-A', '00-package.md');
-    return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '', pkg: fs.existsSync(pkg) ? fs.readFileSync(pkg, 'utf8') : '' };
+    const receive = () => {
+      const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], {
+        encoding: 'utf8',
+        env,
+        cwd: folder,
+      });
+      const pkg = path.join(scratch, 'rev-A', '00-package.md');
+      const after = JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
+      return { code: r.status, out: r.stdout ?? '', error: r.stderr ?? '', pkg: fs.existsSync(pkg) ? fs.readFileSync(pkg, 'utf8') : '', task: after };
+    };
+    return { ...receive(), receive, folder, repo, scratch };
   };
+
+  // lib/testRoom.js: 131 new test lines minus the 1 of the deleted file, no code, so the room is the floor of 100. The NUL
+  // makes git call the file binary.
+  it.each([['stop', 'PARTIAL', 1], ['warn', 'DONE', 0]])('test size over the room, setting %s, status %s: exit %i', (room, status, code) => {
+    const stop = room === 'stop';
+    const m = setup({ testWeakening: { room } }, { base: '', tip: `it('a', () => {});\n${'x();\n'.repeat(130)}\0\n`, status });
+    expect(m.code, m.error).toBe(code);
+    expect(m.out).toContain(stop ? "NOT DONE: A's test size is red" : 'WARN test size: this task adds 130 lines');
+    expect(m.pkg.includes("- `src/b.test.ts`: 'b'")).toBe(!stop); // the package is made only for a delivery that goes on
+    expect(m.task.test_room).toMatchObject({ room: 100, use: 130, code: 0, rounds: 0 });
+    expect((m.task.resumed ?? []).length).toBe(stop ? 1 : 0); // the stop starts a fix round
+    if (!stop) return;
+    // The precheck on the same branch, with real git and the queue file: that round gives no 40, so it is still over.
+    const { PATH } = process.env;
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', ['-C', m.repo, ...args], { encoding: 'utf8', env: { PATH } as NodeJS.ProcessEnv });
+      return r.status === 0 ? r.stdout : null;
+    };
+    git('switch', '-q', '--ignore-other-worktrees', 'queue/A');
+    vi.stubEnv('QUEUE_FOLDER', m.folder);
+    const K = { baseBranch: 'main', remote: 'origin', branchPrefix: 'queue/', testWeakening: { room } };
+    const check = (trackBase: string | null) =>
+      testRoomCheck(changedFiles({ git, cwd: m.repo, K, option: (n: string) => (n === '--track-base' ? trackBase : null) }), { cwd: m.repo, K });
+    expect(check(null)).toMatchObject({ stop: true, lines: [expect.stringContaining('adds 130 lines of tests and has room for 100 '), ...Array(5).fill(expect.any(String))] });
+    expect(check('main')).toBeNull(); // the merge step never counts
+    vi.unstubAllEnvs();
+    expect.soft(fs.readFileSync(path.join(m.scratch, 'test-room-A.md'), 'utf8')).toContain('- Which colour?');
+    // The round's delivery fits, PARTIAL again: received, and the size stop's block is closed.
+    fs.writeFileSync(path.join(m.repo, 'src/a.test.ts'), "it('a', () => {});\n");
+    git(...ID, 'commit', '-q', '-am', 'fits');
+    git('switch', '-q', 'main');
+    fs.mkdirSync(path.join(m.scratch, 'A-r1'), { recursive: true });
+    fs.writeFileSync(path.join(m.scratch, 'A-r1', 'track-result.md'), 'RESULT status=PARTIAL branch=queue/A commits=2 migr=- gates=- probe=- ownerQuestions=0 edge=-\n');
+    const fits = m.receive();
+    expect(fits.code, fits.error).toBe(0);
+    expect.soft(fits.task.test_room).toMatchObject({ use: 0, stops: [0] });
+    expect(fits.task.blocks).toEqual([expect.objectContaining({ code: 'gate-red', to: expect.any(String) })]);
+  });
 
   it('prints one WARN line and writes the section', () => {
     const m = setup({});

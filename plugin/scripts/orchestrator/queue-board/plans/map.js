@@ -2,7 +2,7 @@
 // map.js: the priority map and the deadline band in the Plans room (see docs/board.md).
 // Vanilla JS, no build step, no CDN. All text is set with textContent (via el), never innerHTML.
 //
-// The priority map is the main view for prioritizing: modules as rows, and the columns Now (security, before prod,
+// The priority map is the main view for prioritizing: modules as rows, and the columns Now (security,
 // important), Owner, Later and Drop (folded). It sits in the middle of the three panes (`show=map` in the url), with
 // the same filters and the same selection as the list, and the detail panel shows the entry you select.
 //
@@ -16,7 +16,7 @@
 // sentence as reason.
 //
 // The deadline band sits at the top above the panes when you look at the plan entries: a horizontal stripe over the
-// next 90 days with deadlines from entries, documents and owner actions in the selection, and what is overdue apart.
+// next 90 days with deadlines from entries and owner actions in the selection, and what is overdue apart.
 //
 // The rules (the columns, the draft, the groups for queue.mjs, the deadlines and the rows on the stripe) are the pure
 // functions in scripts/lib/queuePlanView.js (window.QueuePlanView, tested in jest). Here is only the view and the interplay.
@@ -30,8 +30,6 @@
   // localStorage: the deadline band is open. UXD-6: closed by default (a pill with the count), so it is a new key; the
   // old key stored "closed" and is no longer read.
   const BAND_STORAGE = 'queue-board-plans-deadline-band-open';
-  // UXD-6: with plans.launch off the map has no "Now: before prod" column (V.mapGrid, V.columnNeighbor).
-  const cols = () => ({ launch: window.QueueFeatures?.on?.('plans.launch') !== false });
 
   const k = {
     draft: readDraft(),
@@ -157,11 +155,11 @@
       e.preventDefault();
       if (k.boosted?.id === id) {
         k.boosted = null;
-        si(`${id} released in ${V.mapColumn(now, cols())?.text ?? now}.`);
+        si(`${id} released in ${V.mapColumn(now)?.text ?? now}.`);
       } else {
         k.boosted = { id, oid, from: now };
         si(
-          `${id} is lifted from ${V.mapColumn(now, cols())?.text ?? now}. Move with left and right arrow, release with space, cancel with Esc.`,
+          `${id} is lifted from ${V.mapColumn(now)?.text ?? now}. Move with left and right arrow, release with space, cancel with Esc.`,
         );
       }
       h.draw({ focus: `chip:${id}` });
@@ -172,7 +170,7 @@
       const from = k.boosted.from;
       k.boosted = null;
       move(h, p, from, { draw: false });
-      si(`Cancelled. ${id} is in ${V.mapColumn(from, cols())?.text ?? from}.`);
+      si(`Cancelled. ${id} is in ${V.mapColumn(from)?.text ?? from}.`);
       h.draw({ focus: `chip:${id}` });
       return;
     }
@@ -180,15 +178,15 @@
       e.preventDefault();
       const direction = e.key === 'ArrowLeft' ? -1 : 1;
       if (k.boosted?.id === id) {
-        const to = V.columnNeighbor(now, direction, cols());
+        const to = V.columnNeighbor(now, direction);
         if (!to) return;
         move(h, p, to, { draw: false });
-        si(`${id} in ${V.mapColumn(to, cols()).text}.`);
+        si(`${id} in ${V.mapColumn(to).text}.`);
         h.draw({ focus: `chip:${id}` });
         return;
       }
       // Not lifted: focus to the first chip in the neighbor cell in the same row (skips empty cells).
-      let col = V.columnNeighbor(now, direction, cols());
+      let col = V.columnNeighbor(now, direction);
       while (col) {
         const template = document.querySelector(
           `.map-cell[data-row="${CSS.escape(oid)}"][data-column="${CSS.escape(col)}"] .map-chip`,
@@ -197,7 +195,7 @@
           template.focus();
           return;
         }
-        col = V.columnNeighbor(col, direction, cols());
+        col = V.columnNeighbor(col, direction);
       }
       return;
     }
@@ -233,7 +231,7 @@
       k.draft = clean;
       saveDraft();
     }
-    const web = V.mapGrid(match, d.modules, k.draft, cols());
+    const web = V.mapGrid(match, d.modules, k.draft);
     const columns = web.columns.filter((x) => !x.folded || k.dropOpen);
     const drop = web.columns.find((x) => x.id === 'drop');
     siEl = el('p', { class: 'hidden-for-eye', 'aria-live': 'assertive' });
@@ -426,13 +424,10 @@
     const p = b.entry;
     const isSelected = selected?.id === p.id;
     const boosted = k.boosted?.id === p.id;
-    const from = b.moved ? V.mapColumn(b.from, cols()) : null;
-    // UXD-6: with plans.launch off the "before prod" category is not named
+    const from = b.moved ? V.mapColumn(b.from) : null;
     const also =
       p.priority === 'now' && (p.now_category ?? []).length > 1 && !b.moved
-        ? p.now_category.filter(
-            (x) => `now-${x}` !== col.id && (x !== 'for-prod' || window.QueueFeatures?.on?.('plans.launch') !== false),
-          )
+        ? V.shownCategories(p.now_category).filter((x) => `now-${x}` !== col.id)
         : [];
     const cat = also.length ? ` (also ${also.map((x) => V.CATEGORY[x] ?? x).join(', ')})` : '';
     const label =
@@ -624,8 +619,6 @@
   const TYPE = {
     entry: { symbol: '◷', text: 'Deadline on plan entry' },
     owner: { symbol: '?', text: 'Owner action' },
-    doc: { symbol: '§', text: 'Document deadline' },
-    revision: { symbol: '⟳', text: 'Revision' },
   };
 
   /**
@@ -633,7 +626,7 @@
    */
   function deadlineBand(h, d, ids) {
     const el = h.el;
-    const all = V.deadlineElements(d.entries, d.documents, { ids });
+    const all = V.deadlineElements(d.entries, { ids });
     // P9: the band is only drawn when there is a deadline (overdue or within the window); an empty band was noise
     // on every surface. The callers leave a null out of the room.
     if (!all.length) return null;
@@ -766,12 +759,11 @@
   }
 
   /**
-   * Click on a badge: the entry or the document. UXD-6: the plan has no Decisions tab any more; its summary shows the
+   * Click on a badge: the entry. UXD-6: the plan has no Decisions tab any more; its summary shows the
    * open owner questions with the link to the Decisions room.
    */
   function opened(h, e) {
-    if (e.doc) h.selectDoc(e.doc);
-    else if (e.entry) h.selectEntry(e.entry, 'summary');
+    if (e.entry) h.selectEntry(e.entry, 'summary');
   }
 
   window.QueuePlanMap = {

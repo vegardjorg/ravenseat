@@ -842,8 +842,6 @@
     "tests/orchestrator/lib/__tests__/queueNoAgent.test.ts": 24.1,
     "tests/orchestrator/lib/__tests__/queueOrchestrator.test.ts": 27.5,
     "tests/orchestrator/lib/__tests__/queuePlan.test.ts": 15.4,
-    "tests/orchestrator/lib/__tests__/queuePlanDoc.test.ts": 2.6,
-    "tests/orchestrator/lib/__tests__/queuePlanDocView.test.ts": 0.1,
     "tests/orchestrator/lib/__tests__/queuePlanFilterSort.test.ts": 0.1,
     "tests/orchestrator/lib/__tests__/queuePlanInboxSurface.test.ts": 0.1,
     "tests/orchestrator/lib/__tests__/queuePlanMap.test.ts": 2.1,

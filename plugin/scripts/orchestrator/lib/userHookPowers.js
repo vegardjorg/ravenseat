@@ -80,9 +80,6 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 /** The `by` a hook's change is recorded with: hook:<cmd basename>. Never 'owner' or 'theBoard'. */
 const byOf = (name) => `${BY_PREFIX}${String(name ?? '?').trim() || '?'}`;
 
-/** Is this `by` a hook's? */
-const isHookBy = (by) => typeof by === 'string' && by.startsWith(BY_PREFIX);
-
 /**
  * A hook entry's "may" list read and checked: undefined is none; anything but a list of known words is an error (the
  * entry is then left out by readHooks, so a typo never runs a hook with powers it did not mean to have).
@@ -507,12 +504,6 @@ function setupLine(hooks) {
   return `Hooks that can approve: ${can.map((h) => `${h.name} (${h.event}; may ${h.may.join(', ')})`).join(', ')}. Their approvals are recorded as hook:<name>, never as you.`;
 }
 
-/** How an answered question reads when a hook answered it (board, history): the answer and who. Pure. */
-function shownAnswer(r) {
-  const what = r?.answer == null ? 'resolved' : String(r.answer);
-  return isHookBy(r?.by) ? `${what} (answered by your hook ${String(r.by).slice(BY_PREFIX.length)})` : what;
-}
-
 module.exports = {
   MAY_WORDS,
   WATCH_WORDS,
@@ -524,7 +515,6 @@ module.exports = {
   ANSWER_TEXT_MAX,
   BY_PREFIX,
   byOf,
-  isHookBy,
   argValue,
   cleanText,
   QUESTION_ID,
@@ -543,5 +533,4 @@ module.exports = {
   mayAny,
   withPowers,
   setupLine,
-  shownAnswer,
 };

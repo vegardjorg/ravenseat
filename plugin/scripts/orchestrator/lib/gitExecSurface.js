@@ -215,10 +215,4 @@ function surfaceChanges(before, after) {
   return out;
 }
 
-/** The reason text for a changed surface, or null when nothing changed. Pure. */
-function surfaceChangeReason(before, after) {
-  const changes = surfaceChanges(before, after);
-  return changes.length ? `git hooks or config changed during the run (${changes.join('; ')})` : null;
-}
-
-module.exports = { INSPECT, isExecKey, parseConfigList, hookFiles, gitOut, readSurface, differingKeys, surfaceChanges, surfaceChangeReason };
+module.exports = { INSPECT, isExecKey, parseConfigList, hookFiles, gitOut, readSurface, differingKeys, surfaceChanges };

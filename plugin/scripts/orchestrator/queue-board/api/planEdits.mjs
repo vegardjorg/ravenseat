@@ -2,7 +2,7 @@
 // queue-board/api/planEdits.mjs: the Plans room row edits.
 //
 // The Plans room row edits: POST /api/plan-capture ("+ New plan"), /api/plan-proposal (accept, decline, merge on an
-// Inbox row), /api/plan-bulk (multi select and change in the row), /api/plan-undo, /api/lawyerPackage and
+// Inbox row), /api/plan-bulk (multi select and change in the row), /api/plan-undo and
 // /api/plan-to-task ("Add to queue" on a plan entry, PC-3: a PROPOSED task through `ravenseat add --plan`).
 //
 // Moved out of queue-board.mjs unchanged (SPLIT-1). A handler that needs the server takes its context `ctx` first:
@@ -22,10 +22,8 @@ import { planSelectionWrite, planWriteAnswer, expectValid } from './plans.mjs';
 
 const require = createRequire(import.meta.url);
 const INBOX = require('../../lib/planInbox.js');
-const P = require('../../lib/queuePlan.js');
 const PRIVACY = require('../../lib/queuePlanView.js');
 const PROPOSALS = require('../../lib/planProposal.js');
-const QARCH = require('../../lib/queueArchive.js');
 const { clientValue, formFiles, formTitle, formWaits, unknownWaits, TYPE_NAME } = require('../../lib/queueTaskEdit.js');
 const { readQueueOrEmpty } = require('../../lib/stateFile.js');
 
@@ -144,69 +142,6 @@ async function planUndo(ctx, b) {
       ok: true,
       undone,
       message: `Undone (${undone === 1 ? 'one change' : `${undone} changes`}).`,
-    },
-  };
-}
-
-// The lawyer package. dry = preview (the text, and whether the file already exists); otherwise the draft is written
-// atomically to the path queuePlan.lawyerPackage gives (relative to the main tree). A file that exists with other content
-// is replaced only with `replace: true`. The file is a draft from the plan register: nothing is sent anywhere, and
-// the plan register does not change (it is written only via queue.mjs).
-function lawyerPackageWrite(ctx, b) {
-  if (typeof P.lawyerPackage !== 'function')
-    return { status: 404, answer: { ok: false, message: 'The lawyer package does not exist in this version.' } };
-  const reg = fs.existsSync(ctx.PLAN_FILE)
-    ? P.normalize(JSON.parse(fs.readFileSync(ctx.PLAN_FILE, 'utf8')))
-    : P.emptyRegister();
-  const queue = fs.existsSync(ctx.FILE) ? QARCH.withArchive(JSON.parse(fs.readFileSync(ctx.FILE, 'utf8')), ctx.FOLDER) : {};
-  const pk = P.lawyerPackage(reg, queue, { now: new Date() });
-  const file = path.join(ctx.SOURCE_ROOT, ...pk.path.split('/'));
-  const folder = path.dirname(file);
-  // Path guard: the path must lie inside the main tree, and neither the folder nor the file can be a symlink (then the write could
-  // end up somewhere else).
-  if (!path.resolve(file).startsWith(path.resolve(ctx.SOURCE_ROOT) + path.sep))
-    return { status: 400, answer: { ok: false, message: `${pk.path}: outside the project.` } };
-  for (const x of [folder, file])
-    if (fs.existsSync(x) && fs.lstatSync(x).isSymbolicLink())
-      return {
-        status: 400,
-        answer: { ok: false, message: `${pk.path}: symlinks are not written to.` },
-      };
-  const exists = fs.existsSync(file);
-  const equal = exists && fs.readFileSync(file, 'utf8') === pk.text;
-  if (b.dry === true)
-    return {
-      status: 200,
-      answer: {
-        ok: true,
-        dry: true,
-        path: pk.path,
-        text: pk.text,
-        points: pk.points,
-        exists,
-        equal,
-      },
-    };
-  if (exists && !equal && b.replace !== true)
-    return {
-      status: 409,
-      answer: {
-        ok: false,
-        confirm: true,
-        message: `${pk.path} already exists with other content (maybe edited by hand). Replace it?`,
-      },
-    };
-  fs.mkdirSync(folder, { recursive: true });
-  require('../../lib/store/fileBackend.js').writeText(file, pk.text, { mkdir: false });
-  const n = pk.points.length;
-  console.log(`${new Date().toLocaleTimeString('en-GB')} lawyerPackage ${pk.path}: ${n} points`);
-  return {
-    status: 200,
-    answer: {
-      ok: true,
-      path: pk.path,
-      points: pk.points,
-      message: `The lawyer package is saved in ${pk.path} (${n} ${n === 1 ? 'point' : 'points'}). It has not been sent.`,
     },
   };
 }
@@ -384,7 +319,6 @@ export function planEditRoutes(ctx) {
     planProposal: (...args) => planProposal(ctx, ...args),
     planBulk: (...args) => planBulk(ctx, ...args),
     planUndo: (...args) => planUndo(ctx, ...args),
-    lawyerPackageWrite: (...args) => lawyerPackageWrite(ctx, ...args),
     planToTask: (...args) => planToTask(ctx, ...args),
   };
 }

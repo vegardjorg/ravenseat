@@ -287,6 +287,17 @@ const ROWS = Object.freeze([
   row('testChanged.testTimeoutSec', 'load', 'integer', 'Fixed test time limit (seconds)',
     'A fixed vitest test and hook time limit for every test:changed run and quick gate, said in one line. Empty = the ' +
     'vitest config (60 s).'),
+  // Friction: on warn (the default) one message, nothing stops, 0 tokens. On stop a delivery over the room costs a fix
+  // round. The size of the room is fixed in lib/testRoom.js and is no setting: a number here would only grow.
+  row('testWeakening.room', 'tests', 'choice', 'Limit on new test lines per task',
+    'A task may add test lines up to half of its new code lines (100 are always fine), plus 40 for each fix round this limit did not start. Warn: ' +
+    'one message in the precheck and at receive. Stop: the precheck is red and receive sends the task back. Off: not counted.', {
+      choices: ['off', 'warn', 'stop'],
+      weakens: rankWeakens(['stop', 'warn', 'off']),
+      protects: 'A test suite that grows faster than the code, so every run gets slower and every change takes longer.',
+      whyNot: 'Nobody sees the suite grow one task at a time; without the count it is noticed when the tests are already slow.',
+      changes: 'New test lines are no longer counted, in the precheck or at receive. Doctor will report it.',
+    }),
   row('testWeakening.testPaths', 'tests', 'list', 'More test paths',
     'More file patterns that count as test files for the test weakening warning, on top of the usual ones (the same ' +
     'pattern rules as protectedPaths).'),

@@ -395,16 +395,9 @@ function addedLines(diff) {
 }
 
 /**
- * The hits in a list of added lines: [{ file, line, rule, commit? }], at most one per line. The matched text is never
- * returned. `commit` is there when the lines came from `git log -p`.
- * @param {{ file: string, line: number, text: string, commit?: string }[]} lines
- */
-function scanLines(lines) {
-  return sortLines(lines).hits;
-}
-
-/**
- * scanLines with the test fakes apart: { hits, testFakes }. With no `testPrefix` (or "") every hit is in `hits`.
+ * The hits in a list of added lines, with the test fakes apart: { hits, testFakes }, each [{ file, line, rule, commit? }],
+ * at most one per line. The matched text is never returned. `commit` is there when the lines came from `git log -p`.
+ * With no `testPrefix` (or "") every hit is in `hits`.
  * @param {{ file: string, line: number, text: string, commit?: string }[]} lines
  * @param {string} [testPrefix]  secretScan.testPrefix (receive only)
  * @param {number} [end]  the scan's deadline (Date.now() ms). Checked before each line (review round 6 M1): out of time
@@ -683,7 +676,7 @@ function question(result) {
 }
 
 module.exports = {
-  DEADLINE_MS, PATTERNS, addedLines, scanLines, sortLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
+  DEADLINE_MS, PATTERNS, addedLines, sortLines, matchLine, matchValue, isQuietFile, isEnvFile, isTestPath, isTestFake,
   safeTestPrefix,
   gitleaksFindings, scanPush, scanRange, holdCode, holdFound, hitText, question,
 };

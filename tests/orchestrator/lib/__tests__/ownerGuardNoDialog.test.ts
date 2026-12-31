@@ -639,18 +639,12 @@ describe('held owner spend: the reason it gives no pass', () => {
     const transcript = join(dir, 'session.jsonl');
     const data = join(dir, 'data');
     AA.holdOwnerSpend(transcript);
-    try {
-      const held = AA.ownerAnswerOptions(transcript, () => data);
-      expect(held.ownerSpend('k-1')).toBe(true);
-      const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
-      AA.releaseOwnerSpend(transcript);
-      expect(SP.spendOwnerLineWhy(data, 'k-1')).toBe(true);
-      AA.holdOwnerSpend(transcript);
-      expect(held.ownerSpend('k-1')).toBe(SP.SPENT_ALREADY);
-      expect(AA.ownerAnswerOptions(transcript, () => null).ownerSpend('k-1')).toBe('no data folder is known');
-      expect(held.ownerSpend('')).toBe('the owner line has no key');
-    } finally {
-      AA.releaseOwnerSpend(transcript);
-    }
+    const held = AA.ownerAnswerOptions(transcript, () => data);
+    expect(held.ownerSpend('k-1')).toBe(true);
+    const SP = require('../../../../plugin/scripts/orchestrator/lib/approval/spend.js');
+    expect(SP.spendOwnerLineWhy(data, 'k-1')).toBe(true);
+    expect(held.ownerSpend('k-1')).toBe(SP.SPENT_ALREADY);
+    expect(AA.ownerAnswerOptions(transcript, () => null).ownerSpend('k-1')).toBe('no data folder is known');
+    expect(held.ownerSpend('')).toBe('the owner line has no key');
   });
 });

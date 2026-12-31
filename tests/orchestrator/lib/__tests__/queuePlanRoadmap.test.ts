@@ -6,7 +6,7 @@
 //   - every plan lands in exactly one horizon (Inbox, Waiting on you, Now, Next, Later, Done, Dropped), first match wins,
 //     and a built plan is Done whatever its priority, so a finished plan never sits in Next or Later,
 //   - the status in words and the next step are plain sentences derived from the data, with no new stored field,
-//   - warnings (deadline, stale check, legal points) are words, never only an icon,
+//   - warnings (deadline, stale check) are words, never only an icon,
 //   - the sentence under the title is the person's summary, else the lead from the plan document (marked as such),
 //     clipped at a word boundary near 200 characters,
 //   - the lead follows the task panel's rule (a purpose heading first, then a bold label, then the first prose
@@ -44,7 +44,6 @@ function entry(id: string, extra: Post = {}): Post {
     deadline: null,
     sources: [],
     ownerQuestions: [],
-    legal_open: 0,
     stale: false,
     finished: 0,
     total: 0,
@@ -154,15 +153,11 @@ describe('planStatus: status in words and the next step', () => {
 });
 
 describe('planNotes: warnings as words', () => {
-  it('deadline, stale and legal points as words', () => {
+  it('deadline and stale as words', () => {
     expect(V.planNotes(entry('PL-A', { deadline: '2026-12-01' }), NOW)).toEqual(['deadline in 12 days']);
     expect(V.planNotes(entry('PL-A', { deadline: '2026-11-19' }), NOW)).toEqual(['deadline today']);
     expect(V.planNotes(entry('PL-A', { deadline: '2026-11-10' }), NOW)).toEqual(['deadline passed 9 days ago']);
-    expect(V.planNotes(entry('PL-A', { legal_open: 2 }), NOW)).toEqual(['2 open legal points']);
-    expect(V.planNotes(entry('PL-A', { legal_open: 1, stale: true, maturity: 'ready' }), NOW)).toEqual([
-      'the check is stale',
-      '1 open legal point',
-    ]);
+    expect(V.planNotes(entry('PL-A', { stale: true, maturity: 'ready' }), NOW)).toEqual(['the check is stale']);
   });
 });
 
@@ -384,10 +379,7 @@ describe('the url: the roadmap surface and the start view', () => {
       'inbox',
       'issues',
       'entries',
-      'doc',
-      'jur',
       'decision',
-      'launch',
     ]);
     expect(V.MORE_VIEWS.map((x: { id: string }) => x.id)).toEqual(['overview', 'map', 'treeMap', 'dep']);
   });

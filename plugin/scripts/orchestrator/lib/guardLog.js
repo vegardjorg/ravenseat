@@ -448,11 +448,6 @@ function commandConfigEntries(cfg) {
   return out;
 }
 
-/** Command-bearing config keys set outside the CLI (not yet explained by a setting-weakened or outside-cli row). */
-function outsideCliCommands(cfg, rows) {
-  return outsideCli(commandConfigEntries(cfg), rows);
-}
-
 /** The hash a command key's row keeps instead of its value (cicd-RV79). */
 function valueHash(value) {
   return require('node:crypto').createHash('sha256').update(JSON.stringify(value) ?? 'undefined').digest('hex');
@@ -604,7 +599,6 @@ module.exports = {
   valueHash,
   commandConfigEntries,
   outsideCli,
-  outsideCliCommands,
   outsideCliRow,
   outsideCliFindings,
   outsideCliText,

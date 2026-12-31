@@ -6,7 +6,7 @@
 //     or danger token: the Plans list, the facet options, the tree map, the structure legend and the dependency
 //     nodes all use the area cards' priority colors (strong primary for Now, the warn tone for Owner, a muted
 //     neutral for Later),
-//   - red stays for errors: the legal and overdue warning chips still use the error container,
+//   - red stays for errors: the overdue warning chip still uses the error container,
 //   - the list's priority symbols hold 4.5:1 on the list surfaces, the tree map's text holds 4.5:1 on its priority
 //     surface, and its edge (also the legend sample's edge) holds 3:1 against the surfaces around it, light and dark,
 //   - a Now field in the tree map keeps a visible selection and focus outline (not primary on primary).
@@ -66,8 +66,8 @@ describe('priority is never red in Plans', () => {
     expect(token(rule('.dep-node.pri-owner .dep-fill').fill)).toBe('tone-warn');
   });
 
-  it('red stays for errors: the legal and overdue warning chips keep the error container', () => {
-    expect(token(rule('.plans-warning.v-legal').background)).toBe('error-container');
+  it('red stays for errors: the overdue warning chip keeps the error container', () => {
+    expect(token(rule('.plans-warning.v-deadline-overdue').background)).toBe('error-container');
   });
 });
 

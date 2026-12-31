@@ -73,8 +73,6 @@ const BUILT_IN_TYPES = new Set([...READ_TYPES, ...PLUGIN_AGENT_TYPES]);
 /** Files Claude Code loads automatically (or that belong to memory), and that must not be read whole again. */
 const AUTO_LOADED = Object.freeze(['CLAUDE.md', 'CLAUDE.local.md', 'MEMORY.md']);
 
-/** Default context threshold for tracks (tokens). Overridden with TRACK_CONTEXT_WARNING. */
-const TRACK_THRESHOLD = 280_000;
 /** A file in largeFiles over this many lines must be read in excerpts. Overridden with READ_GUARD_MAX_LINES. */
 const MAX_LINES = 300;
 /** Any text file over this many lines must be read in excerpts (Read only takes the first 2000 lines anyway). */
@@ -292,28 +290,6 @@ function cachedCompactions(cacheFile, transcriptPath, o = {}) {
   return { n: r.n, read: r.read };
 }
 
-const thousand = (n) => `${Math.round(n / 1000)}k`;
-
-/**
- * Context guard: should the track agent get a message now?
- * @param {{ agentType?: string|null, context?: number|null, threshold?: number, triggered?: number[] }} a
- *   triggered = the thresholds that have already given a message for this agent.
- * @returns {null | { threshold: number, message: string }}
- */
-function assessContext({ agentType, context, threshold = TRACK_THRESHOLD, triggered = [] } = {}) {
-  if (!agentType || !CONTEXT_TYPES.has(agentType)) return null; // the main session and other agent types: no effect
-  if (typeof context !== 'number' || !Number.isFinite(context)) return null;
-  if (!(threshold > 0) || context < threshold) return null;
-  if (triggered.includes(threshold)) return null; // once per threshold per agent
-  return {
-    threshold,
-    message:
-      `[contextGuard] Your context is about ${thousand(context)} tokens (guard at ${thousand(threshold)}). ` +
-      'Finish the step you are on, commit, write handover.md (what is done, what remains, next command) ' +
-      'and deliver PARTIAL. Every turn now costs much more than in a new track.',
-  };
-}
-
 /** Normalizes a path to forward slashes, so Windows and POSIX paths are treated alike. */
 const norm = (p) => String(p || '').replace(/\\/g, '/');
 
@@ -469,7 +445,6 @@ module.exports = {
   READ_TYPES,
   PLUGIN_AGENT_TYPES,
   AUTO_LOADED,
-  TRACK_THRESHOLD,
   MAX_LINES,
   BLOCK_LINES,
   lastContext,
@@ -479,7 +454,6 @@ module.exports = {
   subagentTranscript,
   countCompactionsFrom,
   cachedCompactions,
-  assessContext,
   readRules,
   queueAgentTypes,
   globToRegex,

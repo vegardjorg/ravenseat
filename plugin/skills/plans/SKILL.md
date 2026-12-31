@@ -7,7 +7,7 @@ description: Work with plans in the plan register (ravenseat plan). Fetches a pl
 
 Argument: **$ARGUMENTS**. The form is `<id|project|module>`, optionally with an instruction after it, e.g.
 `/plans PL-EX-1 (Example › Login › Password reset). Instruction: …` (the copy line from the board).
-`/plans jur <J-id>` and `/plans owner <Q-id>` go straight to a legal point or an owner question. Empty argument: run
+`/plans owner <Q-id>` goes straight to an owner question. Empty argument: run
 `ravenseat plan show` and ask what the owner wants to work on.
 
 Background: `${CLAUDE_PLUGIN_ROOT}/docs/plan-register.md`. The register lives in the main tree's `<dataFolder>/plans.json` and is written
@@ -21,7 +21,7 @@ queue). Never `node -e` or Write against `plans.json` or `queue.json`.
 ## 1. Fetch
 
 1. `ravenseat plan get <argument>`: the entries, the sources (with "DOES NOT EXIST" for dead
-   paths), the queue tasks with status, owner questions, legal points, dependencies and the copy line. Use `--json`
+   paths), the queue tasks with status, owner questions, dependencies and the copy line. Use `--json`
    when you need exact fields.
 2. **Mark the entry as being worked on** (pulse marker on the board): `ravenseat plan active <entry-id>` once per entry.
    The marker expires after 2 hours without updates; `plan active <entry-id> --end` when done.
@@ -41,7 +41,7 @@ Plain text, at most about 20 lines, for a non-technical reader:
 - **What the plan says**, in two or three sentences.
 - **What is built**, and what is missing, with file paths where it helps.
 - **Gaps and contradictions** between the plan, other plans and the code.
-- **Blocking owner questions and legal points**, each in plain language with a recommendation.
+- **Blocking owner questions**, each in plain language with a recommendation.
 - **Priority:** what the rules give (`ravenseat plan rules`), and whether that differs from what is set.
 - **Proposed next step** ("ready for the queue", "needs an owner answer first", "merge with PL-…", "drop: …").
 - **Decision:** the `Decision:` line from `plan get`, when there is one (see 3b).

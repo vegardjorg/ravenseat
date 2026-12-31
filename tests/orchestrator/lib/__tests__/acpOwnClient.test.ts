@@ -244,7 +244,7 @@ describe('acceptance 2: it is added, changed and removed on the board', () => {
     // The board's own change is explained in the time log, by a hash, so receive does not report it as one made outside.
     expect(b.rows()).toMatchObject([{ event: 'setting-weakened', key: 'clients.goose.acp', by: 'owner', via: 'board' }]);
     expect(JSON.stringify(b.rows())).not.toContain('--one two');
-    expect(GL.outsideCliCommands(KK.config(), b.rows())).toEqual([]);
+    expect(GL.outsideCliFindings({ cfg: KK.config(), rows: b.rows() })).toEqual([]);
 
     const change = form(await b.draw(), 'goose');
     expect([byId(change, 'agent-goose-command').value, byId(change, 'agent-goose-args').value, byId(change, 'agent-goose-auto').checked]).toEqual(['goose', 'acp\n--one two', true]);

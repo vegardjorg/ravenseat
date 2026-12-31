@@ -38,10 +38,10 @@ the made-up task `SAMPLE-1` in today's file, so delete that line afterwards.
 
 | You want | Plugins | What it takes |
 |---|---|---|
-| a ping when the queue needs you | `ntfy`, `notify-discord`, `slack-queue-idle`; `notify-sound` for a sound on this machine | an address in an environment variable (none for the sound). One way: you answer on the board |
+| a ping when the queue needs you | `ntfy`; `notify-sound` for a sound on this machine | an ntfy topic in an environment variable (nothing for the sound). One way: you answer on the board |
 | to answer from your phone | `telegram`, `slack`, `discord` | your own bot or app, the power `owner-answer`, and [pairing](#answers-from-a-chat) your chat user |
 | issues to become proposed tasks | `linear`, `jira` | a token. Nothing starts before you accept the proposal |
-| tasks to become issues | `linear-sync`, `jira-sync` | a token. Not together with the one above for the same service |
+| tasks to become issues | `linear`, `jira` | the same token, and `LINEAR_CREATE=on` or `JIRA_CREATE=on`: see [Issues from your tasks](#issues-from-your-tasks) |
 
 Then read its row in [Before you turn one on](#before-you-turn-one-on).
 
@@ -102,13 +102,9 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
 | `ntfy` | `queue.idle`, `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: that the queue is idle, how many new questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
 | `discord` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
-| `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
-| `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
-| `jira` | `task.status-changed` | turns a Jira Cloud issue with a label into a proposed task, and the issue follows the task, see [below](#jira-issues-as-proposals) | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_LABEL` (optional) | no |
-| `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task. Also lists your open issues on the Issues page, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
-| `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
-| `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
+| `jira` | `task.created`, `task.status-changed` | turns a Jira Cloud issue with a label into a proposed task, and the issue follows the task, see [below](#jira-issues-as-proposals). With `JIRA_CREATE=on` it also makes [an issue for each new task](#issues-from-your-tasks) | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_LABEL` (optional), `JIRA_CREATE` (optional), `JIRA_ISSUE_TYPE` (optional) | no |
+| `linear` | `task.created`, `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task. Also lists your open issues on the Issues page, see [below](#linear-issues-as-proposals). With `LINEAR_CREATE=on` it also makes [an issue for each new task](#issues-from-your-tasks) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional), `LINEAR_CREATE` (optional) | no |
 | `slack` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
 | `telegram` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends each owner question and proposed task to your private Telegram chat, takes a tap or a reply as your answer, and says when a task is ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
@@ -201,9 +197,7 @@ Run `ravenseat linear check` to see whose key it is, which teams it reads and ho
   than 3 characters.
 - Not yet tried against the real Linear. Only that can show if its filters and states work as Linear's published schema says,
   and how it reports a wrong key and its rate limit. If your first look fails, `hooks.log` says why.
-- **Use `linear` or `linear-sync`, not both.** `linear` makes tasks from issues, `linear-sync` makes issues from tasks. With both
-  on, `ravenseat plugins` and the board warn you. `linear` leaves an issue that `linear-sync` made or linked alone, and from
-  version 1.2.0 `linear-sync` makes no issue for an imported task.
+- It can also make issues from your tasks: see [Issues from your tasks](#issues-from-your-tasks).
 - What is imported is in `.ravenseat/linear/linear.json`, which git ignores. It is kept when you turn the plugin off.
 
 **Your open issues on the Issues page.** From version 1.1.0 the plugin is also [a source of issues](#a-source-of-issues): **Plans > Issues** on
@@ -212,7 +206,7 @@ cancelled or marked as a duplicate. They are fetched once a day until you choose
 
 - **It only reads.** A task or plan you make on the page moves nothing in Linear. Only the label does that.
 - **One issue, one task.** An issue that is a task by its label is shown as made into that task. One you made into a task or a plan on
-  the page gives no second task when it gets the label later: `hooks.log` says so once. What `linear-sync` made or linked is not listed. An
+  the page gives no second task when it gets the label later: `hooks.log` says so once. What was made from a task is not listed. An
   issue you move to another team in Linear gets a new key: one made into something on the page is then listed as new.
 - **When the fetch fails**, also half way, the list stays as it was, and the source's line on the page shows the fault.
   `ravenseat issues poll --source linear` says why.
@@ -275,12 +269,31 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
 - The token is sent only to the two addresses above. Any other one is refused, also one that is not https.
 - **When you change `JIRA_BASE_URL`**, nothing is imported or moved until you say if it is the same Jira site. The line in `hooks.log`
   tells how. Two sites can use the same numbers for their issues.
-- **Use `jira` or `jira-sync`, not both.** `jira` makes tasks from issues, `jira-sync` makes issues from tasks. With both on,
-  `ravenseat plugins` and the board warn you. `jira` leaves an issue that `jira-sync` made or linked alone, and from version 1.2.0
-  `jira-sync` makes no issue for an imported task.
+- It can also make issues from your tasks: see [Issues from your tasks](#issues-from-your-tasks).
 - Not yet tried against the real Jira. If your first look fails, `hooks.log` says why.
 - What is imported is in `.ravenseat/jira/jira.json`, which git ignores. It is kept when you turn the plugin off.
 - **Your open issues on the Issues page.** From version 1.1.0 the plugin is also [a source of issues](#a-source-of-issues): **Plans > Issues** on the board lists every open issue of the project, with no label, once a day until you choose another interval (`ravenseat issues every jira 3h`). It only reads. One issue gives one task: one you made into a task or a plan on the page gives no second task by its label. When a fetch fails, the list stays as it was, and `ravenseat issues poll --source jira` says why. The page takes the 200 newest and counts the rest. If you have 1.0.0 on already, move `.ravenseat/hooks/jira/` out of `.ravenseat/hooks/`, then run `ravenseat plugins enable jira`.
+
+### Issues from your tasks
+
+`linear` and `jira` can also make an issue for each new task. This is off, because it sends each new task's id, title and class to the
+service. Turn it on with the environment variable `LINEAR_CREATE=on` or `JIRA_CREATE=on`, set where the queue runs.
+
+- Each task that is added from then on gets one issue, also a proposed one. The issue moves with the task, and when the task is
+  merged it moves to done and gets a comment with the merge commit. Older tasks get none.
+- **A task that was made from an issue gets no second one**, and an issue made from a task never becomes a proposal.
+- A title with an issue's key in it, such as `[ENG-12]`, links that issue instead. If the service does not have it, a new one is made.
+- An issue made for a task is cancelled with it, also when you turn a proposal down. In Jira it stays where it is, and one line says so.
+  An issue that a title links, or that `linear-sync` or `jira-sync` stored, is never cancelled with its task.
+- When the service does not answer, the task waits and is tried again at the next looks. An issue that may have been made is looked
+  up first, so a task does not get two. `hooks.log` says why one waits.
+- Linear needs `LINEAR_TEAM_ID` when the key sees more than one team. Jira makes issues of the type `Task`, or `JIRA_ISSUE_TYPE`.
+
+**You use `linear-sync` or `jira-sync`?** They no longer ship. A copy you have turned on goes on working, and while it is on,
+the plugin makes no issues and says so once. To change over: set the variable, enable `linear` or `jira`, then run
+`ravenseat plugins disable linear-sync` (or `jira-sync`). The links the old one stored are used from then on, so no task gets a second
+issue. One thing is gone: a push is not commented. If you have an older copy of `linear` or `jira` too, move its folder out of
+`.ravenseat/hooks/` and enable it again: only `linear` 1.3.0 and `jira` 1.2.0 or newer make issues.
 
 ### Before and after pictures
 
@@ -418,8 +431,9 @@ message, with a number or your own words, and that is your answer. Make your own
 - A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
 - When you answer on the board, the message in Slack shows the answer.
 - **Short news in Slack:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
-- **`slack-queue-idle` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and
-  `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
+- **It replaces `slack-queue-idle`**, which no longer ships. This one needs more setup than a webhook address. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over.
+  With both on you get two messages when the queue is idle.
+- The message that the queue is idle holds counts only, and it is not tried again later when Slack is down.
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
   that message comes twice: reply to the newest.
 - When a scope is missing, the token is wrong or the bot is not in the channel, one line in `hooks.log` says which. So it does when
@@ -461,8 +475,9 @@ message, with a number or your own words, and that is your answer. Make your own
 - When you answer on the board, the bot replies to the question's message with the answer.
 - **Short news in Discord:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - A long question is cut, and says so. The choices are always shown whole.
-- **`notify-discord` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and `ravenseat plugins`
-  warns you. The idle message holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
+- **It replaces `notify-discord`**, which no longer ships. This one needs more setup than a webhook address. A copy you have turned on goes on working, and `ravenseat plugins` says how to change over.
+  With both on you get two messages when the queue is idle.
+- The message that the queue is idle holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
   left out.
 - While Discord is down, the questions wait and come when it answers again. If a message still comes twice, reply to the newest.
 - When the bot cannot write to you, the token is wrong or Discord will not take a message, one line in `hooks.log` says what to do.
@@ -545,7 +560,6 @@ A test of these runs in the project's main folder, not in a new worktree.
 |---|---|---|---|---|
 | `standup-note` | nothing | writes task ids and titles to a local file | local | `test` writes a line for `SAMPLE-1` in today's file |
 | `notify-sound` | a sound device | plays a sound | local | `test` plays it |
-| `notify-discord`, `slack-queue-idle` | a webhook address | sends a count to Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
 | `ntfy` | an ntfy topic | sends a count, and that the queue is idle. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping** |
 
 ### Answers from your phone
@@ -562,8 +576,7 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `linear`, `jira` | a token that can read and move issues | reads issues with the label and **adds proposed tasks**. Moves the issue when its task moves | not tried live | put the label on one issue and wait up to 5 minutes. `test` asks the service nothing |
-| `linear-sync`, `jira-sync` | a token that can create and move issues | sends each new task's id, title and class, **creates or links an issue**, moves it to done and comments commit ids | stand-in | `test` **creates a real issue** for the made-up task `SAMPLE-1`: delete it afterwards. Without the token it sends nothing and says so |
+| `linear`, `jira` | a token that can read and move issues | reads issues with the label and **adds proposed tasks**. Moves the issue when its task moves. Only with `LINEAR_CREATE=on` or `JIRA_CREATE=on`: sends each new task's id, title and class, **creates or links an issue**, and comments the merge commit | not tried live | put the label on one issue and wait up to 5 minutes. `test` asks the service nothing |
 
 ### Tasks on another machine
 

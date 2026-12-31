@@ -1345,7 +1345,7 @@ function findingOf(
       // A quote of a real owner line (any of the window) that does not name the call: the --reading fix, not a stale note.
       let quotedReal = false;
       // LOCK-GUARD-1 (item 2): a line that names the call, or the call's --reading, passes on ANY owner line of the last
-      // 30 minutes (the newest, then the older ones ownerAnswerOf keeps), in either assent mode: a later "ok" or a
+      // 30 minutes (the newest, then the older ones readAnswer keeps), in either assent mode: a later "ok" or a
       // follow-up question does not make it stale. The model states its reading; the owner's words are logged with it.
       // OWNER-ASK-FIX-1 (FR-216): a several-line answer counts per line, so one whole line of it is a quote of the owner too.
       // SECRET-YES-1: for a secret only the newest line, whole: a newer word of the owner always ends an older yes.

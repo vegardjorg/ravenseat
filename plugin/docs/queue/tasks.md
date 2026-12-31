@@ -422,7 +422,7 @@ For GitHub, two-way sync, issues as the source of truth and webhooks are not bui
 
 Linear and Jira are not part of these commands. They come as bundled plugins, off until you enable them: `linear` and
 `jira` turn a labelled issue into a proposed task and move the issue when the task's status changes (`linear` also lists your
-open issues on the Issues page), and `linear-sync` and
-`jira-sync` make or link an issue per task and update it at merge and push. The queue stays the source of truth, and an
+open issues on the Issues page). With `LINEAR_CREATE=on` or `JIRA_CREATE=on` they also make
+[an issue for each new task](plugins.md#issues-from-your-tasks). The queue stays the source of truth, and an
 imported issue is only a proposal until you approve it. Enabling one is your yes to what it sends: it then updates the
 tracker when those events happen, without the preview the GitHub commands have. See [the plugin catalog](plugins.md#the-catalog).
