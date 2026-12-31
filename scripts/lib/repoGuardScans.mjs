@@ -506,6 +506,8 @@ export const NOT_SETTINGS = new Map([
   ['worktree.baseRef', "a key of Claude Code's own settings.json"],
   ['worktree.created', 'a hook event (docs/queue/user-hooks.md)'],
   ['queue.idle', 'a hook event (docs/queue/user-hooks.md)'],
+  ['merge.red', 'a watched event (docs/queue/plugins.md)'],
+  ['merge.culprit', 'a watched event (docs/queue/plugins.md)'],
   ['focus.finished_at', 'a field in queue.json'],
   ['cost.phases', 'a field of a task'],
   ['cost.usd', 'a field of a task'],

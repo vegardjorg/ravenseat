@@ -1,6 +1,7 @@
-// linear 1.1.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Linear issue with a chosen label becomes a proposed
+// linear 1.2.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). A Linear issue with a chosen label becomes a proposed
 // task, and the issue then follows the task: in progress, done, cancelled. issues.mjs gives the Issues page the open issues,
 // and shares the calls and the link files here. An issue made into a task or a plan on that page gives no proposal here.
+// `ravenseat linear check` is check() at the end: it only reads, in Linear and nowhere else.
 //
 // A LOOK (every 5 minutes) asks Linear for the issues with the label that changed since the last look. Linear does not
 // promise that a new label changes updatedAt, so once an hour it asks for all of them. An issue it does not know gives
@@ -12,7 +13,7 @@
 // file there for changes while tasks run. Its folder ignores itself in git.
 //
 // WHAT AN ISSUE SAYS IS NOT YOUR WORD. Anyone who can write in Linear can write it. The task gets the title only, marked as
-// reporter text. Comments are never read: with your own key they carry your name, so they could not be told from yours.
+// reporter text, and the issue's address (addressOf). Comments are never read: with your own key they carry your name, so they could not be told from yours.
 //
 // The key is only sent in the Authorization header to api.linear.app, and never printed or written to a file. No redirect is
 // followed. An issue made or linked by the sample linear-sync is left to that one. Plain Node 18+, no imports from Ravenseat.
@@ -20,7 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export const NAME = 'linear';
 export const ENV_KEY = 'LINEAR_API_KEY';
@@ -140,7 +141,9 @@ export const fromSync = (n, synced) => synced.has(n.id) || synced.has(n.identifi
 // ---- Linear ----
 
 const Q_ISSUES =
-  'query($filter: IssueFilter, $after: String) { issues(filter: $filter, first: 50, after: $after, orderBy: updatedAt) { nodes { id identifier title description updatedAt state { type } } pageInfo { hasNextPage endCursor } } }';
+  'query($filter: IssueFilter, $after: String) { issues(filter: $filter, first: 50, after: $after, orderBy: updatedAt) { nodes { id identifier title description url updatedAt state { type } } pageInfo { hasNextPage endCursor } } }';
+const Q_COUNT = 'query($filter: IssueFilter, $after: String) { issues(filter: $filter, first: 100, after: $after, orderBy: createdAt) { nodes { id } pageInfo { hasNextPage endCursor } } }';
+const Q_WHO = 'query($teams: TeamFilter) { viewer { name email } organization { name } teams(filter: $teams, first: 50) { nodes { key name } } }';
 const Q_STATES = (type) => `query($id: String!) { issue(id: $id) { id state { type } team { states(filter: { type: { eq: "${type}" } }, first: 50) { nodes { id position } } } } }`;
 const M_MOVE = 'mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }';
 
@@ -357,9 +360,26 @@ async function follow(ctx, place) {
 
 // ---- the import ----
 
+/**
+ * The issue's address on linear.app. Of the one Linear gives, only the workspace and the key are kept: the rest is made from the
+ * title. Any other host or form gives the address built from the key alone.
+ */
+export function addressOf(issue) {
+  const key = issue.identifier;
+  try {
+    const u = new URL(issue.url);
+    const [, workspace, named] = /^\/([A-Za-z0-9_-]{1,64})\/issue\/([^/]+)/.exec(u.pathname) ?? [];
+    if (u.origin === 'https://linear.app' && !u.username && !u.password && named === key) return `https://linear.app/${workspace}/issue/${key}`;
+  } catch {
+    // no address: the one below
+  }
+  return `https://linear.app/issue/${key}`;
+}
+
 /** The proposal for an issue. No size: an issue does not say one, so the owner sets it. */
 export function taskFor(issue, id) {
   const title = clean(issue.title, TITLE_MAX) || `Linear issue ${issue.identifier}`;
+  const address = addressOf(issue);
   return {
     id,
     title,
@@ -367,6 +387,9 @@ export function taskFor(issue, id) {
     class: 'K',
     mission: [
       `Work on Linear issue ${issue.identifier}.`,
+      '',
+      `Address: ${address}`,
+      "The issue's description is not copied into this task. The issue is on the board's Issues page, and its text is at the address.",
       '',
       `The issue's title, as the reporter wrote it: "${title}".`,
       '',
@@ -378,7 +401,7 @@ export function taskFor(issue, id) {
     value: 5,
     content_min: null,
     feature: 'Linear issues',
-    source: `Linear issue ${issue.identifier} (${issue.id})`,
+    source: `Linear issue ${issue.identifier}, ${address} (${issue.id})`, // lib/issueSources.js labelSourceLine reads this form
   };
 }
 
@@ -589,6 +612,53 @@ export async function main({
   return 0;
 }
 
+// ---- ravenseat linear check ----
+
+/** What to do about a failure of a check. */
+function todoFor(e, team) {
+  if (/refused the key/.test(e.message)) return `Make a new key in Linear (Settings, then Security & access), set ${ENV_KEY} to it and open a new terminal`;
+  if (/rate limit/.test(e.message)) return 'Run it again in an hour';
+  if (e instanceof Quiet && !e.stop && team) return `Check ${ENV_TEAM}: it must be the id of a team (a UUID), not its key or name`;
+  return 'Check your network and that Linear works in your browser, then run it again';
+}
+
+/**
+ * Says whose key it is, which teams are read, and how many open issues have the label. Returns 0, or 1 after one line on err
+ * that says what is wrong and what to do. It writes no file, and no line ever has the key.
+ * @param {{ env?: object, send?: typeof fetch, now?: () => number, out?: (line: string) => void, err?: (line: string) => void }} [o]
+ */
+export async function check({ env = process.env, send = fetch, now = Date.now, out = (l) => process.stdout.write(`${l}\n`), err = (l) => process.stderr.write(`${l}\n`) } = {}) {
+  const key = String(env[ENV_KEY] ?? '').trim();
+  const team = String(env[ENV_TEAM] ?? '').trim();
+  const label = String(env[ENV_LABEL] ?? '').trim() || LABEL;
+  const fail = (line, todo) => {
+    err(`${NAME}: ${line}. ${todo}.`.replaceAll(key || '\0', '…'));
+    return 1;
+  };
+  if (!key) return fail(`${ENV_KEY} is not set, so nothing was asked`, 'Set it as an environment variable for your user, open a new terminal and run it again');
+  const end = now() + BUDGET_MS;
+  const ctx = { key, send, left: () => end - now() };
+  try {
+    const who = await gql(ctx, Q_WHO, { teams: team ? { id: { eq: team } } : {} });
+    if (!isMap(who.viewer) || !Array.isArray(who.teams?.nodes)) throw new Quiet('Linear answered without the account or its teams', { stop: true });
+    const teams = who.teams.nodes.map((x) => `${clean(x?.key, 20)} (${clean(x?.name, 60)})`);
+    if (!teams.length) return fail(team ? `the key sees no team with the id in ${ENV_TEAM}` : 'the key sees no team', team ? `Correct ${ENV_TEAM}, or take it away to read every team` : 'Ask an administrator of your Linear workspace for access');
+    const filter = { labels: { name: { eq: label } }, state: { type: { nin: ENDED } }, ...(team ? { team: { id: { eq: team } } } : {}) };
+    const open = new Set((await readPages(ctx, Q_COUNT, filter)).map((n) => n?.id)).size;
+    const { name, email } = who.viewer;
+    const lines = [
+      `Account: ${clean(name, 80) || 'without a name'}${email ? ` (${clean(email, 120)})` : ''} in ${clean(who.organization?.name, 80) || 'a workspace without a name'}`,
+      `${teams.length === 1 ? 'Team' : 'Teams'}: ${teams.slice(0, 10).join(', ')}${teams.length > 10 ? `, and ${teams.length - 10}${teams.length === 50 ? ' or more' : ''} others` : ''}`,
+      'The key may read issues. Linear does not say if it may also move them: a key with only read access imports issues, but they do not follow their tasks',
+      `Open issues with the label "${clean(label, 100)}": ${open}`,
+    ];
+    for (const line of lines) out(line.replaceAll(key, '…'));
+    return 0;
+  } catch (e) {
+    return fail(reason(e), todoFor(e, team));
+  }
+}
+
 /** stdin as text. */
 async function readInput(stream = process.stdin) {
   let input = '';
@@ -596,4 +666,6 @@ async function readInput(stream = process.stdin) {
   return input;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) process.exitCode = await main({ input: await readInput() });
+// The real path: import.meta.url has it, and argv does not when the project is behind a link.
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))
+  process.exitCode = process.argv[2] === 'check' ? await check() : await main({ input: await readInput() });

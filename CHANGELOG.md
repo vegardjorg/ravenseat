@@ -29,6 +29,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The morning brief shows a stop also when an agent was cut off earlier the same night.
 - The check of an issue uses Claude Code's structured answer, so a judged issue no longer stays unchecked because of the form; a task from an issue gets files only when the check says the problem is real, and a title that changed while it was read is marked as changed.
 - A task whose merge waits on a "Merge it / Change it" question is merged automatically only after a clear yes; after "Change it" or any other answer it waits for a fix round with a new commit, or for "Merge it" as the answer.
+- `ravenseat cost` and `ravenseat schedule` answer much sooner on a large queue, with the same numbers.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.
@@ -61,11 +62,13 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Your own task types can be made, copied, changed, turned off and deleted in Settings on the board, with who builds, who reviews and which checks run, a new reviewer can be made there from a text, and the type can be chosen, seen and filtered on tasks.
 - A task type of your own can make a task by itself after a merge or on a schedule, as a proposal unless you let it start on the board, with one open task for each trigger and at most 3 a day.
 - Choose which folders git leaves out, such as your notes, also go in the private queue backup, on the board or with `ravenseat backup folders`.
+- A task made from a Jira or Linear label has the issue's address, as a link on its card; the plugin `jira` lists your project's open issues on the Issues page; and `ravenseat jira check` and `ravenseat linear check` say if your setup works
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
 - When an unfinished delivery comes in again, reviewers read only what is new since their last review, with the findings that are still open.
 - An edit, a cancel or a decline on the board shows at once with a "Saving …" mark and is saved in the background; a refused save puts the old value back, says why and keeps what you wrote.
+- The ntfy plugin pings your phone soon after each new question, not once an hour, and once when the queue is idle; without the text setting it still sends only counts
 
 ### Hardened
 - When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).

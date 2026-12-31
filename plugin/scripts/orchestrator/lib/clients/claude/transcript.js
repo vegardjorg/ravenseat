@@ -235,7 +235,9 @@ function* readLines(filePath, { start = 0, chunkBytes = LINE_CHUNK, strict = fal
     const decoder = new StringDecoder('utf8');
     const buf = Buffer.alloc(Math.max(1, Number(chunkBytes) || LINE_CHUNK));
     let pos = Math.max(0, Number(start) || 0);
-    let rest = '';
+    // The pieces of the line that is not ended yet, joined once at its end: a line can be many MB (a picture, a large tool
+    // result), and joining and searching it again for every chunk took minutes on a large transcript.
+    let held = [];
     for (;;) {
       let n;
       try {
@@ -246,11 +248,18 @@ function* readLines(filePath, { start = 0, chunkBytes = LINE_CHUNK, strict = fal
       }
       if (n <= 0) break;
       pos += n;
-      const parts = (rest + decoder.write(buf.subarray(0, n))).split('\n');
-      rest = parts.pop();
+      const parts = decoder.write(buf.subarray(0, n)).split('\n');
+      const last = parts.pop();
+      if (parts.length) {
+        held.push(parts[0]);
+        parts[0] = held.join('');
+        held = [];
+      }
+      held.push(last);
       for (const l of parts) yield l;
     }
-    rest += decoder.end();
+    held.push(decoder.end());
+    const rest = held.join('');
     if (rest) yield rest;
   } finally {
     fs.closeSync(fd);

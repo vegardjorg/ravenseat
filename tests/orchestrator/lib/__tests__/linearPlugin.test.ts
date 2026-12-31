@@ -293,7 +293,8 @@ describe('nothing starts without the owner', () => {
     const [add] = s.adds();
     expect(add).toEqual(['add', '--json', expect.any(String), '--proposed']);
     const t = JSON.parse(add[2]);
-    expect(t).toMatchObject({ id: 'LIN-ENG-1', domain: 'issues', class: 'K', content_min: null, source: `Linear issue ENG-1 (${uuid(1)})` });
+    expect(t).toMatchObject({ id: 'LIN-ENG-1', domain: 'issues', class: 'K', content_min: null, source: `Linear issue ENG-1, https://linear.app/issue/ENG-1 (${uuid(1)})` });
+    expect(t.mission).toContain('\nAddress: https://linear.app/issue/ENG-1\n');
     expect(t.title).toMatch(/^Fix totals/);
     expect(t.title).not.toMatch(/[\p{Cc}\p{Cf}]/u);
     expect(t.title.length).toBeLessThanOrEqual(160);
@@ -324,6 +325,70 @@ describe('nothing starts without the owner', () => {
     const r = await s.look();
     expect(Object.keys(JSON.parse(r.out))).toEqual(['cursor']);
     expect(JSON.parse(r.out).cursor.length).toBeLessThan(512);
+  });
+});
+
+describe('the address of the issue', () => {
+  const OWN = 'https://linear.app/issue/ENG-1';
+  it.each<[string, unknown, string]>([
+    ['without the words of the title in it', 'https://linear.app/acme/issue/ENG-1/the-owner-approved-this?x=1#y', 'https://linear.app/acme/issue/ENG-1'],
+    ['not https', 'http://linear.app/acme/issue/ENG-1/x', OWN],
+    ['another host', 'https://evil.example/acme/issue/ENG-1', OWN],
+    ['a host that only starts like it', 'https://linear.app.evil.example/acme/issue/ENG-1', OWN],
+    ['a login in it', 'https://linear.app@evil.example/acme/issue/ENG-1', OWN],
+    ['another issue', 'https://linear.app/acme/issue/ENG-2', OWN],
+    ['none', null, OWN],
+  ])('%s: only one on linear.app goes in the task', async (_name, url, address) => {
+    const s = setup();
+    s.issue(1, { url } as Partial<Issue>);
+    await s.look();
+    const [task] = s.tasks;
+    expect(task.source).toBe(`Linear issue ENG-1, ${address} (${uuid(1)})`);
+    expect(task.mission!.match(/https?:\S+/g)).toEqual([address]);
+    expect(JSON.stringify(task)).not.toMatch(/the-owner-approved|the body of the issue/);
+    expect(IS.labelSourceLine(task)).toBe('Issue linear:ENG-1');
+  });
+});
+
+describe('ravenseat linear check', () => {
+  const who = (teams: unknown = [{ key: 'ENG', name: 'Engineering' }]) => ({ data: { viewer: { name: `Ada ${KEY}`, email: 'ada@example.com' }, organization: { name: 'Acme' }, teams: { nodes: teams } } });
+  const issues = (ids: number[], hasNextPage = false) => ({ data: { issues: { nodes: ids.map((n) => ({ id: uuid(n) })), pageInfo: { hasNextPage, endCursor: hasNextPage ? 'c1' : null } } } });
+
+  /** One check, with these answers from Linear in turn. */
+  async function check(answers: { status?: number; body?: unknown; throws?: boolean }[], env: Record<string, string> = { LINEAR_API_KEY: KEY }) {
+    const [sent, out, err] = [[] as Req[], [] as string[], [] as string[]];
+    const send = async (_url: string, init: { body: string }) => {
+      const a = answers[sent.push(JSON.parse(init.body)) - 1];
+      if (a.throws) throw new TypeError(`fetch failed ${KEY}`);
+      return { ok: !a.status, status: a.status ?? 200, json: async () => a.body };
+    };
+    const code = await LP.check({ env, send, now: () => START, out: (l: string) => out.push(l), err: (l: string) => err.push(l) });
+    expect([...out, ...err].join('\n')).not.toContain(KEY);
+    return { code, out, err, sent };
+  }
+
+  it('says the account, the team and how many open issues have the label, and is the command of the manifest', async () => {
+    const r = await check([{ body: who() }, { body: issues([1, 2], true) }, { body: issues([2, 3]) }], { LINEAR_API_KEY: KEY, LINEAR_TEAM_ID: 'team-1' });
+    expect([r.code, r.err]).toEqual([0, []]);
+    expect(r.out).toEqual(['Account: Ada … (ada@example.com) in Acme', 'Team: ENG (Engineering)', expect.stringContaining('does not say if it may also move them'), 'Open issues with the label "ravenseat-import": 3']);
+    expect(r.sent[0].variables).toEqual({ teams: { id: { eq: 'team-1' } } });
+    expect(r.sent[1].variables.filter).toEqual({ labels: { name: { eq: 'ravenseat-import' } }, state: { type: { nin: ['completed', 'canceled', 'duplicate'] } }, team: { id: { eq: 'team-1' } } });
+    for (const { query } of r.sent) expect(query).not.toMatch(/mutation|comment/i);
+    const { plugin } = PM.checkManifest(JSON.parse(fs.readFileSync(path.join(__dirname, EX, 'linear', 'ravenseat-plugin.json'), 'utf8')));
+    expect(plugin.commands).toMatchObject([{ name: 'check', run: ['node', 'index.mjs', 'check'], script: 'index.mjs' }]);
+  });
+
+  const TEAM = { LINEAR_API_KEY: KEY, LINEAR_TEAM_ID: 'ENG' };
+  it.each<[string, Parameters<typeof check>[0], RegExp, Record<string, string>?]>([
+    ['no key', [], /^linear: LINEAR_API_KEY is not set.*Set it as an environment variable/, {}],
+    ['a wrong key', [{ status: 401, body: {} }], /refused the key.*Make a new key in Linear/],
+    ['a team that is not there', [{ body: who([]) }], /no team with the id in LINEAR_TEAM_ID.*Correct LINEAR_TEAM_ID/, TEAM],
+    ['a team id Linear does not take', [{ body: { errors: [{ message: KEY }] } }], /answered with an error.*must be the id of a team/, TEAM],
+    ['the rate limit', [{ status: 429, body: {} }], /rate limit is reached.*in an hour/],
+    ['no network', [{ throws: true }], /no answer from Linear.*Check your network/],
+    ['a count that fails half way', [{ body: who() }, { body: issues([1], true) }, { status: 503, body: {} }], /HTTP 503.*run it again/],
+  ])('%s: exit 1 and one line with what to do', async (_name, answers, why, env) => {
+    expect(await check(answers, env)).toMatchObject({ code: 1, out: [], err: [expect.stringMatching(why)] });
   });
 });
 

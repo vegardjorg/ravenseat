@@ -5,9 +5,10 @@
 // gives none; (2) the import is always a proposal framed as reporter text, and no comment is ever read; (3) the issue follows
 // the task by the category of a status, never a name, also into a batch; (4) both address forms work and the token goes
 // nowhere else; (5) a missing permission, an ended token and a workflow without the step give one line each; (6) Jira down:
-// the newest state is kept and sent later; (7) an issue of jira-sync is left alone, and the other way round. Unit level: a
-// fake Jira, a fake command line and a fake clock, no child process and no network. The real script with the real command
-// line is one test in queueProposals.test.ts.
+// the newest state is kept and sent later; (7) an issue of jira-sync is left alone, and the other way round; (8) a task has the
+// issue's address and no other, and the card links it; (9) issues.mjs prints all the open issues for the Issues page or fails;
+// (10) check says what is set up, and never the token. Unit level: a fake Jira, a fake command line and a fake clock, no child
+// process and no network. The real script with the real command line is one test in queueProposals.test.ts.
 // =============================================================
 import { describe, it, expect, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -16,7 +17,10 @@ import path from 'node:path';
 
 const EX = '../../../../plugin/docs/queue/hooks-examples';
 const JP = await import(`${EX}/jira/index.mjs`);
+const JI = await import(`${EX}/jira/issues.mjs`);
 /* eslint-disable @typescript-eslint/no-require-imports */
+const IS = require('../../../../plugin/scripts/orchestrator/lib/issueSources.js');
+const ST = require('../../../../plugin/scripts/orchestrator/lib/issueStore.js');
 const PM = require('../../../../plugin/scripts/orchestrator/lib/pluginManifest.js');
 const PP = require('../../../../plugin/scripts/orchestrator/lib/pluginPump.js');
 const UH = require('../../../../plugin/scripts/orchestrator/lib/userHooks.js');
@@ -37,7 +41,7 @@ afterAll(() => {
   for (const d of temps) fs.rmSync(d, { recursive: true, force: true });
 });
 
-type Issue = { id: string; key: string; summary: string; labels: string[]; updated: number; category: string; /** The search finds it from then on: it lags behind. */ seenFrom?: number };
+type Issue = { id: string; key: string; summary: string; labels: string[]; updated: number; category: string; /** The search finds it from then on: it lags behind. */ seenFrom?: number; description?: unknown };
 type Task = { id: string; status: string; title?: string; added_by?: string; source?: string; remarks?: string[]; merged_from?: string[]; folded_into?: string } & Record<string, unknown>;
 /** status: the name of the status it leads to. from: the categories it is open from, any when left out. */
 type Step = { id: string; name: string; to: string; status?: string; from?: string[]; fields?: Record<string, { required: boolean; hasDefaultValue: boolean }> };
@@ -76,6 +80,8 @@ function setup() {
     /** Issues that also come on the next page, as when they change between two pages. */
     repeat: 0,
     down: null as null | 'timeout' | number | Error,
+    /** The address Jira says people open it at. */
+    web: SITE as unknown,
     refuseStep: null as number | null,
     /** What a refused step says about its fields. */
     fieldErrors: {} as Record<string, string>,
@@ -126,22 +132,24 @@ function setup() {
     if (!scopes.includes(init.method === 'GET' ? 'read:jira-work' : 'write:jira-work')) return no(401, 'Unauthorized; scope does not match');
     if (init.method !== 'GET' && init.headers['Content-Type'] !== 'application/json') return no(415);
     const at = url.pathname.replace(/^.*\/rest\/api\/3\//, '');
+    if (at === 'serverInfo') return s.web === null ? no(401, 'Unauthorized; scope does not match') : reply(200, { baseUrl: s.web });
+    if (at === 'myself') return url.hostname === 'api.atlassian.com' && !scopes.includes('read:jira-user') ? no(401, 'Unauthorized; scope does not match') : reply(200, { displayName: 'Ada Lovelace' });
     const hidden = s.hidden && !s.may.BROWSE_PROJECTS;
     if (at === 'mypermissions' && (hidden || url.searchParams.get('projectKey') !== 'ENG')) return no(404, 'No project could be found with key');
     if (at === 'mypermissions' && !url.searchParams.get('permissions')!.split(',').every((p) => p in s.may)) return no(400, 'Unrecognized permission');
     if (at === 'mypermissions') return reply(200, { permissions: Object.fromEntries(url.searchParams.get('permissions')!.split(',').map((p) => [p, { key: p, havePermission: s.may[p] }])) });
     if (at === 'search/jql') {
       if (!s.may.BROWSE_PROJECTS) return reply(200, { issues: [], isLast: true });
-      const m = /^project = "ENG" AND labels = "([^"]+)"(?: AND updated >= "-(\d+)m")? ORDER BY updated ASC$/.exec(url.searchParams.get('jql')!);
+      const m = /^project = "ENG"(?: AND labels = "([^"]+)")?(?: AND updated >= "-(\d+)m")?( AND statusCategory != Done)? ORDER BY (?:updated ASC|created DESC)$/.exec(url.searchParams.get('jql')!);
       if (!m) return no(400, 'bad query');
-      const rows = s.issues.filter((i) => i.labels.includes(m[1]) && s.t >= (i.seenFrom ?? 0) && (!m[2] || i.updated >= s.t - Number(m[2]) * MIN)).sort((a, b) => a.updated - b.updated);
+      const rows = s.issues.filter((i) => (!m[1] || i.labels.includes(m[1])) && !(m[3] && i.category === 'done') && s.t >= (i.seenFrom ?? 0) && (!m[2] || i.updated >= s.t - Number(m[2]) * MIN)).sort((a, b) => a.updated - b.updated);
       const token = url.searchParams.get('nextPageToken');
       const from = token === null ? 0 : rows.findIndex((_, i) => pageToken(i) === token);
       if (from < 0) return no(400, 'The provided next page token is invalid');
       const end = from + s.pageSize;
       // As Jira does: only the fields that were asked for.
       const asked = url.searchParams.get('fields')!.split(',');
-      const all = (i: Issue) => ({ summary: i.summary, labels: i.labels, status: status(i.category), description: 'the body' });
+      const all = (i: Issue) => ({ summary: i.summary, labels: i.labels, status: status(i.category), description: 'description' in i ? i.description : 'the body', reporter: { displayName: 'Ada' }, created: '2026-12-01T10:00:00.000+0100', updated: '2026-12-02T10:00:00.000+0100' });
       const nodes = rows.slice(Math.max(0, from - s.repeat), end).map((i) => ({ id: i.id, key: i.key, fields: Object.fromEntries(Object.entries(all(i)).filter(([k]) => asked.includes(k))) }));
       return reply(200, { issues: nodes, ...(end < rows.length ? { nextPageToken: pageToken(end), isLast: false } : { isLast: true }) });
     }
@@ -198,6 +206,7 @@ function setup() {
     return r;
   };
   return Object.assign(s, {
+    send,
     issue,
     give,
     run,
@@ -352,7 +361,9 @@ describe('nothing starts without the owner', () => {
     const [add] = s.adds();
     expect(add).toEqual(['add', '--json', expect.any(String), '--proposed']);
     const t = JSON.parse(add[2]);
-    expect(t).toMatchObject({ id: 'JIRA-ENG-1', domain: 'issues', class: 'K', content_min: null, source: `Jira issue ENG-1 (${num(1)}) at acme.atlassian.net` });
+    expect(t).toMatchObject({ id: 'JIRA-ENG-1', domain: 'issues', class: 'K', content_min: null, source: `Jira issue ENG-1, ${SITE}/browse/ENG-1 (${num(1)}) at acme.atlassian.net` });
+    expect(t.mission).toContain(`\nAddress: ${SITE}/browse/ENG-1\n`);
+    expect(add[2]).not.toContain('the body');
     expect(t.title).toMatch(/^Fix totals/);
     expect(t.title).not.toMatch(/[\p{Cc}\p{Cf}]/u);
     expect(t.title.length).toBeLessThanOrEqual(160);
@@ -397,6 +408,293 @@ describe('nothing starts without the owner', () => {
     const r = await s.look();
     expect(Object.keys(JSON.parse(r.out))).toEqual(['cursor']);
     expect(JSON.parse(r.out).cursor.length).toBeLessThan(512);
+  });
+});
+
+describe('the address of the issue', () => {
+  it.each<[string, unknown, string | null]>([
+    ['the address of the site', SITE, `${SITE}/browse/ENG-1`],
+    ['an address that is not https', 'http://acme.atlassian.net', null],
+    ['another host', 'https://jira.example', null],
+    ['a host that only starts like the site', `${SITE}.evil.example`, null],
+    ['a login in the address', 'https://acme.atlassian.net@evil.example', null],
+    ['no text', { at: SITE }, null],
+    ['a refusal, as the token lacks the scope', null, null],
+  ])('with a token with scopes Jira is asked for it: %s', async (_name, web, address) => {
+    const s = setup();
+    Object.assign(s, { web });
+    s.env.JIRA_BASE_URL = SCOPED;
+    s.issue(1);
+    expect(await s.look()).toMatchObject({ code: 0, err: '' });
+    const [task] = s.tasks;
+    expect(task.source).toBe(`Jira issue ENG-1${address ? `, ${address}` : ''} (${num(1)}) at ${SCOPED.slice(8)}`);
+    expect(String(task.mission).match(/https?:\S+/g)).toEqual(address && [address]);
+    expect(IS.labelSourceLine(task)).toBe('Issue jira:ENG-1');
+    // The task is still known as the issue's own, and the look goes on as before.
+    s.task('JIRA-ENG-1').status = 'running';
+    await s.changed('JIRA-ENG-1');
+    expect(s.moves).toEqual([['ENG-1', '21']]);
+  });
+
+  it('when Jira is down as it is asked, the import waits for the next look', async () => {
+    const s = setup();
+    s.env.JIRA_BASE_URL = SCOPED;
+    s.issue(1);
+    const send = s.send;
+    const ask = (isDown: boolean) =>
+      JP.main({ input: JSON.stringify({ schema: 'ravenseat.events.v1', events: [], poll: { cursor: null } }), env: s.env, dir: s.dir, now: () => s.t, out: () => {}, err: () => {}, ask: async (a: string[]) => (s.commands.push(a), { code: a[0] === 'info' ? 1 : 0, out: '', err: 'Unknown task' }), send: async (url: string, init: Parameters<typeof send>[1]) => (isDown && url.endsWith('/serverInfo') ? { ok: false, status: 503, headers: new Headers() } : send(url, init)) });
+    expect([await ask(true), s.adds().length]).toEqual([1, 0]);
+    expect([await ask(false), s.adds().length]).toEqual([0, 1]);
+  });
+
+  it('is a link on the card in a new tab, and any other address in a source is text', () => {
+    const panel = fs.readFileSync(path.join(__dirname, '../../../../plugin/scripts/orchestrator/queue-board/board/panel.js'), 'utf8').replace(/\r\n/g, '\n');
+    expect(panel).toContain('k.source ? sourceLinks(k.source) : null');
+    const start = panel.indexOf('function sourceLinks(');
+    const el = (tag: string, attr: Record<string, string>) => ({ tag, ...attr });
+    const links = new Function('el', `${panel.slice(start, panel.indexOf('\n}\n', start) + 3)} return sourceLinks;`)(el) as (source: string) => (string | Record<string, string>)[];
+    for (const href of [`${SITE}/browse/ENG-1`, 'https://linear.app/acme/issue/ENG-1'])
+      expect(links(`Issue ENG-1, ${href} (1) at x`)).toEqual(['Issue ENG-1, ', { tag: 'a', class: 'issue-link', href, target: '_blank', rel: 'noopener noreferrer', text: href }, ' (1) at x']);
+    const others = ['http://linear.app/a', 'https://evil.example/a', 'https://linear.app.evil.example/a', 'https://linear.app@evil.example/a', 'https://me:pw@linear.app/a', 'https://linear.app:8443/a', 'https://atlassian.net/a', `java${'script'}:alert(1)//https:`, '<b>chat</b>'];
+    for (const text of others) expect(links(text).join('')).toBe(text);
+  });
+});
+
+describe('an issue made into a task or a plan on the Issues page and labelled later', () => {
+  /** What `ravenseat info jira:ENG-<n> --json` gives. */
+  const onPage = (s: { tasks: Task[] }, n: number, importedAs: string | null) => s.tasks.push({ id: `jira:ENG-${n}`, status: '', importedAs });
+
+  it('gives no second task, is said once, and is not asked about again', async () => {
+    const s = setup();
+    s.issue(1);
+    s.issue(2);
+    onPage(s, 1, 'PLAN-export');
+    onPage(s, 2, null);
+    expect(await s.look()).toMatchObject({ code: 0, err: 'jira: ENG-1 was made into PLAN-export on the Issues page, so its label gives no second task' });
+    expect(s.adds().map((c) => JSON.parse(c[2]).id)).toEqual(['JIRA-ENG-2']);
+    s.commands.length = 0;
+    expect((await s.look(60)).err).toBe('');
+    expect(s.commands).toEqual([['info', 'JIRA-ENG-2', '--json']]);
+  });
+
+  it('the same when the page gave its task the id a label gives', async () => {
+    const s = setup();
+    s.issue(1);
+    const item = { source: 'jira', key: 'ENG-1', title: 'Issue 1', url: null };
+    const id = IS.taskIdFor(item, new Set());
+    expect(id).toBe('JIRA-ENG-1');
+    onPage(s, 1, id);
+    s.tasks.push({ ...IS.taskFor(item, { id }), status: 'waiting' });
+    expect(await s.look()).toMatchObject({ code: 0, err: 'jira: ENG-1 was made into JIRA-ENG-1 on the Issues page, so its label gives no second task' });
+    expect(s.links()).toEqual({});
+    s.commands.length = 0;
+    expect(await s.look(60)).toMatchObject({ code: 0, err: '' });
+    expect(s.commands).toEqual([]);
+    s.task(id).status = 'running';
+    await s.changed(id);
+    expect(s.moves).toEqual([]);
+  });
+
+  it('a task of the label that the page knows is still the one of the label after a crash, with no second add', async () => {
+    const s = setup();
+    s.issue(1);
+    s.dieAfterAdd = true;
+    await s.look();
+    s.dieAfterAdd = false;
+    onPage(s, 1, 'JIRA-ENG-1');
+    expect(await s.look()).toMatchObject({ code: 0, err: '' });
+    expect(s.adds()).toHaveLength(1);
+    s.task('JIRA-ENG-1').status = 'running';
+    await s.changed('JIRA-ENG-1');
+    expect(s.moves).toEqual([['ENG-1', '21']]);
+  });
+
+  it('is forgotten with another site, whose numbers are its own', async () => {
+    const s = setup();
+    s.issue(1);
+    onPage(s, 1, 'PLAN-1');
+    await s.look();
+    s.tasks.length = 0;
+    s.env.JIRA_BASE_URL = 'https://other.atlassian.net';
+    await s.look(60);
+    expect(s.tasks.map((t) => t.id)).toEqual(['JIRA-ENG-1']);
+  });
+});
+
+describe('the open issues for the Issues page (issues.mjs)', () => {
+  type S = ReturnType<typeof setup>;
+  const para = (...content: object[]) => ({ type: 'paragraph', content });
+  const say = (text: string, href?: string) => ({ type: 'text', text, ...(href ? { marks: [{ type: 'link', attrs: { href } }] } : {}) });
+  const doc = (...content: object[]) => ({ type: 'doc', version: 1, content });
+
+  async function fetchOpen(s: S, o: object = {}) {
+    const [out, err] = [[] as string[], [] as string[]];
+    const code = await JI.main({ env: s.env, send: s.send, dir: s.dir, now: () => s.t, out: (l: string) => out.push(l), err: (l: string) => err.push(l), ...o });
+    return { code, out: out.join('\n'), err };
+  }
+  const itemsOf = async (s: S) => JSON.parse((await fetchOpen(s)).out).issues as Record<string, unknown>[];
+
+  it('prints every open issue of every page with its text and address, without a label, and only reads', async () => {
+    const s = setup();
+    Object.assign(s, { pageSize: 2, repeat: 1 });
+    s.issue(1, { labels: [], description: doc(para(say('The export is empty.'))) });
+    s.issue(2, { labels: [], description: null, category: 'indeterminate' });
+    s.issue(3, { category: 'done' });
+    s.issue(4, { labels: ['ravenseat', 'class-K'] }); // made by jira-sync
+    s.issue(5);
+    const got = await itemsOf(s);
+    expect(got.map((x) => x.key)).toEqual(['ENG-1', 'ENG-2', 'ENG-5']);
+    expect(got[0]).toEqual({ key: 'ENG-1', title: 'Issue 1', url: `${SITE}/browse/ENG-1`, author: 'Ada', createdAt: '2026-12-01T09:00:00.000Z', updatedAt: '2026-12-02T09:00:00.000Z', text: 'The export is empty.' });
+    expect(got[1].text).toBe('');
+    expect(new Set(s.requests.map((r) => r.method))).toEqual(new Set(['GET']));
+    expect(s.requests.map((r) => r.url.searchParams.get('fields')).join()).not.toContain('comment');
+    expect(fs.existsSync(s.file)).toBe(false);
+  });
+
+  it('makes plain text of the document format, and leaves nothing out in silence', () => {
+    const item = (...content: object[]) => ({ type: 'listItem', content });
+    const cell = (text: string) => ({ type: 'tableCell', content: [para(say(text))] });
+    const text = JI.textOf(
+      doc(
+        { type: 'heading', attrs: { level: 2 }, content: [say('Steps')] },
+        { type: 'bulletList', content: [item(para(say('Open '), say('the page', 'https://a.example/x'))), item(para(say('Wait'), { type: 'hardBreak' }, say('a bit')))] },
+        { type: 'codeBlock', content: [say('  a = 1\n  b = 2')] },
+        { type: 'table', content: [{ type: 'tableRow', content: [cell('A'), cell('B')] }] },
+        { type: 'paragraph' },
+        para({ type: 'mention', attrs: { id: '1', text: '@Ada' } }, say(' '), { type: 'inlineCard', attrs: { url: 'https://b.example' } }),
+        { type: 'mediaSingle', content: [{ type: 'media', attrs: { id: 'f' } }] },
+      ),
+    );
+    expect(text).toBe('Steps\n- Open the page (https://a.example/x)\n- Wait\na bit\n  a = 1\n  b = 2\nA | B\n\n@Ada https://b.example\n[media]');
+    expect([JI.textOf(null), JI.textOf('plain'), JI.textOf(5)]).toEqual(['', 'plain', null]);
+  });
+
+  it('a text nested too deep to read is left out of its item, which then counts as not read, and the others are listed', async () => {
+    const s = setup();
+    let deep: object = say('x');
+    for (let i = 0; i < 5000; i++) deep = { type: 'blockquote', content: [deep] };
+    s.issue(1, { description: doc(deep) });
+    s.issue(2);
+    const { list } = IS.readAnswer((await fetchOpen(s)).out);
+    expect(list.map((x: { key: string; noText?: boolean }) => [x.key, x.noText])).toEqual([['ENG-1', true], ['ENG-2', undefined]]);
+  });
+
+  it('counts the issues past the 200 the page takes, and stays under 2 MB with a text left out, never an issue', async () => {
+    const s = setup();
+    for (let n = 1; n <= 250; n++) s.issue(n, { description: doc(para(say('\u00e5'.repeat(30_000)))) });
+    const got = IS.readAnswer((await fetchOpen(s)).out);
+    expect([got.failed, got.list.length, got.given]).toEqual([undefined, 200, 250]);
+    expect(got.list[0]).toMatchObject({ cut: true });
+    expect(got.list[199]).toMatchObject({ key: 'ENG-200', noText: true });
+  });
+
+  it.each<[string, (s: S) => void, RegExp, object?]>([
+    ['no token', (s) => delete s.env.JIRA_API_TOKEN, /JIRA_API_TOKEN is not set/],
+    ['a wrong token', (s) => (s.logins = {}), /refused the login \(HTTP 401\)/],
+    ['a project the account may not see', (s) => (s.may.BROWSE_PROJECTS = false), /may not see the project ENG/],
+    ['the rate limit', (s) => (s.down = 429), /rate limit/],
+    ['no answer', (s) => (s.down = 'timeout'), /no answer from Jira \(TimeoutError\)/],
+    ['links of another site', (s) => (fs.mkdirSync(path.dirname(s.file)), fs.writeFileSync(s.file, '{"site":"x.atlassian.net","links":{"1":{}}}')), /JIRA_BASE_URL has changed/],
+    ['a damaged jira.json', (s) => (fs.mkdirSync(path.dirname(s.file)), fs.writeFileSync(s.file, '{ half')), /jira\.json is damaged/],
+    ['a damaged jira-sync.json', (s) => fs.writeFileSync(path.join(s.dir, 'jira-sync.json'), '{ half'), /jira-sync\.json is damaged/],
+  ])('%s: exit 1 and one plain line, never a short list', async (_name, spoil, why) => {
+    const s = setup();
+    s.issue(1);
+    spoil(s);
+    const r = await fetchOpen(s);
+    expect([r.code, r.out, r.err]).toEqual([1, '', [expect.stringMatching(why)]]);
+    expect(r.err[0]).not.toContain(TOKEN);
+  });
+
+  it('a second page that fails, or a page that does not say where the next one is, gives no short list', async () => {
+    for (const [second, why] of [[{ status: 503 }, /HTTP 503/], [{ status: 200, body: { issues: [], isLast: false } }, /did not say where the next page/]] as const) {
+      const s = setup();
+      s.pageSize = 1;
+      s.issue(1);
+      s.issue(2);
+      const send = async (url: string, init: Parameters<S['send']>[1]) => (url.includes('nextPageToken') ? { ok: second.status === 200, status: second.status, headers: new Headers(), json: async () => ('body' in second ? second.body : {}) } : s.send(url, init));
+      expect(await fetchOpen(s, { send })).toMatchObject({ code: 1, out: '', err: [expect.stringMatching(why)] });
+    }
+  });
+
+  it('through the real source: the list is on the page, and stays there with the reason when a later fetch fails', async () => {
+    const s = setup();
+    fs.cpSync(path.join(__dirname, EX, 'jira'), path.join(s.root, '.ravenseat', 'hooks', 'jira'), { recursive: true });
+    const { plugin, error } = PM.checkManifest(JSON.parse(fs.readFileSync(path.join(__dirname, EX, 'jira', 'ravenseat-plugin.json'), 'utf8')));
+    expect([error, IS.isSource(plugin), plugin.issues.every]).toEqual([null, true, null]);
+    const run = async () => {
+      const r = await fetchOpen(s);
+      return { exit: r.code, stdout: r.out, stderr: r.err.join('\n') };
+    };
+    const fetchIt = () => IS.fetchPlugin(plugin, { root: s.root, env: s.env, run });
+    s.issue(1);
+    const good = await fetchIt();
+    let store = ST.mergeFetched(ST.emptyStore(), 'jira', good.list, { now: '2026-12-24T09:00:00.000Z', given: good.given });
+    // Settings the issues show anyway are not masked in them; the token, a webhook and any other setting are.
+    const env = { ...s.env, JIRA_PROJECT: 'SHOP', JIRA_LABEL: 'my-label', JIRA_EMAIL: 'https://hooks.example/fake-part' };
+    const row = { key: 'SHOP-1', title: `SHOP ${env.JIRA_EMAIL} ${TOKEN} my-label`, url: `${SITE}/browse/SHOP-1` };
+    const masked = await IS.fetchPlugin(plugin, { root: s.root, env, run: async () => ({ exit: 0, stdout: JSON.stringify({ issues: [row] }), stderr: '' }) });
+    expect(masked.list[0]).toMatchObject({ title: 'SHOP [the value of JIRA_EMAIL] [the value of JIRA_API_TOKEN] [the value of JIRA_LABEL]', url: row.url });
+    s.down = 503;
+    const bad = await fetchIt();
+    expect(bad).toEqual({ failed: 'exit', detail: 'exit 1: jira: Jira answered HTTP 503' });
+    store = ST.markFailed(store, 'jira', bad.failed, '2026-12-24T12:00:00.000Z');
+    const page = IS.pageData(store, [{ id: 'jira', title: 'Jira', every: '1d', plugin }]);
+    expect(page.sources[0].fault.message).toBe('its script stopped with an error');
+    expect(page.groups.flatMap((g: { items: object[] }) => g.items)).toEqual([expect.objectContaining({ id: 'jira:ENG-1', title: 'Issue 1', url: `${SITE}/browse/ENG-1`, open: true })]);
+  });
+});
+
+describe('ravenseat jira check', () => {
+  async function check(s: ReturnType<typeof setup>) {
+    const [out, err] = [[] as string[], [] as string[]];
+    const code = await JP.check({ env: s.env, send: s.send, now: () => s.t, out: (l: string) => out.push(l), err: (l: string) => err.push(l) });
+    expect([...out, ...err].join('\n')).not.toContain(TOKEN);
+    expect(fs.existsSync(s.file)).toBe(false);
+    return { code, out, err };
+  }
+
+  it('says the account, the project, what it may do and how many open issues have the label, and is the command of the manifest', async () => {
+    const s = setup();
+    s.pageSize = 2;
+    for (let n = 1; n <= 3; n++) s.issue(n);
+    s.issue(4, { category: 'done' });
+    s.issue(5, { labels: [] });
+    expect(await check(s)).toEqual({
+      code: 0,
+      err: [],
+      out: ['Account: Ada Lovelace (me@example.com)', 'Project: ENG at acme.atlassian.net', 'The account may see the project and move its issues', 'Open issues with the label "ravenseat-import": 3'],
+    });
+    expect(new Set(s.requests.map((r) => r.method))).toEqual(new Set(['GET']));
+    const { plugin } = PM.checkManifest(JSON.parse(fs.readFileSync(path.join(__dirname, EX, 'jira', 'ravenseat-plugin.json'), 'utf8')));
+    expect(plugin.commands).toMatchObject([{ name: 'check', run: ['node', 'index.mjs', 'check'], script: 'index.mjs' }]);
+  });
+
+  it('a token with only the scopes of the setup steps is no fault, and an account that may not move issues is said', async () => {
+    const s = setup();
+    s.env.JIRA_BASE_URL = SCOPED;
+    s.may.TRANSITION_ISSUES = false;
+    const r = await check(s);
+    expect(r.code).toBe(0);
+    expect(r.out[0]).toMatch(/^Account: me@example\.com \(Jira gives its name only to a token with the scope read:jira-user/);
+    expect(r.out[2]).toContain('but not move its issues (the permission Transition issues)');
+    s.may.TRANSITION_ISSUES = true;
+    expect((await check(s)).out[3]).toContain('does not say if the token has the scope write:jira-work');
+  });
+
+  it.each<[string, (s: ReturnType<typeof setup>) => void, RegExp, number]>([
+    ['a setting is missing', (s) => delete s.env.JIRA_EMAIL, /^jira: JIRA_EMAIL is not set.*Set it as an environment variable/, 0],
+    ['another host', (s) => (s.env.JIRA_BASE_URL = 'https://jira.example'), /^jira: JIRA_BASE_URL must be/, 0],
+    ['a wrong token, sent once', (s) => (s.logins = {}), /HTTP 401.*Make a new token at https:\/\/id\.atlassian\.com/, 1],
+    ['no access', (s) => (s.may.BROWSE_PROJECTS = false), /may not see the project ENG.*Ask an administrator/, 1],
+    ['a wrong project', (s) => (s.env.JIRA_PROJECT = 'OPS'), /JIRA_PROJECT is wrong.*Open the project in your browser/, 1],
+    ['Jira is down', (s) => (s.down = 503), /HTTP 503.*run it again/, 1],
+    ['no network', (s) => (s.down = new TypeError(`fetch failed ${TOKEN}`)), /no answer from Jira.*Check your network/, 1],
+  ])('%s: exit 1 and one line with what to do', async (_name, spoil, why, calls) => {
+    const s = setup();
+    spoil(s);
+    expect(await check(s)).toEqual({ code: 1, out: [], err: [expect.stringMatching(why)] });
+    expect(s.requests).toHaveLength(calls);
   });
 });
 

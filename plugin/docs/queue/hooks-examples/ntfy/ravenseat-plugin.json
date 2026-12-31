@@ -1,12 +1,12 @@
 {
   "format": 1,
   "name": "ntfy",
-  "version": "1.0.0",
-  "title": "Phone ping with the question",
-  "description": "a phone ping through ntfy when owner questions wait: how many, or with NTFY_QUESTION_TEXT on the question, its choices and the recommendation (the topic from NTFY_TOPIC). One way: you answer on the board; not tried live yet",
+  "version": "1.1.0",
+  "title": "Phone ping for questions and idle",
+  "description": "a phone ping through ntfy for new owner questions and when the queue is idle: how many, or with NTFY_QUESTION_TEXT on the question, its choices and the recommendation (the topic from NTFY_TOPIC). One way: you answer on the board; not tried live yet",
   "category": "notify",
   "run": ["node", "index.mjs"],
-  "events": ["owner.needed", "question.opened", "question.answered"],
+  "events": ["queue.idle", "owner.needed", "question.opened", "question.answered"],
   "needs": ["events.all"],
   "timeoutSec": 45,
   "env": [

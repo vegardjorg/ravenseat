@@ -113,18 +113,18 @@ function fakeSlack(clock: { now: number }) {
 }
 
 /** A project with the plugin on, a queue in memory and a paired owner. */
-async function project({ paired = true, channel = OWNER } = {}) {
+async function project({ paired = true, channel = OWNER, tasks = [{ id: 'A-1', status: 'running', title: 'One' }] as Any[], log = [] as Any[] } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-slack-')));
   temps.push(root);
   const folder = path.join(root, 'q');
   fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, 'times.jsonl'), '');
+  fs.writeFileSync(path.join(folder, 'times.jsonl'), log.map((r) => `${JSON.stringify(r)}\n`).join(''));
   const dir = path.join(root, '.ravenseat', 'hooks', 'slack');
   fs.cpSync(path.join(HC.SAMPLE_DIR, 'slack'), dir, { recursive: true });
   const may = ['owner-answer'];
   const entry = { plugin: 'slack', cmd: ['node', '.ravenseat/hooks/slack/index.mjs'], timeoutSec: 45, required: false, may };
   const hooks = Object.fromEntries(manifest.events.map((e: string) => [e, [entry]]));
-  const p: Any = { root, folder, now: START, env: { SLACK_BOT_TOKEN: TOKEN, SLACK_CHANNEL: channel }, ran: [], outs: [], errs: [], batches: [], queue: { tasks: [{ id: 'A-1', status: 'running', title: 'One' }], question: {}, resolved: [], resolutions: {} } };
+  const p: Any = { root, folder, now: START, env: { SLACK_BOT_TOKEN: TOKEN, SLACK_CHANNEL: channel }, ran: [], outs: [], errs: [], batches: [], queue: { tasks, question: {}, resolved: [], resolutions: {} } };
   const slack = fakeSlack(p);
   p.slack = slack;
   if (channel === ROOM) slack.scopes.push('groups:history'); // as plugins.md says for a private channel
@@ -153,14 +153,15 @@ async function project({ paired = true, channel = OWNER } = {}) {
     if (r.out && !p.lose) p.apply(r.out);
     return { exit: r.code, timedOut: false, durationSec: 0, tail: r.err ? [r.err] : [], refused: null, stdout: '' };
   };
-  const pump = PP.makePump({ root, folder, log: path.join(folder, 'times.jsonl'), hooks: () => hooks, now: () => p.now, readQueue, runOne: (_w: Any, batch: Any) => p.run(batch) });
+  p.makePump = () => PP.makePump({ root, folder, log: path.join(folder, 'times.jsonl'), hooks: () => hooks, now: () => p.now, readQueue, runOne: (_w: Any, batch: Any) => p.run(batch) });
+  p.pump = p.makePump();
   /** Looks as the reader does, for `ms`. A long time goes in longer steps, at most one poll, so the test is quick. */
   p.look = async (ms = 60_000) => {
     const step = ms > 5 * MIN ? 15_000 : PP.LOOK_MS;
     for (const end = p.now + ms; p.now < end; ) {
       p.now += step;
-      expect(pump.tick()).toBeNull();
-      await pump.settle();
+      expect(p.pump.tick()).toBeNull();
+      await p.pump.settle();
     }
   };
   p.rows = () => (fs.existsSync(path.join(folder, UH.LOG_FILE)) ? fs.readFileSync(path.join(folder, UH.LOG_FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -1008,6 +1009,125 @@ describe('the failure paths', () => {
     const rename = async () => Promise.reject(Object.assign(new Error('no'), { code: 'EBUSY' }));
     expect(await p.plugin(batch, { rename })).toEqual({ code: 1, err: SL.LINES.state() });
     expect(fs.readdirSync(path.dirname(p.stateFile)).sort()).toEqual(['.gitignore', 'state.json']);
+  });
+});
+
+describe('news: proposed, ready for review, a red merge or CI, and idle', () => {
+  const write = (p: Any, row: Any) => fs.appendFileSync(path.join(p.folder, 'times.jsonl'), `${JSON.stringify({ time: new Date(p.now).toISOString(), ...row })}\n`);
+  const set = (p: Any, id: string, status: string) => void (p.queue.tasks.find((x: Any) => x.id === id).status = status);
+  /** What the bot wrote since the last call. */
+  const news = (p: Any) => {
+    const all = p.slack.find('').map((m: Any) => m.text);
+    const fresh = all.slice(p.told ?? 0);
+    p.told = all.length;
+    return fresh;
+  };
+  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `A-${i + 1}`, status: 'running', title: `Task ${i + 1}` }));
+
+  it('each is one short line, and a start, a step or a finished review says nothing', async () => {
+    const p = await project({ tasks: [{ id: 'A-1', status: 'waiting', title: 'Fix\nthe <login>' }] });
+    news(p);
+    set(p, 'A-1', 'running');
+    await p.look();
+    expect(news(p)).toEqual([]);
+    set(p, 'A-1', 'review');
+    await p.look();
+    expect(news(p)).toEqual(['Ready for review: A-1 Fix the &lt;login&gt;']);
+    write(p, { event: 'merge-gate-red', task: 'A-1' });
+    await p.look();
+    expect(news(p)).toEqual(['Merge is red: A-1 Fix the &lt;login&gt;']);
+    write(p, { event: 'batch-culprit', task: 'A-1' });
+    await p.look();
+    expect(news(p)).toEqual(['Merge is red: A-1 Fix the &lt;login&gt;']);
+    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', runs: 3, red: 1, task: 'CI-1' });
+    await p.look();
+    expect(news(p)).toEqual(['CI is red. The task that fixes it: CI-1']);
+    for (const verdict of ['green', 'infra', 'none', 'timeout']) write(p, { event: 'ciWatch', sha: 'abd', verdict });
+    set(p, 'A-1', 'done');
+    await p.look();
+    expect(news(p)).toEqual([]);
+    expect(await p.plugin({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: { waitingOnOwner: 1 } })).toMatchObject({ code: 0 });
+    expect(news(p)).toEqual(['Ravenseat: the queue is idle, nothing active or startable. 1 question waits on you.']);
+  });
+
+  it('a proposed task is told with its title and that it is approved on the board; one decided before it was sent is not', async () => {
+    const p = await project();
+    news(p);
+    p.queue.tasks.push({ id: 'B-1', status: 'proposed', title: 'A new page' });
+    await p.look();
+    expect(news(p)).toEqual(['Proposed: B-1 A new page (approve it on the board)']);
+    p.slack.fail = 'down';
+    p.queue.tasks.push({ id: 'B-2', status: 'proposed', title: 'Another' });
+    await p.look();
+    set(p, 'B-2', 'waiting');
+    await p.look();
+    p.slack.fail = null;
+    await p.look(6 * MIN);
+    expect(news(p)).toEqual([]);
+  });
+
+  it('several in one look are one message, and a restart or the same events again tell nothing twice', async () => {
+    const p = await project({ tasks: many(3) });
+    const batches: Any[] = [];
+    const { run } = p;
+    p.run = (b: Any) => (b.events.length && batches.push(b), run(b));
+    news(p);
+    for (const id of ['A-1', 'A-2']) set(p, id, 'review');
+    write(p, { event: 'merge-gate-red', task: 'A-3' });
+    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' });
+    await p.look();
+    const [text, ...more] = news(p);
+    expect(more).toEqual([]);
+    expect(text.split('\n').sort()).toEqual(['CI is red. The task that fixes it: CI-1', 'Merge is red: A-3', 'Ready for review: A-1 Task 1', 'Ready for review: A-2 Task 2']);
+    p.pump = p.makePump();
+    await p.look();
+    expect(batches.length).toBeGreaterThan(0);
+    for (const b of [...batches]) await run(b); // it was stopped before its position was saved
+    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }); // the same commit was watched again
+    await p.look();
+    expect(news(p)).toEqual([]);
+  });
+
+  it('after a long time without an answer it is one message with counts, without what is no longer true', async () => {
+    const p = await project({ tasks: many(9) });
+    news(p);
+    p.slack.fail = 'down';
+    for (let i = 1; i <= 9; i += 1) {
+      set(p, `A-${i}`, 'review');
+      await p.look();
+    }
+    write(p, { event: 'merge-gate-red', task: 'A-1' });
+    p.queue.tasks.push({ id: 'B-1', status: 'proposed', title: 'A new page' });
+    set(p, 'A-9', 'running');
+    await p.look();
+    p.slack.fail = null;
+    await p.look(10 * MIN);
+    expect(news(p)).toEqual(['News from the queue: 8 tasks are ready for review, 1 merge is red, 1 task is proposed (approve it on the board). See the board.']);
+  });
+
+  it('nothing is told of what happened before the plugin was on, or before you paired', async () => {
+    const time = new Date(START - MIN).toISOString();
+    const p = await project({ paired: false, tasks: [{ id: 'A-1', status: 'review', title: 'One' }, { id: 'A-2', status: 'running', title: 'Two' }, { id: 'B-1', status: 'proposed', title: 'New' }], log: [{ time, event: 'merge-gate-red', task: 'A-1' }, { time, event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }] });
+    set(p, 'A-2', 'review');
+    await p.look();
+    await p.pair();
+    await p.look();
+    expect(p.slack.messages.filter((m: Any) => /is red|Ready|News|Proposed/.test(m.text))).toEqual([]);
+    set(p, 'A-2', 'running');
+    await p.look();
+    set(p, 'A-2', 'review');
+    await p.look();
+    expect(p.slack.find('Ready for review').map((m: Any) => m.text)).toEqual(['Ready for review: A-2 Two']);
+  });
+
+  it('a state file from the version before still counts, and long titles stay short', async () => {
+    const p = await project({ tasks: [{ id: 'A-1', status: 'running', title: '&'.repeat(500) }] });
+    news(p);
+    const { told: _told, titles: _titles, ...old } = p.state();
+    fs.writeFileSync(p.stateFile, JSON.stringify(old));
+    set(p, 'A-1', 'review');
+    await p.look();
+    expect(news(p)).toEqual([`Ready for review: A-1 ${'&amp;'.repeat(15)}…`]);
   });
 });
 

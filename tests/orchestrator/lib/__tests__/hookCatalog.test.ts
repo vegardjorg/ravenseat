@@ -445,7 +445,7 @@ describe('the slack plugin and the sample slack-queue-idle (PLUGIN-SLACK-1)', ()
     expect(HC.enableSample('slack', { root, configFile, env }).lines).toContain(LINE);
     const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env });
     expect(plugins.map((p: { name: string; on: string[]; clash: { other: string } }) => [p.name, p.on, p.clash.other])).toEqual([
-      ['slack', ['queue.idle', 'question.opened', 'question.answered'], 'slack-queue-idle'],
+      ['slack', ['queue.idle', 'question.opened', 'question.answered', 'task.created', 'task.status-changed', 'merge.red', 'merge.culprit', 'ci.finished'], 'slack-queue-idle'],
       ['slack-queue-idle', ['queue.idle', 'owner.needed'], 'slack'],
     ]);
   });

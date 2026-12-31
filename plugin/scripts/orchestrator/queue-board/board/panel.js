@@ -238,6 +238,20 @@ function facts(dt, dd) {
   return [el('dt', { text: dt }), el('dd', null, dd)];
 }
 /**
+ * A task's source, with an https address of an issue service as a link. Anyone who adds a task writes its source, so any other
+ * address stays text.
+ */
+function sourceLinks(source) {
+  const services = /^(?:linear\.app|github\.com|[a-z0-9-]+\.atlassian\.net)$/;
+  return String(source)
+    .split(/(https:\/\/[^\s"<>]*[^\s"<>.,;:)])/)
+    .map((part, i) => {
+      const u = i % 2 && URL.canParse(part) ? new URL(part) : null;
+      if (!u || u.username || u.password || u.port || !services.test(u.hostname)) return part;
+      return el('a', { class: 'issue-link', href: u.href, target: '_blank', rel: 'noopener noreferrer', text: part });
+    });
+}
+/**
  * FLOW-SHOW-1: a delivery that was split (lib/partialSplit.js) closed its task as done and made a rest task with
  * split_from. The original names the rest until that is done; the rest names its original.
  */
@@ -916,9 +930,9 @@ function drawPanel(fresh) {
       facts('Tests', k.zero_tests ? k.zero_tests.fact : null),
       facts(
         'Source',
-        [k.source, k.added_by ? `added by ${k.added_by}` : null]
-          .filter(Boolean)
-          .join(' · '),
+        k.source || k.added_by
+          ? [k.source ? sourceLinks(k.source) : null, k.source && k.added_by ? ' · ' : null, k.added_by ? `added by ${k.added_by}` : null]
+          : null,
       ),
       facts('Remarks', k.remarks.length ? list2(k.remarks) : null),
     ),

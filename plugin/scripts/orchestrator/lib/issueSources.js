@@ -97,6 +97,16 @@ function readAnswer(stdout, mask = String) {
   return { list: [...list.values()], given: a.issues.length };
 }
 
+/**
+ * May this setting of a plugin stand in its issues? Only what they show anyway: the https address of the service without a path
+ * (a path can be a secret, as in a webhook), or the project that the issue keys start with. Masked, no issue would have a link.
+ */
+function isShownAnyway(value, stdout) {
+  const v = String(value ?? '').trim();
+  if (/^[A-Z][A-Z0-9_]*$/.test(v)) return new RegExp(`"key"\\s*:\\s*"${v}-\\d`).test(stdout);
+  return /^https:\/\/[a-z0-9.-]+\/?$/i.test(v);
+}
+
 /** Asks one plugin for its open issues: readAnswer's answer, or { failed, detail }. detail is one masked line, never stored. */
 async function fetchPlugin(plugin, { root, env = process.env, run = null }) {
   const PM = require('./pluginManifest.js');
@@ -106,7 +116,9 @@ async function fetchPlugin(plugin, { root, env = process.env, run = null }) {
   if (problem) return { failed: 'script', detail: problem };
   const rel = `${PM.PLUGIN_DIR}/${plugin.name}/${script}`;
   if (!require('./clients/trust.cjs').trustedProjectPath(rel, root)) return { failed: 'script', detail: `the script ${script} is not a file inside the project` };
-  const mask = require('./pluginCreate.js').masker(plugin.env.map((e) => e.name), env);
+  const { masker } = require('./pluginCreate.js');
+  const names = plugin.env.map((e) => e.name);
+  const mask = masker(names, env);
   const r = await (run ?? PUMP.runProgram)({
     ...require('./pluginPanels.js').watched([argv[0], rel, ...argv.slice(2)]),
     input: `${JSON.stringify({ v: 1, issues: true, projectRoot: root })}\n`,
@@ -122,7 +134,8 @@ async function fetchPlugin(plugin, { root, env = process.env, run = null }) {
     const last = mask(r.stderr ?? '').split(/\r?\n/).filter((l) => l.trim()).at(-1) ?? '';
     return { failed: 'exit', detail: `exit ${r.exit ?? 'unknown'}${last ? `: ${GI.cleanLine(last, 200)}` : ''}` };
   }
-  return readAnswer(r.stdout, mask);
+  // A name that looks like a secret is masked whatever its value is: masker adds those itself.
+  return readAnswer(r.stdout, masker(names.filter((n) => !isShownAnyway(env[n], r.stdout)), env));
 }
 
 /**
@@ -178,13 +191,17 @@ function taskIdFor(item, used) {
 /** The task's `source`, which also finds an item that was imported before. */
 const sourceLine = (item) => `Issue ${ST.idOf(item.source, item.key)}`;
 
-/**
- * The sourceLine of the issue that the plugin linear made this task from by its label, or null. The plugin writes
- * "Linear issue ENG-12 (<uuid>)" and looks for the uuid there, so its tasks keep that form.
- */
+/** Who adds a task by a label, and the `source` it writes: the key, since 1.2.0 (jira 1.1.0) the address, and the service's own id. */
+const LABEL_SOURCES = new Map([
+  ['hook:linear', { source: 'linear', form: /^Linear issue (\S+?)(?:, https:\/\/\S+)? \([0-9a-f-]{36}\)$/i }],
+  ['hook:jira', { source: 'jira', form: /^Jira issue (\S+?)(?:, https:\/\/\S+)? \(\d+\) at \S+$/ }],
+]);
+
+/** The sourceLine of the issue that the plugin linear or jira made this task from by its label, or null. */
 function labelSourceLine(task) {
-  const key = task.added_by === 'hook:linear' ? /^Linear issue (\S+) \([0-9a-f-]{36}\)$/i.exec(task.source ?? '')?.[1] : null;
-  return key ? sourceLine({ source: 'linear', key }) : null;
+  const by = LABEL_SOURCES.get(task.added_by);
+  const key = by?.form.exec(task.source ?? '')?.[1];
+  return key ? sourceLine({ source: by.source, key }) : null;
 }
 
 /**

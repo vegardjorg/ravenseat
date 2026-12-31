@@ -100,9 +100,9 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
-| `ntfy` | `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: how many questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
+| `ntfy` | `queue.idle`, `owner.needed`, `question.opened`, `question.answered` | a phone ping through ntfy: that the queue is idle, how many new questions wait on you, or, when you turn that on, each question with its choices, see [below](#ntfy) | `NTFY_TOPIC`, `NTFY_QUESTION_TEXT` (optional) | no |
 | `ntfy-owner-needed` | `owner.needed` | a phone ping through ntfy: how many questions wait on you | `NTFY_TOPIC` | no |
-| `discord` | `queue.idle`, `question.opened`, `question.answered` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
+| `discord` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends you each owner question as a Discord direct message, takes your reply to it as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#discord) | `DISCORD_BOT_TOKEN`, `DISCORD_USER_ID` | no |
 | `notify-discord` | `owner.needed`, `queue.idle` | a Discord message: how many questions wait on you, or that the queue is idle | `DISCORD_WEBHOOK_URL` | no |
 | `notify-sound` | `owner.needed`, `queue.idle` | a short sound when questions wait or the queue is idle. No network | none | no |
 | `slack-queue-idle` | `queue.idle`, `owner.needed` | a Slack message: the queue has nothing active or startable, or how many questions wait on you | `SLACK_WEBHOOK_URL` | no |
@@ -110,8 +110,8 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `linear` | `task.status-changed` | turns a Linear issue with a label into a proposed task, and the issue follows the task. Also lists your open issues on the Issues page, see [below](#linear-issues-as-proposals) | `LINEAR_API_KEY`, `LINEAR_LABEL` (optional), `LINEAR_TEAM_ID` (optional) | no |
 | `linear-sync` | `task.added`, `after.merge`, `after.push` | makes or links a Linear issue per task, moves it to done on merge and comments the pushed commit | `LINEAR_API_KEY`, `LINEAR_TEAM_ID` (optional) | no |
 | `jira-sync` | `task.added`, `after.merge`, `after.push` | the same for Jira | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, `JIRA_PROJECT`, `JIRA_ISSUE_TYPE` (optional) | no |
-| `slack` | `queue.idle`, `question.opened`, `question.answered` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
-| `telegram` | `question.opened`, `question.answered`, `task.created`, `task.status-changed` | sends each owner question and proposed task to your private Telegram chat, and takes a tap or a reply as your answer. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
+| `slack` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends each owner question to Slack, takes your reply in its thread as your answer, and says when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#slack) | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL` | no |
+| `telegram` | `queue.idle`, `question.opened`, `question.answered`, `task.created`, `task.status-changed`, `merge.red`, `merge.culprit`, `ci.finished` | sends each owner question and proposed task to your private Telegram chat, takes a tap or a reply as your answer, and says when a task is ready for review, a merge or CI is red or the queue is idle. Needs the power `owner-answer`, see [below](#telegram) | `TELEGRAM_BOT_TOKEN` | no |
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
 | `team` | `worktree.created`, `before.merge`, `after.push`, `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
 | `fair-share` | `agent.*`, `gate.finished`, `task.status-changed` | one number of running tasks for all your projects on this PC, in equal parts, and what one does not use is lent to the others, see [Several projects on one PC](../fair-share.md) | none | no |
@@ -161,10 +161,11 @@ choice is the checkbox "Stop the step instead of only a note", before you turn t
 `ravenseat plugins enable linear` reads your Linear issues with the label `ravenseat-import` every 5 minutes. Each one becomes a
 proposed task, such as `LIN-ENG-12`. Set `LINEAR_API_KEY` (a personal API key) where the queue runs. `LINEAR_LABEL` sets another
 label, and `LINEAR_TEAM_ID` reads one team only. Two projects that use the same Linear need a label each, or both import the issue.
+Run `ravenseat linear check` to see whose key it is, which teams it reads and how many open issues have the label, or what is wrong and what to do.
 
 - **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say, also
   when it is packed or folded into another task. This holds for what any plugin adds.
-- The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. The description is
+- The task gets the issue's title, marked as reporter text: anyone who can write in Linear can write it. It also gets the issue's address on linear.app, which is a link on its card. The description is
   not copied. Comments are never read, so a comment never answers a question to you.
 - The issue moves to the first state of its team that means in progress, done or cancelled, when the task does. When the
   task is packed into a batch or folded into another task, the issue follows that one. A team without such a state gives one
@@ -202,7 +203,7 @@ cancelled or marked as a duplicate. They are fetched once a day until you choose
   `ravenseat issues poll --source linear` says why.
 - **With many issues**, the page takes the first 200 that Linear gives and counts the rest. About 1 MB of descriptions is read: an issue
   after that is listed without its text. A check then says that it read only the first part, and with the security check off no task is made from it.
-- **You have 1.0.0 on already?** Your copy is kept, and is no source of issues. Move `.ravenseat/hooks/linear/` out of
+- **You have an older version on already?** Your copy is kept: 1.0.0 is no source of issues, and the address in the task and `ravenseat linear check` came in 1.2.0. Move `.ravenseat/hooks/linear/` out of
   `.ravenseat/hooks/`, then run `ravenseat plugins enable linear`. What is imported is kept, as it is in another folder.
 
 ### Jira issues as proposals
@@ -222,7 +223,7 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
    `JIRA_PROJECT` to the project key, such as `ENG`. Then open a new terminal: one that was open does not see them. The background
    process that runs the plugins keeps the variables it was started with, so one that already runs does not see them either.
    For a token without scopes, `JIRA_BASE_URL` is `https://<site>.atlassian.net` instead. Such a token can do all that you can do.
-4. Run `ravenseat plugins enable jira` in the new terminal. The first look comes within seconds, and it is the test of your setup.
+4. Run `ravenseat plugins enable jira` in the new terminal. Then run `ravenseat jira check`: it says which account and project are used, what the account may do and how many open issues have the label, or what is wrong and what to do.
    `ravenseat plugins test jira` only finds a setting that is missing or badly written: it asks Jira nothing, so it also passes with
    a wrong token.
 5. Put the label `ravenseat-import` on an issue. Within 5 minutes it is a proposal on the board. A look that works writes nothing
@@ -232,7 +233,7 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
 `JIRA_LABEL` sets another label. Two queues that read the same Jira project need a label each, or both import the issue.
 
 - **Nothing starts before you accept the proposal.** Automatic acceptance never takes it, whatever your rules say.
-- The task gets the issue's title, marked as reporter text: anyone who can write in the project can write it. The description is
+- The task gets the issue's title, marked as reporter text: anyone who can write in the project can write it. It also gets the issue's address on your Jira site, which is a link on its card. The description is
   not copied. Comments are never read, so a comment never answers a question to you.
 - **The issue moves to in progress and to done with the task.** The plugin reads which steps your workflow has open for the issue, and
   takes the first one that leads to a status of the right category. It never looks at names. So if several statuses count as
@@ -264,6 +265,7 @@ task, such as `JIRA-ENG-12`. Everyone makes their own token, for their own site:
   `jira-sync` makes no issue for an imported task.
 - Not yet tried against the real Jira. If your first look fails, `hooks.log` says why.
 - What is imported is in `.ravenseat/jira/jira.json`, which git ignores. It is kept when you turn the plugin off.
+- **Your open issues on the Issues page.** From version 1.1.0 the plugin is also [a source of issues](#a-source-of-issues): **Plans > Issues** on the board lists every open issue of the project, with no label, once a day until you choose another interval (`ravenseat issues every jira 3h`). It only reads. One issue gives one task: one you made into a task or a plan on the page gives no second task by its label. When a fetch fails, the list stays as it was, and `ravenseat issues poll --source jira` says why. The page takes the 200 newest and counts the rest. If you have 1.0.0 on already, move `.ravenseat/hooks/jira/` out of `.ravenseat/hooks/`, then run `ravenseat plugins enable jira`.
 
 ### Before and after pictures
 
@@ -338,7 +340,9 @@ marked. Tap a choice, or reply to the message with its number or your own words.
 - **Commands:** `/status`, `/pause` (no new starts), `/resume` and `/add <title>`, a proposal with the mission on the lines after
   the title. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
 - **Only you, in a private chat.** Messages from other users and from groups change nothing and get no answer.
+- `ravenseat telegram check` says which bot the token in this terminal belongs to, or why Telegram does not say it. It changes nothing.
 - When you answer on the board, the message in the chat shows the answer and loses its buttons.
+- **Short news in Telegram:** one message when a task is ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - While Telegram is down, what is to be sent waits, and comes when it answers again. Telegram keeps your taps and messages for up to
   24 hours. A message can take about 20 seconds to come, since the plugin is then waiting for one from you.
 - If Telegram took a message but its answer was lost on the way, that message comes twice. Only one answer counts.
@@ -393,11 +397,12 @@ message, with a number or your own words, and that is your answer. Make your own
 - **Only you.** Replies from others in the channel change nothing and get no answer. What an app writes, also this one, is never read
   as an answer. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
 - Only the threads of open questions are read, and the pairing message while nobody is paired. A message you write outside a thread
-  is not seen. A proposed task is not sent here: approve it on the board.
+  is not seen. A proposed task is only named here: approve it on the board.
 - A reply is read within about 15 seconds. With more than 7 open questions the threads take turns, so that Slack's limit holds: with
   20 it can take 45 seconds.
 - A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
 - When you answer on the board, the message in Slack shows the answer.
+- **Short news in Slack:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - **`slack-queue-idle` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and
   `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
@@ -434,11 +439,12 @@ message, with a number or your own words, and that is your answer. Make your own
 - **Only you.** Another user's messages change nothing and get no answer. What a bot writes, also this one, is never read as an answer, and
   no message can mention anyone. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
 - **A message that is not a reply answers nothing**, since it does not say which question it is for. The bot then tells you how to reply.
-  While no question is open, your messages are not read. A proposed task is not sent here: approve it on the board.
+  While no question is open, your messages are not read. A proposed task is only named here: approve it on the board.
 - A bare number on a question without choices is not taken, and neither is a message with a file. The bot says what to write. A reply you edit
   is not read again.
 - The bot reads new messages about every 15 seconds. It is not shown as online, since it has no program that always runs.
 - When you answer on the board, the bot replies to the question's message with the answer.
+- **Short news in Discord:** one message when a task is proposed or ready for review, a merge or CI is red or the queue is idle. Several at once are one message, and more than five are a count. Nothing is sent about what happened before you paired.
 - A long question is cut, and says so. The choices are always shown whole.
 - **`notify-discord` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and `ravenseat plugins`
   warns you. The idle message holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
@@ -456,27 +462,27 @@ message, with a number or your own words, and that is your answer. Make your own
 
 ### ntfy
 
-`ntfy` sends a ping to your phone when a question waits on you. Install the ntfy app, subscribe to a topic with a long random name, and set
+`ntfy` sends a ping to your phone when a question waits on you and when the queue is idle. Install the ntfy app, subscribe to a topic with a long random name, and set
 `NTFY_TOPIC` to that name, or to the https URL of a topic on your own server, as an environment variable for your user. Open a new terminal
 and run `ravenseat plugins enable ntfy`. A password manager can make the name: 30 letters and numbers, no other signs.
 
 - **One way.** An ntfy message does not say who sent it, so nothing is read from the topic. Answer on the board.
-- **The ping only says how many questions wait**, at most once an hour. That is all that is sent unless you ask for more.
+- **The ping only says how many new questions wait**, a few seconds after they came. Many at once give one ping, and no question is counted in two. The first ping can have the number of all that wait. When the queue is idle you get one ping, without a number. That is all that is sent unless you ask for more.
 - `NTFY_QUESTION_TEXT=on` sends each new question as a ping of its own instead: its text, its choices and the recommendation. **Anyone who
   knows the name of a public topic can read it**, and send false messages to it. On ntfy.sh a topic is public unless you reserve it with a
   paid plan, a message is kept for about 12 hours, and it also passes through Google's Firebase on its way to the phone.
 - **`NTFY_QUESTION_TEXT` on or off counts only after you [restart the background reader](#restart-the-background-reader)**, which sends the
   texts. Turned on, you get counts until then, and the first question can give both a count and its text. Turned off, the texts still come
-  until then, and the first count can be missing. To stop the texts at once, run `ravenseat plugins disable ntfy`.
+  until then. To stop the texts at once, run `ravenseat plugins disable ntfy`.
 - For a topic with a password, add ntfy's `?auth=` to the URL. The log of that server can then hold the whole address, so use a token that
   can only write to this topic. With your own server, an iPhone gets quick pings only when `upstream-base-url` is set on it.
 - A long question is cut, and says so. The choices are always shown whole.
-- When ntfy is down or asks to wait, the text comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
+- When ntfy is down or asks to wait, the text or the count comes with the next new question, unless you have answered it by then. `hooks.log` gets one line.
   When a text still waits after three tries, a count is sent. Until then the texts are in `.ravenseat/ntfy/`, which git ignores. The topic's
   name is never written there, only a hash of its address.
 - **It replaces `ntfy-owner-needed`**, which still works. With both on, `ravenseat plugins` warns you.
-- `ravenseat plugins test ntfy` sends a real ping with a count. With the texts on, it sends nothing once the background reader sends them:
-  let the queue ask you a question instead. Before the reader's first events, or when a text still waits after three tries, it sends a count.
+- `ravenseat plugins test ntfy` sends a real ping that the queue is idle. `ravenseat hooks test owner.needed` sends a count only before the
+  background reader's first events, when it has another topic, or when something still waits after three tries.
 - Not yet tried against the real ntfy.
 
 ## Before you turn one on
@@ -525,14 +531,14 @@ A test of these runs in the project's main folder, not in a new worktree.
 | `standup-note` | nothing | writes task ids and titles to a local file | local | `test` writes a line for `SAMPLE-1` in today's file |
 | `notify-sound` | a sound device | plays a sound | local | `test` plays it |
 | `ntfy-owner-needed`, `notify-discord`, `slack-queue-idle` | an ntfy topic or a webhook address | sends a count to ntfy, Discord or Slack: no task ids, titles or file names | stand-in | `test` **sends a real message** |
-| `ntfy` | an ntfy topic | sends a count. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping**; see [ntfy](#ntfy) for when it does not |
+| `ntfy` | an ntfy topic | sends a count, and that the queue is idle. With `NTFY_QUESTION_TEXT=on` also the question, its choices and the recommendation | not tried live | `test` **sends a real ping** |
 
 ### Answers from your phone
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `slack`, `discord` | your own app or bot, `owner-answer`, pairing | sends the questions and their choices to the service. Your reply **answers the question** as you | not tried live | `test` **sends a real message** that the queue is idle. Then pair |
-| `telegram` | your own bot, `owner-answer`, pairing | the same, and proposed tasks. A tap can also **approve a proposed task**, and a command can pause the queue | not tried live | pairing: the bot says that you are paired. `test` sends nothing |
+| `slack`, `discord` | your own app or bot, `owner-answer`, pairing | sends the questions and their choices to the service, and the ids and titles of tasks. Your reply **answers the question** as you | not tried live | `test` **sends a real message** that the queue is idle. Then pair |
+| `telegram` | your own bot, `owner-answer`, pairing | the same, and proposed tasks. A tap can also **approve a proposed task**, and a command can pause the queue | not tried live | pairing: the bot says that you are paired. After that, `test` **sends a real message** that the queue is idle |
 
 What a message can and cannot do is the same for all three: [Answers from a chat](#answers-from-a-chat). To stop only the answers, run
 `ravenseat plugins unpair <name>`.
