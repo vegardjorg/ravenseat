@@ -463,7 +463,8 @@ export function runAutoBatch(ids, { say = (l) => console.log(l) } = {}) {
     }
     // MERGE-HOLD-TASK-1: the same for a hold on one of them; the next pulse starts the others without it.
     // MERGE-BUSY-TREE-1: and for a run that started in a task's worktree since the pulse.
-    const one = heldTask(queue, ids) ?? busyTask(queue, ids);
+    // And for one that became PARTIAL or asked the owner something since.
+    const one = heldTask(queue, ids) ?? busyTask(queue, ids) ?? ownerTask(queue, ids);
     if (one) {
       const given = BM.writeAutoMemory(FOLDER, {}, { takesBack: BM.autoKey(ids, base) });
       say(`AUTO BATCH: ${one.id} ${one.reason}. Nothing was done; ${BM.againText(given, 'the next pulse tries the others')}.`);
@@ -555,7 +556,8 @@ export function autoRunSteps(ids, { say, key = null, memory = null }) {
       // MERGE-HOLD-TASK-1: a hold on one task set while the run goes: its step is left out, the others go on.
       // MERGE-BUSY-TREE-1: the same for a run in its worktree, asked right before the merge that would remove it.
       const now = read();
-      const one = heldTask(now, step.args) ?? busyTask(now, step.args);
+      // `merge` itself takes a PARTIAL delivery in on agreed work (merge.autoAgreed), so it is asked here too.
+      const one = heldTask(now, step.args) ?? busyTask(now, step.args) ?? ownerTask(now, step.args);
       if (one) {
         left.push(one);
         skipped = true;
@@ -638,13 +640,17 @@ export function spawnAutoBatch(ids, { onError = null } = {}) {
  * A hold on the task (`hold`, readyFacts) goes in the same field: it too waits for a person. So does a run in its worktree
  * (`busy`), which waits for the run. `reader` and `config` are for a test double. `machine` (MACH-MERGE-1) is there only
  * for a task built on another machine without the owner's yes in `queue` (lib/machineHold.js): a merge by hand stops too.
+ * `asked`: the owner questions of the task with no answer, as a reason, or null.
  */
 export function withReports(facts, reader = reviewReportsFor, config = CONFIG, queue = null) {
   const { launcherHold } = require('./lib/trackLauncher.js');
   const { mergeStop } = require('./lib/machineHold.js');
+  const { unansweredQuestions } = require('./lib/supervisor.js');
   return facts.map((fact) => {
     const machine = mergeStop(fact.task, queue, { cli: CLI });
-    const c = { ...fact, ...(machine ? { machine } : {}), launched: fact.hold ?? fact.busy ?? machine ?? launcherHold(config, fact.task, queue) };
+    const open = unansweredQuestions(fact.task, queue);
+    const asked = open.length ? `it waits for the owner's answer to ${open.join(', ')}` : null;
+    const c = { ...fact, ...(machine ? { machine } : {}), asked, launched: fact.hold ?? fact.busy ?? machine ?? launcherHold(config, fact.task, queue) };
     if (!c.task.review_reviewers?.length || c.task.review_sha !== c.tip) return { ...c, reports: null };
     try {
       return { ...c, reports: reader(c.task) };
@@ -714,6 +720,21 @@ function heldTask(queue, ids) {
   for (const o of queue.tasks ?? []) {
     const reason = ids.includes(o.id) ? taskMergeHold(queue, o) : null;
     if (reason) return { id: o.id, reason };
+  }
+  return null;
+}
+
+/**
+ * The first of `ids` that no automatic merge may take now, as { id, reason }, or null: its last delivery was PARTIAL, or
+ * an owner question of it has no answer (lib/supervisor.js unansweredQuestions). `merge` by hand is not asked. Pure.
+ */
+export function ownerTask(queue, ids) {
+  const { unansweredQuestions } = require('./lib/supervisor.js');
+  for (const o of queue.tasks ?? []) {
+    if (!ids.includes(o.id)) continue;
+    if (o.delivered_partial) return { id: o.id, reason: 'has a PARTIAL delivery' };
+    const open = unansweredQuestions(o, queue);
+    if (open.length) return { id: o.id, reason: `waits for the owner's answer to ${open.join(', ')}` };
   }
   return null;
 }
@@ -987,7 +1008,7 @@ export function autoReceiveEndStep(queue, { heldIds = new Set(), now = Date.now(
         const facts = { text: out?.text ?? null, read: Boolean(out?.read), task, cli: CLI, now };
         let fin = AU.receiveFinish(e, run, facts);
         if (!fin) continue;
-        if (fin.show) fin = movedHeadFinish(e, run, facts, d.tip) ?? fin;
+        if (fin.show || fin.lift.length) fin = movedHeadFinish(e, run, facts, d.tip) ?? fin;
         state = AU.withEntry(state, { ...e, ...fin.patch });
         const hold = fin.line.startsWith('READY TO MERGE ') ? taskMergeHold(live, task) : null;
         if (hold) fin.line = fin.line.replace(/^READY TO MERGE (.*? no reviewer to start\.).*$/s, (_, told) => `AUTO RECEIVE ${told} ${require('./lib/reviewIdle.js').holdSentence(hold)}`);
@@ -1071,7 +1092,7 @@ export function stallItems(live, seen, { startState, found, keep, goneList, wait
       startable: startState.startIds ?? [],
       unreceived: (keep ?? []).map((d) => d.id),
       // MERGE-HOLD-1: a task that waits only on the merge hold is not work that could run, so it never makes a STALL.
-      ready: L.mergeHoldOf(live, now) ? [] : autoReady(seen, found, { entries }).filter((id) => !heldTask(live, [id])),
+      ready: L.mergeHoldOf(live, now) ? [] : autoReady(seen, found, { entries }).filter((id) => !heldTask(live, [id]) && !ownerTask(live, [id])),
       noAgent,
     });
     if (!work.length) return [];
@@ -1093,8 +1114,8 @@ export function stallItems(live, seen, { startState, found, keep, goneList, wait
 // ---- Auto-receive (GATE-AUTO-RECV, PL-AUTONOMY-1 step 2; lib/autonomy.js) --------------------------------------
 
 /**
- * The executor of lib/autonomy.js decide for transition #1: with autonomy.transitions safe or full, a DONE delivery
- * whose RESULT head= is its branch tip is received by the pulse itself, as a wait-mode run of the same `receive` the
+ * The executor of lib/autonomy.js decide for transition #1: with autonomy.transitions safe or full, a DONE or PARTIAL
+ * delivery whose RESULT head= is its branch tip is received by the pulse itself, as a wait-mode run of the same `receive` the
  * RECEIVE line names (sweepDeps startRun: the orchestrator's own `receive <id>` attaches to it). The key is written to
  * <dataFolder>/auto-transitions.json before the start, so a key gets one attempt; a failed start keeps its RECEIVE line.
  * Returns { lines, hide }: `hide` is the ids whose RECEIVE item a started or still running auto receive replaces. With

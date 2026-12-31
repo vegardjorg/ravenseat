@@ -23,7 +23,7 @@ import { logEvent } from './events.mjs';
 import { taskMergeHold } from './projects.mjs';
 import { busyTask } from './pulse/act.mjs';
 
-const { cutText, holdOf, openBlockOf, openQuestion, utcText } = require('./lib/logic/base.js');
+const { cutText, holdOf, openBlockOf, utcText } = require('./lib/logic/base.js');
 const { mergeWaits, mergeWaitText } = require('./lib/logic/conflicts.js');
 const SUP = require('./lib/supervisor.js');
 const RH = require('./lib/logic/reviewHold.js');
@@ -103,7 +103,7 @@ function holdReason(queue, o) {
   if (o.delivered_partial) return `delivered PARTIAL; skipped by auto-merge until ${CLI} resume ${o.id} has brought the rest`;
   const block = openBlockOf(o);
   const waits = mergeWaits(o, queue);
-  const open = [...new Set([...openQuestion(o, queue.resolved), ...waits.filter((w) => w.why === 'open').map((w) => w.id)])];
+  const open = SUP.unansweredQuestions(o, queue);
   if (block) return `open blocker ${block.code}${block.note ? ` (${cutText(block.note, 120)})` : ''}; skipped by auto-merge until ${blockStep(queue, o, block, open)}`;
   const machine = require('./lib/machineHold.js').mergeStop(o, queue, { cli: CLI });
   if (machine) return `${machine}; skipped by auto-merge`;

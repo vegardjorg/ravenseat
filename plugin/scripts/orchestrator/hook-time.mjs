@@ -35,8 +35,9 @@
 // "track <ID>"); otherwise the agent id. The start row gets the task id when the transcript already has the mission; then
 // the first reviewer start gives `t_review` in the task (queue.mjs merge, timeCost.firstReviewStart).
 //
-// RECEIVE-STOP-1: on SubagentStop of a queue track with a DONE report (autonomy.transitions safe or full) the hook also
-// starts the pulse's auto-receive step in a detached child (`--auto-receive <id>`); see lib/autoReceiveStart.js.
+// RECEIVE-STOP-1: on SubagentStop of a queue track with a DONE or PARTIAL report (autonomy.transitions safe or full) the hook
+// also starts the pulse's auto-receive step in a detached child (`--auto-receive <id>`), or leaves the reason it did not for
+// hook-context.mjs to tell the session; see lib/autoReceiveStart.js.
 // Tested in tests/orchestrator/lib/__tests__/hookTimeAutoReceive.test.ts.
 //
 // FIXCAP-EARLY-1: on SubagentStop of a reviewer the hook starts a detached child (`--ask-cap <id>`) that registers the
@@ -164,8 +165,12 @@ async function autoReceiveChild(id) {
   const found = findDeliveries(seen).filter((x) => x.id === id);
   const scratch = ctx.val('--scratchpad') ? path.resolve(ctx.val('--scratchpad')) : '<scratchpad>';
   const r = act.autoReceiveStep(seen, { found, scratch });
+  const decision = act.DECISIONS.findLast((x) => x.step === 'receive' && x.task === id) ?? null; // before the log empties it
   for (const l of r.lines) console.log(l);
   for (const l of act.autonomyLogLines({ session: RECEIVE_SOURCE })) console.log(l);
+  const held = (queue.tasks ?? []).some((o) => o.id === id && B.holdOf(o));
+  const why = held ? 'the task is held' : AR.childSkipReason({ decision, lines: r.lines });
+  if (why) console.log(AR.skipLine(id, why)); // this output is the start's log, which hook-context.mjs reads
 }
 
 // ---- FIXCAP-EARLY-1: the fix round question from the last reviewer's SubagentStop -----------------------------------
@@ -320,7 +325,8 @@ async function main() {
   TA.appendText(log, JSON.stringify(row) + '\n');
   // REPORT-JOIN-1: a track agent the orchestrator continued for a fix round sets its own task running.
   if (event === 'start') continuedTrackRunning(input);
-  // RECEIVE-STOP-1: a track that ended with a DONE report under autonomy safe or full starts the detached auto-receive.
+  // RECEIVE-STOP-1: a track that ended with a DONE or PARTIAL report under autonomy safe or full starts the detached
+  // auto-receive. The answer is not used here: a skip leaves its own note.
   if (event === 'done') autoReceiveFromStop(input, { trackId: stat?.track ?? null });
   // FIXCAP-EARLY-1: a reviewer that ended may be the round's last one. After the done row above: the child reads it.
   if (event === 'done') capQuestionFromStop(input, { trackId: stat?.track ?? null });

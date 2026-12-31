@@ -651,6 +651,49 @@ describe('SMALL11-REST-1: a task held back from merge (pause --merges --task) ge
   });
 });
 
+describe('RECEIVE-ALL-1: no automatic merge while a delivery is PARTIAL or the owner has not answered', () => {
+  const BM = require('../../../../plugin/scripts/orchestrator/lib/batchMerge.js');
+  const TIP = 'a'.repeat(40);
+  const BASE = 'b'.repeat(40);
+  const t = (id: string, o: object = {}) => ({ id, status: 'review', class: 'K', branch: `queue/${id}`, gate_check: { ok: true, tip: TIP }, ...o });
+  // One task per way a question can be open; none has a block, which every path checks already.
+  const queue = {
+    question: { 'Q-TRACK': { text: 'x', track: 'TRACK' }, 'Q-OLD': { text: 'x', track: 'ANSWERED' }, 'Q-LATER': { text: 'x', track: 'STAGE', after: ['STAGE'] }, 'Q-HID': { text: 'x', track: 'HIDDEN', after: ['FREE'] } },
+    resolved: ['Q-OLD'],
+    tasks: [t('FREE'), t('ANSWERED', { waiting_on: ['Q-OLD'] }), t('STAGE'), t('TRACK'), t('MERGE', { merge_waiting_on: ['Q-X'] }), t('WAIT', { waiting_on: ['Q-X'] }), t('HIDDEN')],
+  };
+  const asked = ['TRACK', 'MERGE', 'WAIT', 'HIDDEN']; // HIDDEN: its question waits for another task, so the owner has not seen it
+  const facts = async () => {
+    const { withReports } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as any;
+    return withReports(queue.tasks.map((task) => ({ id: task.id, task, tip: TIP, gate: null, blockCode: null })), () => [], {}, queue);
+  };
+
+  it('the batch does not count or run a task with an open question, and says which one', async () => {
+    const f = await facts();
+    const r = BM.autoReviewed(f);
+    expect(r.facts.map((c: { id: string }) => c.id)).toEqual(['FREE', 'ANSWERED', 'STAGE']);
+    expect(r.left.map((x: { reason: string }) => x.reason)).toEqual(['Q-TRACK', 'Q-X', 'Q-X', 'Q-HID'].map((q) => `it waits for the owner's answer to ${q}`));
+    const run = (ids: string[], one = false) =>
+      BM.autoRunRefusal({ ids, threshold: 1, known: queue.tasks.map((o) => o.id), memory: { key: BM.autoKey(ids, BASE), ...(one ? { one } : {}) }, base: BASE, ...BM.autoRunFacts(f, 'safe') });
+    expect(run(['FREE', 'TRACK'])).toMatch(/^TRACK may not merge by itself: it waits for the owner's answer to Q-TRACK$/);
+    expect(run(['FREE'], true)).toBeNull();
+  });
+
+  it('nor does the merge of one', async () => {
+    for (const c of await facts()) {
+      const d = BM.autoOneDecision({ mode: 'safe', batch: 'below', candidates: [c], base: BASE });
+      expect(d.start, c.id).toBe(!asked.includes(c.id));
+    }
+  });
+
+  it('a run asks again right before each merge: a delivery that became PARTIAL, or a question asked since, is left out', async () => {
+    const { ownerTask } = (await import('../../../../plugin/scripts/orchestrator/cli/pulse/act.mjs')) as any;
+    expect(ownerTask(queue, ['merge', 'FREE', 'ANSWERED', 'STAGE'])).toBeNull();
+    expect(ownerTask(queue, ['merge', 'FREE', 'TRACK'])).toEqual({ id: 'TRACK', reason: "waits for the owner's answer to Q-TRACK" });
+    expect(ownerTask({ tasks: [t('P', { delivered_partial: true })] }, ['P'])).toEqual({ id: 'P', reason: 'has a PARTIAL delivery' });
+  });
+});
+
 describe('CDX-STATUS-1: pulse-check names a reviewer run that has ended, and wait does not name it again', () => {
   let folder = '';
   beforeEach(() => {

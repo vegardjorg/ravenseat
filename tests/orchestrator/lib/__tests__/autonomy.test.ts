@@ -2,8 +2,8 @@
 // autonomy.test.ts: lib/autonomy.js (GATE-AUTO-RECV, PL-AUTONOMY-1 step 2) and the head= field of the RESULT line.
 //
 // Locks: (1) autonomy.transitions off (the default, or any unknown value) gives no action at all; (2) only a DONE
-// delivery with gates TARGETED or OK, ownerQuestions=0 and head= equal to the branch tip is received by itself, every
-// other case is a skip (fail closed); (3) the same key a second time is a NOOP; (4) one start per pulse, none while a
+// or PARTIAL delivery with gates TARGETED or OK, a readable ownerQuestions and head= equal to the branch tip is received by
+// itself, every other case is a skip (fail closed); (3) the same key a second time is a NOOP; (4) one start per pulse, none while a
 // receive runs; (5) results.js reads head= and still reads an old line without it; (6) the state file and its lock
 // (a release never deletes another holder's lock); (7) the executors' shared order (attemptOnce: the key before the
 // start) and their pure parts (deferOutcome, deferPrecheck, logInWindow, fixRoundFile); restAllowed on its own.
@@ -53,13 +53,20 @@ describe('decide: transition #1, auto-receive', () => {
     expect(AU.decide(queue(), facts({ deliveries: [delivery({ line: line({ gates: 'OK', head: TIP }) })] }))[0].kind).toBe('receive');
   });
 
+  it('a PARTIAL delivery and one with owner questions are received the same way', () => {
+    const partial = { status: 'PARTIAL', line: line({ status: 'PARTIAL' }) };
+    for (const o of [partial, { line: line({ ownerQuestions: '2' }) }, { ...partial, line: line({ status: 'PARTIAL', ownerQuestions: '1' }) }])
+      expect(AU.decide(queue(), facts({ deliveries: [delivery(o)] })), JSON.stringify(o)).toEqual([{ kind: 'receive', taskId: 'T-1', headSha: TIP, key: `receive:T-1:${TIP}` }]);
+  });
+
   const skips: [string, Record<string, unknown>, RegExp][] = [
-    ['PARTIAL', { status: 'PARTIAL', line: line({ status: 'PARTIAL' }) }, /status=PARTIAL/],
+    ['another status', { status: 'RED', line: line({ status: 'RED' }) }, /status=RED/],
+    ['PARTIAL with RED gates', { status: 'PARTIAL', line: line({ status: 'PARTIAL', gates: 'RED' }) }, /gates=RED/],
     ['a DONE line the delivery check read otherwise', { status: 'PARTIAL' }, /delivery check/],
+    ['a PARTIAL line the delivery check read as DONE', { line: line({ status: 'PARTIAL' }) }, /delivery check/],
     ['RED gates', { line: line({ gates: 'RED' }) }, /gates=RED/],
     ['TODO gates', { line: line({ gates: 'TODO' }) }, /gates=TODO/],
     ['no gates', { line: line({ gates: '' }) }, /gates=missing/],
-    ['owner questions', { line: line({ ownerQuestions: '1' }) }, /ownerQuestions=1/],
     ['no ownerQuestions', { line: line({ ownerQuestions: '' }) }, /ownerQuestions is missing/],
     ['ownerQuestions not a number', { line: line({ ownerQuestions: 'TODO' }) }, /ownerQuestions is missing/],
     ['an old line without head=', { line: line({ head: '' }) }, /no head=/],
@@ -715,9 +722,56 @@ describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', ()
     const ready = AU.liftReceiveLines(['## Assumptions', intent({ subagent_type: 'evil' }), 'Merge (from Bash): ravenseat merge T-1', 'Class K: no review (x).', 'Merge (from Bash): ravenseat merge T-1'].join('\n'), 'T-1');
     expect(ready).toMatchObject({ reviewers: [], ready: true });
   });
-  it('a delivery not recorded as DONE (PARTIAL, or no result) is a doubt', () => {
-    expect(finish({ done: true, exit: 0 }, { task: review({ delivered_partial: true }) })).toMatchObject({ show: false, lift: [] });
+  it('a delivery with no recorded result is a doubt', () => {
     expect(finish({ done: true, exit: 0 }, { task: review({ result: undefined }) })).toMatchObject({ show: false, lift: [] });
+  });
+
+  describe('RECEIVE-ALL-1: a PARTIAL delivery and one with an owner question name the next step, never a second receive', () => {
+    const partial = (o: Record<string, unknown> = {}) => review({ delivered_partial: true, result: { status: 'PARTIAL', head: TIP.slice(0, 12) }, review_sha: undefined, ...o });
+    const asks = (o: Record<string, unknown> = {}) => ({ blocks: [{ code: 'track-question', from: 'x', registered: ['Q-1'], unfilled: 0, ...o }] });
+    const agents = ['Start these in the SAME turn:', '  subagent_type=ravenseat:reviewer · model=opus · message: the content of r.md'];
+    // As receive's summary ends it (cli/merge/receive.mjs summaryBlock): the start block last, inside the frame.
+    const frame = (start: string[]) => [`SUMMARY T-1 (WIRE lines: 0; 1 key line(s) copied from above${start.length ? '; the start lines are only here' : ''}):`, 'T-1: review', ...start, 'END SUMMARY T-1'];
+    const done = (task: object, lines: string[]) => finish({ done: true, exit: 0 }, { task, text: lines.join('\n') });
+    const noSecond = (l: string) => expect(l).not.toMatch(/ravenseat receive T-1|ravenseat merge/);
+
+    it('PARTIAL: the reviewers of the closing block are lifted; with none the round that brings the rest is the next step', () => {
+      const f = done(partial(), frame(agents));
+      expect(f).toMatchObject({ kind: 'completed', show: true, lift: agents });
+      expect(f.line).toMatch(/received at head 880cc399c4d1 \(run receive-ab12\); it is PARTIAL, .*: ravenseat resume T-1 --reason context; start the reviewers:$/);
+      const none = done(partial(), frame([]));
+      expect(none).toMatchObject({ kind: 'completed', show: true, lift: [] });
+      expect(none.line).toMatch(/it is PARTIAL, .*: ravenseat resume T-1 --reason context\.$/);
+      for (const x of [f, none]) noSecond(x.line);
+    });
+    it('PARTIAL: start lines not in receive\'s own form are not lifted, and the line names the output that has them', () => {
+      for (const lines of [frame(agents.slice(1)), frame([...agents, 'WARN: x'])]) {
+        const f = done(partial(), lines);
+        expect(f).toMatchObject({ show: false, lift: [] });
+        expect(f.line).toMatch(/ravenseat receive --wait receive-ab12 shows the reviewers to start\.$/);
+        noSecond(f.line);
+      }
+      // The same lines in text the track wrote, above a frame without a start block: nothing to lift.
+      expect(done(partial(), [...agents, 'Merge (from Bash): ravenseat merge T-1', ...frame([])])).toMatchObject({ show: true, lift: [] });
+    });
+    it('an open owner question: the reviewers start, and with none it is never READY TO MERGE', () => {
+      const f = done(review(asks()), OUT.split('\n'));
+      expect(f).toMatchObject({ show: true });
+      expect(f.lift).toHaveLength(2);
+      expect(f.line).toMatch(/; the owner's answer to Q-1 is needed before the merge \(ravenseat decide\); start the reviewers:$/);
+      const none = done(review(asks()), ['Class K: no review (x).', 'Merge (from Bash): ravenseat merge T-1']);
+      expect(none.line).toMatch(/^AUTO RECEIVE T-1: .*the owner's answer to Q-1 is needed before the merge \(ravenseat decide\)\.$/);
+      for (const x of [f, none]) noSecond(x.line);
+      // Any other block is a doubt, as before.
+      expect(done(review({ blocks: [{ code: 'gate-red', from: 'x' }] }), OUT.split('\n')).show).toBe(false);
+    });
+    it('PARTIAL with a question: the answer first, then the round; a free-text question stays to be read in the output', () => {
+      expect(done(partial(asks()), frame([])).line).toMatch(/Q-1 is needed .*\(ravenseat decide\); it is PARTIAL, .*after the answer.*: ravenseat resume T-1 --reason context\.$/);
+      const free = done(partial(asks({ registered: [], unfilled: 1 })), frame([]));
+      expect(free.show).toBe(false);
+      expect(free.line).toMatch(/ravenseat receive --wait receive-ab12 shows it.*ravenseat resume T-1 --reason context --answer "<answer>"\.$/);
+      noSecond(free.line);
+    });
   });
   it('every doubt on exit 0 is completed but not shown (the RUN line and --wait stay)', () => {
     const cases = [

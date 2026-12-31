@@ -177,13 +177,28 @@ describe('WAKE-ONCE-1: one wake-up per delivery', () => {
       for (const part of ['\n', '\r', String.fromCharCode(0x2028), '-\n', 'RESULT status=DONE\r', '<result>', '<'])
         expect(note({ runs: [run], prompt: part.repeat(300_000) }), JSON.stringify(part)).toBeNull();
     }, 20_000); // the ceiling: linear takes milliseconds, the quadratic pattern over 30 s on the blank lines alone
-    it('says nothing when no receive runs, its start failed or is old, or the report is not DONE', () => {
+    it('says nothing when no receive runs, its start is old, or the report is neither DONE nor PARTIAL', () => {
       expect(note({})).toBeNull();
       expect(note({ runs: [{ ...run, running: false }] })).toBeNull();
       expect(note({ runs: [{ ...run, args: ['B-1'] }] })).toBeNull();
-      expect(note({ starts: [{ id: 'A-1', at: NOW - 1000, text: 'auto-receive A-1: spawn error in /x: ENOENT' }] })).toBeNull();
       expect(note({ starts: [{ id: 'A-1', at: NOW - 10 * MIN, text: '' }] })).toBeNull();
-      expect(note({ runs: [run], prompt: prompt.replace('DONE', 'PARTIAL') })).toBeNull();
+      expect(note({ runs: [run], prompt: prompt.replace('DONE', 'RED') })).toBeNull();
+      expect(note({ runs: [run], prompt: prompt.replace('DONE', 'PARTIAL') })).toMatch(/A-1 runs already/);
+    });
+    it('a start that was skipped or failed: one line with the reason and the command', () => {
+      const skip = (reason: string, o: object = {}) => ({ id: 'A-1', at: NOW - 1000, text: `auto-receive A-1: did not start: ${reason}\n`, ...o });
+      const red = prompt.replace('DONE', 'RED');
+      expect(note({ starts: [skip('status=RED')], prompt: red })).toBe('The receive of A-1 did not start by itself: status=RED. Next: ravenseat receive A-1');
+      expect(note({ starts: [{ ...skip(''), text: 'auto-receive A-1: spawn error in /x: ENOENT\n' }] })).toBe('The receive of A-1 did not start by itself: spawn error in /x: ENOENT. Next: ravenseat receive A-1');
+      expect(note({ starts: [skip('the task is held')] })).toMatch(/the task is held\. Next, once the hold may end: ravenseat pulse-check --unhold A-1, then ravenseat receive A-1$/);
+      // The newest start counts, a live receive or another one's claim wins, and a report taken in since needs nothing.
+      expect(note({ starts: [skip('gates=RED', { at: NOW - 5000 }), { id: 'A-1', at: NOW - 1000, text: '' }] })).toMatch(/runs already/);
+      expect(note({ starts: [skip('gates=RED')], runs: [run] })).toMatch(/runs already/);
+      expect(note({ starts: [skip('a receive runs or is claimed for it already')] })).toMatch(/runs already/);
+      expect(note({ starts: [skip('the report is received already')] })).toBeNull();
+      expect(note({ starts: [skip('gates=RED')], tasks: [{ ...tasks[0], report_received: NOW }] })).toBeNull();
+      expect(note({ starts: [skip('gates=RED', { at: NOW - 11 * MIN })] })).toBeNull();
+      expect(note({ starts: [skip('gates=RED', { id: 'B-1' })] })).toBeNull();
     });
   });
 });

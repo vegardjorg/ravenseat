@@ -15,7 +15,7 @@
 //
 // WAKE-ONCE-1: also what makes one delivery one wake-up: receiveEnds (the waiter sees a receive run end within its 2 s
 // poll), wakeKey and actedLines (what `wait --pulse-step`, the acting half, says once) and receiveNote (the line a track's
-// report gets while its receive runs).
+// report gets while its receive runs, or when it did not start).
 //
 // Used by: cli/wait.mjs, cli/pulseCheck.mjs, cli/pulse/collect.mjs, hook-context.mjs.
 // Tested in: lib/__tests__/pulseWake.test.ts, __tests__/waitModeFlow.test.ts.
@@ -102,33 +102,49 @@ const actedLines = (lines) => (lines ?? []).filter((l) => ACTED.test(String(l)))
 
 /** How long after a track's end its stop-hook start counts as on its way (its child reads the queue and git first). */
 const STOP_START_MS = 2 * 60_000;
+/** How long the reason of a skipped start is told: a report may wait in the session's line of messages this long. */
+const STOP_SKIP_MS = 10 * 60_000;
+/** That reason in the start's log: lib/autoReceiveStart.js skipLine, or the line of a child that could not be spawned. */
+const SKIPPED = /^auto-receive \S+: (?:did not start: )?(\S.*)$/m;
 
 /**
  * A report's RESULT line, also after a result tag. No part of it crosses a line end (`.` stops at each character `^` takes
  * as one, a class such as [^\w\n] does not), so each line is read once and a long message takes linear time in the hook.
  */
-const DONE_LINE = /^(?:(?!\w).)*(?:result>[ \t]*)?RESULT[ \t]+status=DONE\b.*?\bbranch=([^\s<]+)/gm;
+const RESULT_LINE = /^(?:(?!\w).)*(?:result>[ \t]*)?RESULT[ \t]+status=([A-Z]+)\b.*?\bbranch=([^\s<]+)/gm;
 
 /**
- * The line the session gets with a track's report while the stop hook's receive of that task runs, or null: the message
- * holds a RESULT line with status=DONE for a task in the queue, and a live receive run names it, or its start log
- * (hook-time.mjs startAutoReceive, `starts`: [{ id, at, text }]) is new and still empty or says the receive started.
+ * The line the session gets with a track's report (a RESULT line for a task in the queue) about the receive its stop hook
+ * starts, or null. It runs: a live receive run names the task, or the newest start log (lib/autoReceiveStart.js, `starts`:
+ * [{ id, at, text }]) is still empty or says so. It did not start: that log has the reason, and the line adds the command.
  * It is only ever added to the message; the message itself is never held back.
  */
 function receiveNote({ prompt = '', tasks = [], runs = [], starts = [], now = Date.now(), cli = 'ravenseat' } = {}) {
+  const AU = require('./autonomy.js');
+  const seen = new Set();
   const ids = [];
-  for (const m of String(prompt).matchAll(DONE_LINE)) {
-    const o = (tasks ?? []).find((t) => t?.id && (t.branch ?? `queue/${t.id}`) === m[1]);
-    if (!o || ids.includes(o.id)) continue;
-    const live = inflightReceives([{ id: o.id }], runs).receiving.length > 0;
-    const starting = (starts ?? []).some((s) => s.id === o.id && now - s.at < STOP_START_MS && (!String(s.text ?? '').trim() || /: receive started /.test(s.text)));
-    if (live || starting) ids.push(o.id);
+  const skips = [];
+  for (const m of String(prompt).matchAll(RESULT_LINE)) {
+    const o = (tasks ?? []).find((t) => t?.id && (t.branch ?? `queue/${t.id}`) === m[2]);
+    if (!o || seen.has(o.id)) continue;
+    seen.add(o.id);
+    const received = ['DONE', 'PARTIAL'].includes(m[1]);
+    const last = (starts ?? []).filter((s) => s.id === o.id).sort((a, b) => b.at - a.at)[0];
+    const text = String(last?.text ?? '');
+    const why = SKIPPED.exec(text)?.[1] ?? null;
+    const live = inflightReceives([{ id: o.id }], runs).receiving.length > 0 || (last && why === AU.RECEIVE_CLAIMED);
+    const starting = last && now - last.at < STOP_START_MS && (!text.trim() || /: receive started /.test(text));
+    if (received && (live || starting)) ids.push(o.id);
+    else if (!live && why && now - last.at < STOP_SKIP_MS && why !== AU.RECEIVE_DONE && !(Number(o.report_received) > last.at)) {
+      const next = why === 'the task is held' ? `, once the hold may end: ${cli} pulse-check --unhold ${o.id}, then ${cli} receive ${o.id}` : `: ${cli} receive ${o.id}`;
+      skips.push(`The receive of ${o.id} did not start by itself: ${why}. Next${next}`);
+    }
   }
-  if (!ids.length) return null;
-  return (
-    `The receive of ${ids.join(', ')} runs already: do not start your own. ${cli} wait --pulse wakes you ` +
-    `with its result (the reviewers to start, or the error); start it in the background if none runs. No result: ${cli} receive ${ids[0]} by hand.`
-  );
+  const running = ids.length
+    ? `The receive of ${ids.join(', ')} runs already: do not start your own. ${cli} wait --pulse wakes you ` +
+      `with its result (the reviewers to start, or the error); start it in the background if none runs. No result: ${cli} receive ${ids[0]} by hand.`
+    : null;
+  return [running, ...skips].filter(Boolean).join('\n') || null;
 }
 
 /** What a SILENT line says of a track that waits for an approval. Only the owner can answer it, so it names no command. */

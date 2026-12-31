@@ -395,7 +395,8 @@ export function receiveIntake() {
     const reportText = file && fresh ? fs.readFileSync(file, 'utf8') : null;
     // An explicit --result is the orchestrator's word and is always used; the reply and the report only when fresh.
     const explicit = L.parseResult(val('--result'));
-    const said = explicit ?? (fresh ? (L.parseResult(reply) ?? L.parseResult(reportText)) : null);
+    const both = !explicit && fresh ? saidResult({ reply, reportText, tip: pinTip, id, cli: CLI }) : null;
+    const said = explicit ?? both?.result ?? null;
     // CLW-1: another attempt's report opens no question and is not shown as this track's word.
     // A stale reply is never read: not checked for a foreign attempt, so not used for the question text either.
     const freshReply = fresh ? reply : null;
@@ -412,8 +413,10 @@ export function receiveIntake() {
       reportRead = { found, file, text: reportText, result: verdict.result };
       console.log(reportTakenLine(id, verdict.result, { source: verdict.source, task: o0 }));
     }
-    else if (!a.includes('--force'))
+    else if (!a.includes('--force')) {
+      if (both?.note) console.log(both.note);
       noDelivery({ verdict: reportText == null ? null : verdict.result, reportMs: reportText == null ? null : found.report.mtimeMs, handover: found.handover?.path ?? null, id, o0, branch, kind, file, said, reportText, freshReply, printQuestion, ownerQuestionNote, openQuestion });
+    }
   }
   // The rest of the pin (tip and base are pinned above): the merge base, and the scope every diff below reads.
   const pinMergeBase = git(['merge-base', pinBase, pinTip]);
@@ -454,14 +457,14 @@ export function receiveIntake() {
         : null,
   });
   // A report delivery records the verdict its route was taken on (--result, else the report's RESULT line).
-  let result =
-    reportRead?.result ??
-    L.parseResult(val('--result')) ??
-    L.parseResult(trackReply) ??
-    L.parseResult(reportText);
+  // Else --result is the orchestrator's word, and without it the reply and the report count together (saidResult).
+  let result = reportRead?.result ?? L.parseResult(val('--result'));
+  let differ = null;
+  if (!result) ({ result, note: differ } = saidResult({ reply: trackReply, reportText, tip: pinTip, id, cli: CLI }));
   // CLW-1: a delivery that names another attempt stops here, before anything is printed as its word or recorded.
   // LOG-6: also before the package folder below is replaced, so a refused delivery leaves the last package as it was.
   stopOnForeignAttempt(o0, { reply: trackReply, reportText, reportPath: trackFound.report?.path ?? null });
+  if (differ) console.log(differ);
   if (!reportRead) result = require('./lib/trackActivity.js').outputResult(o0, result, { ravenseat: CLI });
   // DELIVERY-KIND-1: a code-and-report task without its report is PARTIAL (the lines below still say what the track said),
   // and a report task that has commits is said plainly; the commits go on through receive as any delivery.
@@ -666,6 +669,43 @@ export function reportDelivery({ cls = null, delivery = null, commits, hasReport
 export function reportVerdict({ explicit = null, reportText = null } = {}) {
   if (explicit) return { result: explicit, source: '--result' };
   return { result: L.parseResult(reportText) ?? null, source: 'report' };
+}
+
+/**
+ * What the track said, from its reply and its report: neither may hide what the other says. When they name different
+ * commits and one is the branch tip, that line counts (a corrected report beats an old reply); else the stricter of each
+ * field does: PARTIAL first, then any status but DONE, and the higher question count. A line with no finished status (a
+ * draft) counts only when it is alone. Pure.
+ * @returns {{ result: object|null, note: string|null }} note: one line when the two differ
+ */
+export function saidResult({ reply = null, reportText = null, tip = null, id = '', cli = 'ravenseat' } = {}) {
+  const [a, b] = [L.parseResult(reply), L.parseResult(reportText)];
+  const finished = (r) => r?.status && r.status !== 'TODO';
+  if (!finished(a) || !finished(b)) return { result: finished(b) ? b : (a ?? b), note: null };
+  // A head that is no commit sha (-, HEAD, too short) names no commit: it counts as missing.
+  const sha = (r) => (/^[0-9a-f]{7,64}$/.test(r.head ?? '') ? r.head : null);
+  const isTip = (r) => sha(r) !== null && String(tip ?? '').toLowerCase().startsWith(r.head);
+  const count = (r) => r.ownerQuestions ?? 0;
+  const oneHead = !sha(a) || !sha(b) || a.head.startsWith(b.head) || b.head.startsWith(a.head);
+  if (oneHead && a.status === b.status && count(a) === count(b)) return { result: a, note: null };
+  const byTip = !oneHead && isTip(a) !== isTip(b);
+  let result = isTip(b) ? b : a;
+  if (!byTip) {
+    const rank = (r) => (r.status === 'PARTIAL' ? 2 : r.status === 'DONE' ? 0 : 1);
+    result = rank(b) > rank(a) ? b : a;
+    const n = Math.max(count(a), count(b));
+    // The stored line is shown as the track's word later, so it says the same count.
+    if (count(result) !== n) {
+      const said = /\bownerQuestions=\S*/i;
+      const line = said.test(result.line) ? result.line.replace(said, `ownerQuestions=${n}`) : `${result.line} ownerQuestions=${n}`;
+      result = { ...result, ownerQuestions: n, line };
+    }
+  }
+  const word = (r) => `status=${r.status} ownerQuestions=${count(r)}${r.head ? ` head=${r.head.slice(0, 12)}` : ''}`;
+  const note =
+    `NOTE: ${id}'s reply says ${word(a)} and track-result.md says ${word(b)}; ` +
+    `the ${byTip ? 'one of the branch tip' : 'stricter'} counts: ${word(result)}. To overrule: ${cli} receive ${id} --result "RESULT ..."`;
+  return { result, note };
 }
 
 /** The intake line of a report delivery receive takes; `source` says where the verdict came from. Pure. */

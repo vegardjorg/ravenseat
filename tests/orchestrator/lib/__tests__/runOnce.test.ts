@@ -270,7 +270,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
   it('red first: every review task that is no merge candidate has a reason, also a partial, a blocked and an asked one', async () => {
     const { taskHolds, mergeEach } = await load();
     const queue = {
-      question: { 'Q-DONE': { text: 'Ship it?' } },
+      question: { 'Q-DONE': { text: 'Ship it?', track: 'OK' }, 'Q-TRACK': { text: 'Which one?', track: 'TRACK-ASK' } },
       resolved: ['Q-DONE'],
       tasks: [
         { id: 'OK', status: 'review', waiting_on: ['Q-DONE'], merge_waiting_on: ['Q-DONE'], blocks: [{ code: 'gate-red', from: 'x', to: 'y' }] },
@@ -279,6 +279,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
         { id: 'MERGE-ASK', status: 'review', merge_waiting_on: ['Q-OPEN'] },
         { id: 'ASK', status: 'review', waiting_on: ['Q-OPEN', 'Q-DONE'], merge_waiting_on: ['Q-OPEN'] },
         { id: 'HOLD', status: 'review', hold: { reason: 'wait' }, delivered_partial: true },
+        { id: 'TRACK-ASK', status: 'review' },
       ],
     };
     const ids = queue.tasks.map((o) => o.id);
@@ -289,6 +290,7 @@ describe('run --once --auto-merge with tracks.launch (AM-1, owner decision 08.12
       { id: 'MERGE-ASK', reason: expect.stringMatching(/^waits for the owner's answer to Q-OPEN; .* resolve Q-OPEN --answer/) },
       { id: 'ASK', reason: expect.stringMatching(/^waits for the owner's answer to Q-OPEN; /) },
       { id: 'HOLD', reason: expect.stringMatching(/^held by the owner: wait/) },
+      { id: 'TRACK-ASK', reason: expect.stringMatching(/^waits for the owner's answer to Q-TRACK; .* resolve Q-TRACK --answer/) },
     ]);
     expect(ids.filter((id) => !held.some((h: { id: string }) => h.id === id))).toEqual(SUP.findReadyToMerge(queue));
     // A blocker that comes while the tick merges is seen before the merge too.

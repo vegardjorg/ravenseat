@@ -124,11 +124,12 @@
 //   AUTO MERGE <id>: ... did not land ...            an item: the run was started once on this base head, merge by hand
 //
 // Auto-receive (GATE-AUTO-RECV, lib/autonomy.js; autonomy.transitions off by default): with safe or full, a DONE
-// delivery whose RESULT line has head= equal to its branch tip, gates TARGETED or OK and ownerQuestions=0 is received by
-// the pulse itself (a wait-mode run of the same receive; one per pulse; once per task, head and kind, kept in
+// or PARTIAL delivery whose RESULT line has head= equal to its branch tip and gates TARGETED or OK is received by the
+// pulse itself, with any number of owner questions (a wait-mode run of the same receive; one per pulse; once per task, head and kind, kept in
 // <dataFolder>/auto-transitions.json). Its RECEIVE item is left out while that receive runs. Display only:
 //   AUTO RECEIVE <id>: receive started ...      NOOP AUTO RECEIVE <id>: already handled ... (the second wake-up)
-// Everything else (PARTIAL, RED, owner questions, a head mismatch, an old line without head=) keeps its RECEIVE line.
+// Everything else (RED, a head mismatch, an old line without head=) keeps its RECEIVE line. Nothing merges by itself while
+// the delivery is PARTIAL or an owner question of the task has no answer.
 // AUTONOMY-FINISH-1 (autoReceiveEndStep): once that run ends, its entry gets a final state (completed, failed, lost) and
 // one item replaces its RUN line: on exit 0 with the task in review and no open block, `AUTO RECEIVE <id>: ... start the
 // reviewers:` with receive's own reviewer lines, or `READY TO MERGE <id>: ... Merge (...)`; the output is marked read

@@ -194,10 +194,22 @@ describe('queue.mjs receive with owner questions', () => {
     delete env.QUEUE_SCRATCHPAD;
     delete env.QUEUE_SESSION;
     delete env.QUEUE_CONFIG;
-    const receive = () =>
-      spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A'], { encoding: 'utf8', env, cwd: folder });
+    const receive = (...more: string[]) =>
+      spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'orchestrator', 'queue.mjs'), 'receive', 'A', ...more], { encoding: 'utf8', env, cwd: folder });
+    /** The track agent's last answer, in its transcript and the time log. */
+    const reply = (text: string) => {
+      const session = path.join(folder, 'transcripts', 'session1', 'subagents');
+      fs.mkdirSync(session, { recursive: true });
+      const time = new Date().toISOString();
+      const rows = [
+        { type: 'user', timestamp: time, message: { content: 'You are track A.' } },
+        { type: 'assistant', timestamp: time, message: { id: 's1', model: 'claude-opus-5-5', content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } } },
+      ];
+      fs.writeFileSync(path.join(session, 'agent-trackA1.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n'));
+      fs.appendFileSync(env.QUEUE_TIME_LOG!, `${JSON.stringify({ time, wave: 'queue', track: 'A', event: 'done', agent_id: 'trackA1', agent_type: 'track', tokens: { input: 1 }, model: 'claude-opus-5-5' })}\n`);
+    };
     const task0 = () => JSON.parse(fs.readFileSync(path.join(folder, 'queue.json'), 'utf8')).tasks[0];
-    return { receive, task0, scratch };
+    return { receive, reply, task0, scratch };
   };
   const block = (t: any) => (t.blocks ?? []).find((b: any) => b.code === 'track-question' && !b.to);
 
@@ -265,6 +277,22 @@ describe('queue.mjs receive with owner questions', () => {
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout.includes('as free text')).toBe(unfilled > 0);
     expect(block(m.task0())).toMatchObject({ unfilled, registered: [...Object.keys(own), 'Q-OLD'] });
+  });
+
+  // RECEIVE-ALL-1 (reviewer-security#1:M1): the reply was recorded first, so it hid the report's question and its PARTIAL.
+  it("a reply that says DONE does not hide what the report says; the orchestrator's --result does", () => {
+    const m = setup(1, { 'Q-X': { type: 'question', text: 'Archived rows?', track: 'A', category: 'product', added_at: '2026-01-01T01:00:00.000Z' } });
+    const file = path.join(m.scratch, 'A', 'track-result.md');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('status=DONE', 'status=PARTIAL'));
+    m.reply('RESULT status=DONE branch=queue/A commits=1 migr=- gates=OK probe=- ownerQuestions=0 edge=-');
+    const r = m.receive();
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout.split('\n').filter((l) => l.startsWith("NOTE: A's reply says "))).toHaveLength(1);
+    expect(m.task0()).toMatchObject({ delivered_partial: true, result: { status: 'PARTIAL', ownerQuestions: 1 } });
+    expect(block(m.task0())).toMatchObject({ registered: ['Q-X'] });
+    const own = m.receive('--result', 'RESULT status=DONE branch=queue/A commits=1 ownerQuestions=0');
+    expect(own.stdout).not.toContain("NOTE: A's reply says ");
+    expect(m.task0().result).toMatchObject({ status: 'DONE', ownerQuestions: 0 });
   });
 
   it('no open owner question: no reminder line', () => {

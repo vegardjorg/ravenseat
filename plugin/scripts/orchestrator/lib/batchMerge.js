@@ -1955,7 +1955,8 @@ function singleMergesLine({ ready, why, cli = 'ravenseat' }) {
  * @param {object} o the task
  * @param {{ tip?: string|null, gate?: string|null, blockCode?: string|null, reports?: object[]|null, launched?: string|null }} f
  *   gate: tipGate's fact (null: evidence off); reports: the reviewer reports (null or left out: not read, a refusal with
- *   chosen reviewers); launched: why a task a launcher started waits for a merge by hand (cli/pulse/act.mjs withReports)
+ *   chosen reviewers); launched: why a task a launcher started waits for a merge by hand; asked: the owner questions of
+ *   the task with no answer (both from cli/pulse/act.mjs withReports)
  */
 function autoOneRefusal(o, f = {}) {
   if (!o || o.status !== 'review') return `status ${o?.status ?? 'unknown'}, not review`;
@@ -1965,6 +1966,7 @@ function autoOneRefusal(o, f = {}) {
   if (f.blockCode) return `an open block (${f.blockCode})`;
   if (f.receiving) return f.receiving;
   if (f.launched) return f.launched;
+  if (f.asked) return f.asked;
   if (!f.tip) return 'its branch does not exist';
   const open = (list) => (Array.isArray(list) ? list : []).filter((x) => x?.status === 'open').length;
   const review = open(o.review_items);
@@ -1987,14 +1989,14 @@ function autoOneRefusal(o, f = {}) {
 /**
  * AUTO-MERGE-REVIEW-1: the ready tasks (cli/pulse/collect.mjs autoReadyFacts, with `reports`) the automatic batch may
  * count and run: `facts` without those whose receive still runs (the fact `receiving`, BATCH-SAFE-PACK-1), those a launcher
- * started (the fact `launched`, PLUGIN-DECIDE-2) or whose chosen reviewers have not all reported on the tip
+ * started (the fact `launched`, PLUGIN-DECIDE-2), that wait for the owner's answer (`asked`) or whose chosen reviewers have not all reported on the tip
  * (lib/autonomy.js mergeDoubt), and those as `left`, each with its reason. Pure.
  * @returns {{ facts: object[], left: { id: string, tip: string|null, reason: string }[] }}
  */
 function autoReviewed(facts) {
   const out = { facts: [], left: [] };
   for (const c of Array.isArray(facts) ? facts : []) {
-    const reason = c?.receiving ?? c?.launched ?? require('./autonomy.js').mergeDoubt(c?.task, c ?? {});
+    const reason = c?.receiving ?? c?.launched ?? c?.asked ?? require('./autonomy.js').mergeDoubt(c?.task, c ?? {});
     if (reason) out.left.push({ id: c.id, tip: c.tip ?? null, reason });
     else out.facts.push(c);
   }

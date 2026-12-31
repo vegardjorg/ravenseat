@@ -14,11 +14,11 @@
 //   { kind: 'skip', taskId, reason }              never automatic (fail closed); the RECEIVE line stays as today
 // A delivery is received by itself only when ALL hold: the task is running or in review; its report is not received yet
 // (RECEIVE-RACE-1: a hand receive may have ended after the pulse listed it); the RESULT line parses with
-// status=DONE (and the delivery check read DONE too), gates TARGETED or OK, ownerQuestions=0 exactly, branch= (when
-// given) the task's branch, head= a hex sha that the branch tip (refs/heads/<branch>, read by the caller) starts with;
-// no receive runs or is claimed for it; and it is the first such delivery of this pulse (receive gates run one at a
-// time on the machine). PARTIAL, RED, owner questions, a head mismatch, an old line without head= or anything not read
-// is a skip.
+// status=DONE or PARTIAL (and the delivery check read the same), gates TARGETED or OK, a count in ownerQuestions=, branch=
+// (when given) the task's branch, head= a hex sha that the branch tip (refs/heads/<branch>, read by the caller) starts
+// with; no receive runs or is claimed for it; and it is the first such delivery of this pulse (receive gates run one at a
+// time on the machine). RED, a head mismatch, an old line without head= or anything not read is a skip. A PARTIAL delivery
+// and an open owner question stop the automatic merges instead (lib/supervisor.js unansweredQuestions, lib/batchMerge.js).
 //
 // The key is (taskId, headSha, kind): `receive:<id>:<full tip sha>`. The state file <dataFolder>/auto-transitions.json
 // ({ schema: 'ravenseat.transition.v1', entries: [...] }, the last KEEP entries) holds one entry per key; it is written
@@ -92,6 +92,8 @@ const CHILD_MAX_MS = 2 * 60 * 1000;
 const LOCK_MARGIN_MS = 60_000;
 const LOCK_STALE_MS = CHILD_MAX_MS + LOCK_MARGIN_MS;
 const GATES_OK = new Set(['TARGETED', 'OK']);
+/** The delivery statuses that are received automatically. */
+const RECEIVED = new Set(['DONE', 'PARTIAL']);
 const SHORT_SHA = /^[0-9a-f]{7,64}$/;
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** The two receive skips of a delivery that passed every check (lib/autonomyLog.js usageCounters counts it eligible). */
@@ -134,11 +136,11 @@ function receiveDoubt(task, d) {
   if (Number.isFinite(d?.mtimeMs) && d.mtimeMs <= require('./logic/resume.js').deliveryBase(task)) return RECEIVE_DONE;
   const r = parseResult(d?.line);
   if (!r) return 'no RESULT line could be read';
-  if (r.status !== 'DONE') return `status=${r.status ?? 'missing'}`;
-  if (String(d?.status ?? '').toUpperCase() !== 'DONE') return `the delivery check read ${d?.status ?? 'nothing'}`;
+  if (!RECEIVED.has(r.status)) return `status=${r.status ?? 'missing'}`;
+  if (String(d?.status ?? '').toUpperCase() !== r.status) return `the delivery check read ${d?.status ?? 'nothing'}`;
   const gates = String(r.gates ?? '').toUpperCase();
   if (!GATES_OK.has(gates)) return `gates=${r.gates ?? 'missing'}`;
-  if (r.ownerQuestions !== 0) return r.ownerQuestions == null ? 'ownerQuestions is missing or not a number' : `ownerQuestions=${r.ownerQuestions}`;
+  if (!Number.isInteger(r.ownerQuestions) || r.ownerQuestions < 0) return 'ownerQuestions is missing or not a number';
   if (r.branch != null && d?.branch != null && r.branch !== d.branch) return `branch=${r.branch} is not ${d.branch}`;
   if (!r.head) return 'no head= on the RESULT line (an old line: receive it by hand)';
   if (!SHORT_SHA.test(r.head)) return `head=${r.head} is no commit sha`;
@@ -722,15 +724,25 @@ const MERGE_LINE = /^Merge \((?:after an approved review, )?from Bash\): /;
  * lines under a SAME-turn header (Claude) or the dispatch-intent lines (Antigravity), or the block that says Ravenseat
  * started the reviewers (`started`), or the "Class X: no review" line (`ready`). Receive prints track-written text (the report's sections) earlier in the same output, so a reviewer-shaped
  * line anywhere else is never lifted (cicd review M1 of AUTONOMY-FINISH-1): it could name an agent the track chose.
- * Anything else before the merge line: nothing is lifted (the caller fails closed). Pure.
- * @returns {{ reviewers: string[], merge: string|null, ready: boolean, started?: true }}
+ * Anything else before the merge line: nothing is lifted (the caller fails closed). A PARTIAL delivery has no merge line:
+ * its block ends at the last line of receive's summary, whose first line says that it holds one (`unread`). Pure.
+ * @returns {{ reviewers: string[], merge: string|null, ready: boolean, started?: true, unread?: boolean }} unread: there
+ *   are start lines, and they were not lifted
  */
-function liftReceiveLines(text, taskId = null) {
+function liftReceiveLines(text, taskId = null, { partial = false } = {}) {
   const lines = String(text ?? '')
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+$/, ''))
     .filter(Boolean);
   const none = { reviewers: [], merge: null, ready: false };
+  if (partial) {
+    const head = lines.at(-1) === `END SUMMARY ${taskId}` ? lines.findLast((l) => l.startsWith(`SUMMARY ${taskId} (`)) : null;
+    if (!head) return { ...none, unread: true };
+    if (!head.endsWith('; the start lines are only here):')) return { ...none, unread: false };
+    // The same block, read by the same rules, with the merge line it would have had.
+    const { reviewers, started } = liftReceiveLines([...lines.slice(0, -1), `Merge (from Bash): x merge ${taskId}`].join('\n'), taskId);
+    return { ...none, reviewers, ...(started ? { started } : {}), unread: !reviewers.length };
+  }
   const names = (l) => taskId == null || new RegExp(` merge ${String(taskId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`).test(l);
   let m = -1;
   for (let i = lines.length - 1; i >= 0; i -= 1)
@@ -773,9 +785,10 @@ function liftReceiveLines(text, taskId = null) {
  *   display  true when the output was read already (`read`): the line is for the autonomy log only, no pulse says it
  *   show   true only when the output's instruction is in the pulse (reviewer lines or READY TO MERGE): the caller then
  *          marks the output read (.shown.json), after the pulse is printed; otherwise the output stays unread and the line names --wait.
- * Every doubt (an output not read, closing lines not in receive's own form, an open block, a task not in review, a
- * delivery not recorded as DONE) is completed
- * without show, so the orchestrator reads the run itself. A failed or lost run is final too: never tried again. Pure.
+ * Every doubt (an output not read, closing lines not in receive's own form, an open block that is not the track's own
+ * question, a task not in review, a delivery with no recorded result) is completed without show, so the orchestrator
+ * reads the run itself. A PARTIAL delivery and an open question are no doubt: the line names the reviewers and what comes
+ * before a merge, never a second receive. A failed or lost run is final too: never tried again. Pure.
  */
 function receiveFinish(entry, run, { text = null, read = false, task = null, cli = 'ravenseat', now = Date.now() } = {}) {
   if (!entry || entry.kind !== ENTRY_KIND.receive || entry.status !== 'started') return null;
@@ -796,24 +809,38 @@ function receiveFinish(entry, run, { text = null, read = false, task = null, cli
   if (read) return end('completed', `AUTO RECEIVE ${id}: the receive run ${runId} at head ${short} finished (exit 0); its output was read already.`, { display: true });
   if (text == null) return doubt('but its output could not be read');
   const block = openBlock(task);
-  if (block) return doubt(`but the task has an open block (${block.code ?? 'block'})`);
+  const asks = block?.code === 'track-question';
+  if (block && !asks) return doubt(`but the task has an open block (${block.code ?? 'block'})`);
   if (task?.status !== 'review') return doubt(`but the task is ${task?.status ?? 'not in the queue'}, not in review`);
-  if (task.delivered_partial || String(task.result?.status ?? '').toUpperCase() !== 'DONE')
-    return doubt(`but the recorded delivery is ${task.delivered_partial ? 'PARTIAL' : (task.result?.status ?? 'not read')}, not DONE`);
+  const status = String(task.result?.status ?? '').toUpperCase();
+  const partial = Boolean(task.delivered_partial) || status === 'PARTIAL';
+  if (!partial && status !== 'DONE') return doubt(`but the recorded delivery is ${task.result?.status ?? 'not read'}, not DONE`);
   // cicd-RV53: the delivery and review the queue holds now must be of the head this receive ran on; a branch that moved
   // or was received again since would get instructions for another commit.
   const full = String(entry.head_sha ?? '').toLowerCase();
   const said = String(task.result?.head ?? '').toLowerCase();
   // Fix round 1 (L2): at least 7 hex characters (SHORT_SHA), so a head such as 'a' never matches a tip by its prefix.
   if (!SHORT_SHA.test(said) || !full || !full.startsWith(said)) return doubt(`but the recorded delivery is of head ${said.slice(0, 12) || '(none)'}, not ${short} (received again, or the branch moved)`);
-  const { reviewers, merge, ready, started } = liftReceiveLines(text, id);
-  if (reviewers.length && String(task.review_sha ?? '').toLowerCase() !== full)
+  const { reviewers, merge, ready, started, unread } = liftReceiveLines(text, id, { partial });
+  // A PARTIAL delivery records no review_sha; its recorded head was compared above.
+  if (reviewers.length && !partial && String(task.review_sha ?? '').toLowerCase() !== full)
     return doubt(`but the recorded review is of ${String(task.review_sha ?? '').slice(0, 12) || 'no commit'}, not head ${short}`);
+  const registered = asks && Array.isArray(block.registered) ? block.registered : [];
+  // A question only in the report's text has no id to decide on, so the output that holds it stays unread.
+  const free = asks && (Number(block.unfilled) > 0 || !registered.length);
+  const notes = [];
+  if (free) notes.push(`it asked the owner a question it did not register (${cli} receive --wait ${runId} shows it)`);
+  else if (asks) notes.push(`the owner's answer to ${registered.join(', ')} is needed before the merge (${cli} decide)`);
+  if (partial) notes.push(`it is PARTIAL, so the rest comes in a new round${asks ? ' after the answer' : ''}: ${cli} resume ${id} --reason context${free ? ' --answer "<answer>"' : ''}`);
+  const received = (last, extra = {}) =>
+    end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); ${last ? [...notes, last].join('; ') : `${notes.join('; ')}.`}`, { show: !free, ...extra });
   if (reviewers.length) {
     const none = started && reviewers[0].startsWith('REVIEWERS NOT STARTED');
-    const next = none ? `no reviewer started, so no review comes. Next: correct the reasons below, then run ${cli} receive ${id}:` : started ? 'wait for the reviews:' : 'start the reviewers:';
-    return end('completed', `AUTO RECEIVE ${id}: received at head ${short} (run ${runId}); ${next}`, { lift: reviewers, show: true });
+    const again = partial ? 'no reviewer started, for the reasons below:' : `no reviewer started, so no review comes. Next: correct the reasons below, then run ${cli} receive ${id}:`;
+    return received(none ? again : started ? 'wait for the reviews:' : 'start the reviewers:', { lift: reviewers });
   }
+  if (partial && unread) return received(`${cli} receive --wait ${runId} shows the reviewers to start.`, { show: false });
+  if (partial || (asks && merge && ready)) return received(null);
   if (merge && ready) return end('completed', `READY TO MERGE ${id}: received at head ${short} (run ${runId}), no reviewer to start. ${merge}`, { show: true });
   return doubt("but its closing lines name neither reviewers nor a merge without review in receive's own form");
 }
