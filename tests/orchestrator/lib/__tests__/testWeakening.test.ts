@@ -301,8 +301,9 @@ describe('queue.mjs receive with test weakening', () => {
     expect((m.task.resumed ?? []).length).toBe(stop ? 1 : 0); // the stop starts a fix round
     if (!stop) return;
     // The precheck on the same branch, with real git and the queue file: that round gives no 40, so it is still over.
+    const { PATH } = process.env;
     const git = (...args: string[]) => {
-      const r = spawnSync('git', ['-C', m.repo, ...args], { encoding: 'utf8' });
+      const r = spawnSync('git', ['-C', m.repo, ...args], { encoding: 'utf8', env: { PATH } as NodeJS.ProcessEnv });
       return r.status === 0 ? r.stdout : null;
     };
     git('switch', '-q', '--ignore-other-worktrees', 'queue/A');
