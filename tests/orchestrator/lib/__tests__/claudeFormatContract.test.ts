@@ -205,7 +205,7 @@ describe.each(FILES)('entries on %s', (f) => {
 });
 
 describe('transcript: the folder layout with the fixtures as files', () => {
-  it(`a main session (${NOW}) and its subagent (${PRE}) are found, read and listed`, () => {
+  it(`a main session (${NOW}) and its subagent (${PRE}) are found and listed`, () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-layout-'));
     try {
       const sub = TR.agentTranscriptPath(dir, 's-317', 'fx1');
@@ -214,8 +214,6 @@ describe('transcript: the folder layout with the fixtures as files', () => {
       fs.writeFileSync(sub, text(PRE));
       expect(path.relative(dir, sub).split(path.sep)).toEqual(['s-317', 'subagents', 'agent-fx1.jsonl']);
       expect(TR.findAgentTranscript(dir, 'fx1')).toBe(sub);
-      expect(TR.readAgentTranscript(dir, 'fx1')).toBe(text(PRE));
-      expect(TR.readAgentTranscript(dir, 'fx1', { maxBytes: 10 })).toBeNull();
       expect(TR.listSubagents(dir, 's-317')).toEqual([{ agent: 'fx1', file: sub }]);
       expect(TR.listTranscripts(dir).sort((a: { file: string }, b: { file: string }) => a.file.localeCompare(b.file))).toEqual([
         { file: sub, session: 's-317', agent: 'fx1', main: false },

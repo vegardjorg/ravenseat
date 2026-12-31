@@ -2,8 +2,8 @@
 // claudeTranscript.test.ts: the transcript paths of the Claude Code adapter (lib/clients/claude/transcript.js,
 // roadmap 0w W2a), reached through the registry as the core reaches them (clientFor().transcripts).
 //
-// Locks: the one slug rule and the folder (QUEUE_TRANSCRIPTS, else <home>/.claude/projects/<slug>); the agent file
-// and its text with the size cap; the subagents of a session and the whole listing (main sessions and subagents) in
+// Locks: the one slug rule and the folder (QUEUE_TRANSCRIPTS, else <home>/.claude/projects/<slug>); the agent file;
+// the subagents of a session and the whole listing (main sessions and subagents) in
 // readdir order; the session of a subagent path; the slice and the tail of a file (UTF-8, fromStart, size).
 // The same behaviour the core had before the move is locked in claudeTranscriptPaths.test.ts.
 // No real transcripts: every file is a stand-in in a temporary folder.
@@ -47,7 +47,6 @@ describe('lib/clients/claude/transcript.js', () => {
       'transcriptsDir',
       'agentTranscriptPath',
       'findAgentTranscript',
-      'readAgentTranscript',
       'listSubagents',
       'listTranscripts',
       'sessionOfTranscript',
@@ -71,16 +70,13 @@ describe('lib/clients/claude/transcript.js', () => {
     );
   });
 
-  it('finds and reads an agent transcript, null when missing or over the cap', () => {
+  it('finds an agent transcript, null when missing', () => {
     const root = tree();
     const p = path.join(root, 's1', 'subagents', 'agent-a1.jsonl');
     expect(T.agentTranscriptPath(root, 's1', 'a1')).toBe(p);
     expect(T.findAgentTranscript(root, 'a1')).toBe(p);
     expect(T.findAgentTranscript(root, 'zz')).toBeNull();
     expect(T.findAgentTranscript(path.join(root, 'none'), 'a1')).toBeNull();
-    expect(T.readAgentTranscript(root, 'a1', { maxBytes: 100 })).toBe('one\n');
-    expect(T.readAgentTranscript(root, 'a1', { maxBytes: 2 })).toBeNull();
-    expect(T.readAgentTranscript(root, 'zz', { maxBytes: 100 })).toBeNull();
   });
 
   it('lists the subagents of a session and every transcript in the folder', () => {
