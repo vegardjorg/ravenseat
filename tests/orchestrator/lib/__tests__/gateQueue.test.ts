@@ -1132,6 +1132,11 @@ describe('GQ-PRIO: gateQueue.priority', () => {
     expect(pids(line)).toEqual([2, 3, 1]);
   });
 
+  it('a track ticket that says merge-first gains nothing: only the base and receive classes go first', () => {
+    expect(GQ.effectiveRank({ class: 'track', prio: 'merge-first', arrived: at(1) }, { now: NOW, agingMs: 10 * MIN })).toBe(GQ.CLASSES.track);
+    expect(GQ.effectiveRank({ class: 'base', prio: 'merge-first', arrived: at(1) }, { now: NOW })).toBeLessThan(GQ.CLASSES.base);
+  });
+
   // Acceptance 1: a merge run queued after a track run gets the slot first with merge-first, second with fifo.
   async function mergeAfterTrack(prio: string) {
     const root = rootDir();
