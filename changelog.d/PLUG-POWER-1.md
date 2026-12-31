@@ -1,0 +1,1 @@
+Added: `ravenseat plugins enable` asks about the powers a plugin wants and does not have, and lets `fair-share` and `team` decide the number of tracks or the task order, so you no longer edit `queue.config.json` by hand. Without a terminal, `--may` and `--decides` do the same, and `plugins pair` offers the missing power.

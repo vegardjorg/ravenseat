@@ -95,7 +95,7 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `bundle-size` | `before.merge` | says when the bundle built in the task's worktree is over its size limit or has grown too much, see [below](#what-the-local-checks-read) | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT` (all optional) | yes |
 | `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC`, `PLAYWRIGHT_CHECK_ENV` (both optional) | yes |
 | `page-shots` | `before.merge` | takes pictures of the pages you name before and after a task that changed UI files, see [below](#before-and-after-pictures) | `PAGE_SHOTS_PAGES`, `PAGE_SHOTS_START`, `PAGE_SHOTS_WIDTHS` (optional), `PAGE_SHOTS_FILES` (optional), `PAGE_SHOTS_SEC` (optional), `PAGE_SHOTS_ENV` (optional) | no |
-| `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs `"may": ["approve"]`, which you add yourself | none | no |
+| `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs the power `approve`, which you give when you turn it on | none | no |
 | `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
@@ -318,7 +318,7 @@ a token, reaches a plugin only after the reader is restarted**. That holds for t
 3. Wait 1 minute, so that the old reader has ended.
 4. Restart the board and Claude Code, and VS Code if you use its terminal. Each of them can start a reader with its own old variables.
 5. Open a new terminal in the project and run `ravenseat plugins enable <name>` for the same plugins.
-6. `disable` took the power away: for a chat plugin that brings answers, add `"may": ["owner-answer"]` in `queue.config.json` again.
+6. `disable` took the powers away, so `enable` asks about them again: for a chat plugin that brings answers, type `+1` to give it `owner-answer`.
 
 The pairing stays. A question that was asked while the plugin was off is not sent: answer it on the board.
 
@@ -330,10 +330,10 @@ marked. Tap a choice, or reply to the message with its number or your own words.
 1. In Telegram, open **@BotFather**, send `/newbot` and choose a name. It gives you a token.
 2. Set `TELEGRAM_BOT_TOKEN` to that token as an environment variable for your user, never in a file in the project. Open a new terminal.
    A new or changed token counts only after you [restart the background reader](#restart-the-background-reader).
-3. Run `ravenseat plugins enable telegram`.
-4. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
-5. Run `ravenseat plugins pair telegram` in [your own terminal](#run-ravenseat-in-your-own-terminal). It shows a code.
-6. Open the chat with your bot, tap Start and send the code within 10 minutes. The bot says that you are paired.
+3. Run `ravenseat plugins enable telegram` in [your own terminal](#run-ravenseat-in-your-own-terminal), and type `+1` to give it the power
+   `owner-answer`.
+4. Run `ravenseat plugins pair telegram` there. It shows a code.
+5. Open the chat with your bot, tap Start and send the code within 10 minutes. The bot says that you are paired.
 
 - **Commands:** `/status`, `/pause` (no new starts), `/resume` and `/add <title>`, a proposal with the mission on the lines after
   the title. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
@@ -363,10 +363,10 @@ message, with a number or your own words, and that is your answer. Make your own
    project. A new or changed one counts only after you [restart the background reader](#restart-the-background-reader).
 4. In Slack, open your own profile and its menu, choose **Copy member ID**, and set `SLACK_CHANNEL` to that id (`U...`) in the same way.
    Open a new terminal.
-5. Run `ravenseat plugins enable slack`, then `ravenseat plugins test slack`: the app writes to you that the queue is idle.
-6. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`.
-7. The app now writes a message about pairing, when the queue or the board next runs a command.
-8. Run `ravenseat plugins pair slack` in [your own terminal](#run-ravenseat-in-your-own-terminal), and reply in the thread of that message
+5. Run `ravenseat plugins enable slack` in [your own terminal](#run-ravenseat-in-your-own-terminal), and type `+1` to give it the power
+   `owner-answer`. Then run `ravenseat plugins test slack`: the app writes to you that the queue is idle.
+6. The app also writes a message about pairing, when the queue or the board next runs a command.
+7. Run `ravenseat plugins pair slack` in your own terminal, and reply in the thread of that message
    with the code within 10 minutes. From then on each new question is sent. Those already open are on the board.
 
 ```json
@@ -398,7 +398,7 @@ message, with a number or your own words, and that is your answer. Make your own
   20 it can take 45 seconds.
 - A reply with a file is not read, and neither is a bare `1` on a question without choices. The thread then says what to write.
 - When you answer on the board, the message in Slack shows the answer.
-- **It replaces `slack-queue-idle`**, which still works. With both on you get two messages when the queue is idle, and
+- **`slack-queue-idle` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and
   `ravenseat plugins` warns you. That message holds counts only, and it is not tried again later when Slack is down.
 - While Slack is down, the questions wait and come when it answers again. If Slack took a message but its answer was lost on the way,
   that message comes twice: reply to the newest.
@@ -424,13 +424,12 @@ message, with a number or your own words, and that is your answer. Make your own
 5. In that server's privacy settings, allow direct messages from its members.
 6. In Discord's settings, turn on Developer Mode. Then right-click your own name (on a phone: the three dots on your profile), copy your
    user ID and set `DISCORD_USER_ID` to it in the same way. Open a new terminal.
-7. Run `ravenseat plugins enable discord`, then `ravenseat plugins test discord`: the bot writes to you that the queue is idle. If you see
+7. Run `ravenseat plugins enable discord` in [your own terminal](#run-ravenseat-in-your-own-terminal), and type `+1` to give it the power
+   `owner-answer`. Then run `ravenseat plugins test discord`: the bot writes to you that the queue is idle. If you see
    no message, look in Message Requests. If none is there either, turn on **User Install** in step 4 too, and add the bot to your account.
-8. In `queue.config.json`, add `"may": ["owner-answer"]` to the plugin's entry under `hooks`, `question.opened`. Until then, a line in
-   `hooks.log` that says this power is missing is right.
-9. The bot now writes a message about pairing. Wait for this message, it can take up to 5 minutes. A code you send before it is not read.
-10. Run `ravenseat plugins pair discord` in [your own terminal](#run-ravenseat-in-your-own-terminal), and send the bot the code within
-    10 minutes. From then on each new question is sent. Those already open are on the board.
+8. The bot also writes a message about pairing. Wait for this message, it can take up to 5 minutes. A code you send before it is not read.
+9. Run `ravenseat plugins pair discord` in your own terminal, and send the bot the code within
+   10 minutes. From then on each new question is sent. Those already open are on the board.
 
 - **Only you.** Another user's messages change nothing and get no answer. What a bot writes, also this one, is never read as an answer, and
   no message can mention anyone. What an answer from a chat can do, and what is left for the board: see [Answers from a chat](#answers-from-a-chat).
@@ -441,7 +440,7 @@ message, with a number or your own words, and that is your answer. Make your own
 - The bot reads new messages about every 15 seconds. It is not shown as online, since it has no program that always runs.
 - When you answer on the board, the bot replies to the question's message with the answer.
 - A long question is cut, and says so. The choices are always shown whole.
-- **It replaces `notify-discord`**, which still works. With both on you get two messages when the queue is idle, and `ravenseat plugins`
+- **`notify-discord` is the light way**: one address, and only a ping. This one is to answer from the chat. Use one of them: with both on you get two messages when the queue is idle, and `ravenseat plugins`
   warns you. The idle message holds counts only, and it is not tried again later when Discord is down. In a wait that Discord asked for it is
   left out.
 - While Discord is down, the questions wait and come when it answers again. If a message still comes twice, reply to the newest.
@@ -504,7 +503,7 @@ moved or approved is not taken back. For one that uses a token, also revoke the 
 | `bundle-size` | a built or committed bundle | reads the bundle's size. Changes and sends nothing | local | the same |
 | `playwright-check` | Playwright, its config and browsers in the project | runs your tests in the task's worktree. They can do and send what your tests do | local | the same, with a task that still has its worktree. It is a full test run |
 | `page-shots` | Playwright and its browsers, the pages and your start command | starts your app twice and saves pictures in the task's report folder | local | the same, with a task that changed UI files |
-| `auto-approve-rules` | `"may": ["approve"]`, which you add | **approves** a task: passes its review hold and open merge holds | local | the same. The note says if it would approve; a test uses no power |
+| `auto-approve-rules` | the power `approve`, which `enable` asks about | **approves** a task: passes its review hold and open merge holds | local | the same. The note says if it would approve; a test uses no power |
 
 They change nothing in the merge until you ask for it with `--block`, where the catalog says yes. `auto-approve-rules` is the exception: its
 power is what makes it act.
@@ -572,7 +571,7 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `fair-share` | `"pluginDecides": { "slots": "fair-share" }` in each project | writes counts and the project's name and folder to `~/.ravenseat/fair-share/`. **Changes how many tasks run at once.** Sends nothing | local | `ravenseat fair-share status` after a fill in each project |
+| `fair-share` | a yes when `enable` asks if it may decide the number of tracks, in each project | writes counts and the project's name and folder to `~/.ravenseat/fair-share/`. **Changes how many tasks run at once.** Sends nothing | local | `ravenseat fair-share status` after a fill in each project |
 
 ### An example of a task type
 
@@ -613,7 +612,13 @@ single-file hook with an entry in `queue.config.json` needs no change.
   plugin with `canBlock`. Run it again after an update that changes `events`: it adds the new entries and removes its own
   on events the file no longer names. An entry you wrote by hand stays, unless it has `"required": false`: enable puts
   the plugin's name on it, and it then counts as the plugin's.
-- `ravenseat plugins disable <name>` removes those entries and keeps the folder.
+- In a terminal, `enable` asks about each power the plugin wants and does not have, with the same ticks as
+  [Add a plugin](#add-a-plugin). Enter turns it on with the ticked ones. Without a terminal it gives none, and prints the command that
+  does: `ravenseat plugins enable <name> --may <power>`, with a comma or one more `--may` for more powers.
+- A plugin that can decide the task order or the number of tracks (`team`, `fair-share`) gets that place in the same question, or
+  with `--decides order` or `--decides slots`. When another plugin has the place, it is named and not ticked; without a terminal
+  `--yes` replaces it.
+- `ravenseat plugins disable <name>` removes those entries, and the `order` or `slots` line that names the plugin, and keeps the folder.
 - `ravenseat plugins new <name> --event <event>` makes a plugin that works as it is. See
   [Make a plugin](#make-a-plugin).
 - `ravenseat plugins test <name>` runs one plugin now with a sample, also when it is off. It is a real run: a plugin that
@@ -698,7 +703,7 @@ powers asks nothing new.
 - The question says where the plugin comes from, `acme/slack-merged` or the folder. When your line does not name that, Claude
   is told to show it to you.
 - A command the guard cannot read in full (`xargs`, a list in `{}`, a pipe into a shell) is asked about when it names
-  `ravenseat`, `plugins` or `hooks`, and `update` or `--may`. So is an add or update that a program such as `script` or
+  `ravenseat`, `plugins` or `hooks`, and `update` or `--may`. So is an add, update or enable that a program such as `script` or
   `winpty` gives a terminal.
 
 **Links.** Only public repositories on `https://github.com/`: the repository, or a branch, tag, commit or folder in it. No
@@ -1014,7 +1019,8 @@ With the plugin on, `ravenseat my-stats report --since 7d` runs `report.mjs` in 
 ## Deciding the task order and the number of tracks
 
 A plugin with `"needs": ["decide"]` can decide which tasks start first (`order`) and how many run at once (`slots`). It
-decides nothing until you pick it in `queue.config.json`, one plugin per point:
+decides nothing until you pick it, one plugin per point: `ravenseat plugins enable my-order --decides order`, and the same with
+`slots`. That writes this in `queue.config.json`:
 
 ```json
 "pluginDecides": { "order": "my-order", "slots": "my-order" }
@@ -1222,7 +1228,7 @@ the plugin has the power `owner-answer` and you have paired your own chat user w
 While Codex or Antigravity is the recorded orchestrator, answers from the chat are refused: answer on the board or in your own terminal.
 
 **Pair.** Run `ravenseat plugins pair <name>` in your own terminal and send the code it shows to the bot, from your own
-account in a private chat, within 10 minutes. The user who sends it is the paired one, one per plugin; a new `pair` replaces
+account in a private chat, within 10 minutes. When the plugin does not have the power yet, `pair` asks to give it. The user who sends it is the paired one, one per plugin; a new `pair` replaces
 it. `ravenseat plugins unpair <name>` ends it, and so does removing the plugin. The id is kept in `plugin-inbox.json` in the data
 folder on this machine, with only a hash of the pair code, and never in `queue.config.json`. A plugin cannot run `pair`, and a track can run neither. Without a
 terminal the command needs `--may owner-answer`, so when Claude runs it for you, you are asked first.

@@ -669,7 +669,10 @@ function withPowers(text, name, root, { before, given, more }) {
       const all = wordsOn(onlyKnown([...(before.includes(event) ? onlyKnown(may) : given), ...more]), isWatch(event));
       return all.length ? { ...rest, may: all } : rest;
     });
-    if (JSON.stringify(next) !== JSON.stringify(list)) out = SV().setJsonText(out, ['hooks', event], next);
+    if (JSON.stringify(next) === JSON.stringify(list)) continue;
+    // A changed list makes setJsonText lay the whole file out again; one that enable just added is put in anew instead.
+    if (!before.includes(event) && list.every(runs)) out = SV().removeJsonText(out, ['hooks', event]);
+    out = SV().setJsonText(out, ['hooks', event], next);
   }
   return out;
 }
