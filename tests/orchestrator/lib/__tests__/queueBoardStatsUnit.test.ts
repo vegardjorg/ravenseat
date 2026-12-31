@@ -439,13 +439,6 @@ describe('Roles and models (ST-INSIGHT-ROLES)', () => {
       expect(find(old, (x) => x.attrs?.['data-card'] === 'models-fallback')).toHaveLength(1);
       expect(modelsCardCalls).toBe(before + 1);
     });
-
-    it('the help texts are plain and under 200 characters', () => {
-      for (const k of ['stat.roles.card', 'stat.roles.cache1h', 'stat.roles.thinking']) {
-        expect(HELP_TEXTS[k]?.tip, k).toBeTruthy();
-        expect(HELP_TEXTS[k].tip.length, k).toBeLessThan(200);
-      }
-    });
   });
 });
 

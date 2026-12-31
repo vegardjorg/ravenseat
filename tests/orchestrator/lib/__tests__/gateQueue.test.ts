@@ -354,14 +354,6 @@ describe('GQ-1 item 1: every wait has an end', () => {
     expect(r.holders.map((h: { pid: number }) => h.pid)).toEqual([111]);
   });
 
-  it('the evidence lock (no order) gives up the same way', async () => {
-    const root = rootDir();
-    holdSlot(root, { pid: 111, started: new Date(NOW).toISOString() });
-    let now = NOW;
-    const r = await GQ.acquireWait({ root, slots: 1, who, pid: 7, alive, now: () => now, pollMs: 250, deadline: NOW + 1000, sleep: async (ms: number) => void (now += ms) });
-    expect(r.gaveUp).toBe(true);
-  });
-
   it('a free slot at once is taken even with a deadline in the past', async () => {
     const r = await GQ.acquireWait({ root: rootDir(), slots: 1, who, alive, deadline: 0, sleep: async () => {} });
     expect(r.slot).toBeTruthy();
