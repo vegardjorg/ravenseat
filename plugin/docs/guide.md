@@ -345,10 +345,11 @@ You can keep several chats open in the same project, for example one for design,
 one of them run the queue. The others put their results in the same queue and plan register.
 
 - **Main window:** `/ravenseat:queue`. It starts the agents, and receives, reviews and merges what they deliver. Keep it to one.
-- **Design window:** talk the idea through, then say "add it to the queue" (`/ravenseat:add-to-queue`). It only adds
-  tasks. A task you add can start at once, so add it when the design is settled.
-- **Research window:** `/ravenseat:plans`. It looks into a question and saves the result as a plan, and builds nothing.
-  When you want it built, say "add it to the queue".
+- **Design window:** talk the idea through, then say "add it to the queue" (`/ravenseat:add-to-queue`). It adds
+  tasks, and a task can start at once, so add it when the design is settled. A settled change of about 10 minutes or less
+  is not queued: this window makes it on main right away.
+- **Research window:** `/ravenseat:plans`. It looks into a question, saves the result as a plan and commits the plan
+  document. It builds nothing. When you want it built, say "add it to the queue".
 - **Code window:** `/ravenseat:pick T-012` takes that one task and does it in this chat, in its own worktree and on its
   own branch. When it is delivered, the main window receives and merges it. Without an id, it suggests tasks to take.
 
