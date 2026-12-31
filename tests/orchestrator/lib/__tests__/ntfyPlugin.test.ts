@@ -245,6 +245,26 @@ describe('PLUG-PING-1: a ping for each new question with the text off, and one w
     expect(p.sent).toEqual(['Ravenseat: 1 question waits on you', NEW_1]);
   });
 
+  it.each([
+    ['off', undefined],
+    ['off', 'fake-old'],
+    ['on', undefined],
+    ['on', 'fake-old'],
+  ])('a background reader with no topic or another one never silences owner.needed (text %s, its topic %s)', async (value, topic) => {
+    const p = setup({ NTFY_QUESTION_TEXT: value });
+    await p.run(batch(opened('Q-1'))); // it had the right topic before
+    await p.run(batch(opened('Q-2')), { env: { ...p.env, NTFY_TOPIC: topic } });
+    p.now += 60_000;
+    const before = p.calls.length;
+    expect((await p.run(needed(2))).out.note).toBe('ntfy: ping sent');
+    expect(p.calls.slice(before).map((c: Any) => [c.url, c.body])).toEqual([[`https://ntfy.sh/${TOPIC}`, 'Ravenseat: 2 questions wait on you']]);
+    if (value === 'on') return;
+    p.now += 60_000;
+    await p.run(batch(opened('Q-3'))); // started again with the right topic: Q-2 was in the count
+    expect(p.calls.slice(before + 1).map((c: Any) => c.body)).toEqual([NEW_1]);
+    expect((await p.run(needed(3))).out.note).toMatch(/no count sent/);
+  });
+
   it('owner.needed keeps quiet while the reader tries again after three failed tries', async () => {
     const p = setup();
     p.fail = () => 'down';

@@ -8,8 +8,9 @@
 // read it, and the server keeps it for hours.
 //
 // TWO EVENTS TELL OF THE SAME QUESTION. The background reader brings question.opened, soon after each question. Once it does (textOn or counts
-// in the state file), owner.needed, at most once an hour, sends its count only when the reader's own tries failed. Before that it sends the
-// count and writes the time in count.json, and the reader leaves out what was open then. The reader has the variables it was started with.
+// in the state file) to the same topic, owner.needed, at most once an hour, sends its count only when the reader's own tries failed. Else it
+// sends the count and writes the time in count.json, and the reader leaves out what was open then. The reader has the variables it was
+// started with, so its topic can be missing or another one.
 //
 // WHAT WAS NOT SENT is kept in .ravenseat/ntfy/state.json (git ignores the folder) and comes with the next question, unless it is answered
 // first. One text that fails never stops the others. When a text still waits after its tries, a count is sent, so you hear of it. A 429 is
@@ -150,6 +151,8 @@ async function sendDirect(ctx, text) {
 
 // ---- What is kept ----------------------------------------------------------------------------------------------------------
 
+const markOf = (url) => (url ? createHash('sha256').update(url).digest('hex').slice(0, 16) : null);
+
 /** The JSON of a file, or null when it is not there or damaged: it is then started again. */
 function readJson(file) {
   try {
@@ -164,14 +167,15 @@ function readJson(file) {
  * state.json, which only the background reader's runs write. waiting: what is not sent: { about, text, tries }, or { about, at } with the text
  * off, at: a time when the question was open. seen: the ids of the events that were taken, since a batch that failed comes again. told: the
  * questions that were taken. until: nothing is sent before this time. fails: the runs in a row that left something. mark: a hash of the topic's
- * address that until, fails and tries are for: with another address they start again. textOn, counts: what the reader sends.
+ * address that until, fails and tries are for: with another address they start again; null: the reader has no address. textOn, counts: what the
+ * reader sends. Without a url here, the file is given as it is.
  */
 function readState(file, url) {
   const s = readJson(file);
   const list = (v) => (Array.isArray(v) ? v : []);
   const waiting = list(s?.waiting).filter((x) => isMap(x) && (typeof x.text === 'string' || Number.isFinite(x.at)));
   const state = { waiting, seen: list(s?.seen), told: list(s?.told), until: Number(s?.until) || 0, fails: Number(s?.fails) || 0, mark: s?.mark ?? null, textOn: s?.textOn === true, counts: s?.counts === true };
-  const mark = url && createHash('sha256').update(url).digest('hex').slice(0, 16);
+  const mark = markOf(url);
   if (!mark || mark === state.mark) return state;
   return { ...state, waiting: waiting.map((x) => ({ ...x, tries: 0 })), until: 0, fails: 0, mark };
 }
@@ -298,7 +302,7 @@ async function takeBatch(ctx, events, on, { file, countFile, rename, sleep }) {
     saved = text;
   };
   if (on ? state.counts : state.textOn) Object.assign(state, { waiting: [], fails: 0 }); // the setting was changed: what waits is not sent either
-  Object.assign(state, { textOn: on, counts: !on });
+  Object.assign(state, { textOn: on, counts: !on, mark: markOf(ctx.url) });
   takeEvents(state, events, on, ctx.now());
   const { fails } = state;
   if (!on) state.fails = 0; // this run tries again, so owner.needed leaves it to this run
@@ -345,10 +349,11 @@ async function ownerNeeded(e, ctx, { file, countFile, rename, sleep }) {
   }
   await claim({ at: last, sending: began }); // before the state is read, see takeBatch
   try {
-    state = readState(file, ctx.url);
+    state = readState(file, null);
   } catch {
     // It says nothing about the reader, so the count is sent.
   }
+  if (state?.mark !== markOf(ctx.url)) state = null; // the reader has no topic or another one, so it sends nothing to this one
   let quiet = null;
   if (state && ctx.now() < state.until) quiet = 'ntfy asked to wait, so no count sent';
   else if (state && (state.textOn || state.counts) && !(state.waiting.length && state.fails >= TRIES)) quiet = state.textOn ? `${ENV_TEXT} is on, so each question comes as a ping of its own; no count sent` : 'each new question is counted in a ping of its own, so no count sent';
