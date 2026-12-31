@@ -238,8 +238,9 @@ describe('acceptance 3: may answer resolves an owner question as hook:<name>', (
     expect(queue.resolutions['Q-1']).toMatchObject({ answer: 'Vendor B', by: 'hook:x.mjs' });
     const decided = DEC.decidedToday(queue, { now: NOW + 1000 }).find((d: { id: string }) => d.id === 'Q-1');
     expect(decided.by).toBe('hook:x.mjs');
-    expect(UP.shownAnswer(queue.resolutions['Q-1'])).toBe('Vendor B (answered by your hook x.mjs)');
-    expect(UP.shownAnswer({ answer: 'Vendor A', by: 'owner' })).toBe('Vendor A');
+    expect(decided.what).toBe('Vendor B (answered by your hook x.mjs)');
+    const byOwner = { resolutions: { 'Q-1': { ...queue.resolutions['Q-1'], answer: 'Vendor A', by: 'owner' } } };
+    expect(DEC.decidedToday(byOwner, { now: NOW + 1000 })[0].what).toBe('Vendor A');
     const hist = JSON.stringify(TH.taskHistory({ task: { ...queue.tasks[0], waiting_on: ['Q-1'] }, queue, now: NOW + 1000 }));
     expect(hist).toMatch(/Q-1 answered/);
     expect(hist).not.toMatch(/Q-1 answered by you/);

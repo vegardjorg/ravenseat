@@ -85,12 +85,12 @@ function ownerLineFrom(ownerLine, memo) {
     if (text == null || !ownerLineKey(text)) memo.value = null;
     else {
       const key = v && typeof v === 'object' && typeof v.key === 'string' && v.key ? v.key : `text:${hashOf(ownerLineKey(text))}`;
-      // HF-FLOW-C: the assistant's last text before the line (ownerAnswerOf), kept only as a string.
+      // HF-FLOW-C: the assistant's last text before the line (transcript.js readAnswer), kept only as a string.
       const asked = v && typeof v === 'object' && typeof v.asked === 'string' && v.asked ? v.asked : null;
       memo.value = asked ? { text, key, asked } : { text, key };
-      // LOCK-GUARD-1: the line's time (ms), when the reader knows it (ownerAnswerOf); no time = age unknown.
+      // LOCK-GUARD-1: the line's time (ms), when the reader knows it (readAnswer); no time = age unknown.
       if (v && typeof v === 'object' && Number.isFinite(v.at)) memo.value.at = v.at;
-      // OWNER-YES-1: the loose reading (ownerAnswerOf): the question the owner could have read, and the older lines.
+      // OWNER-YES-1: the loose reading (readAnswer): the question the owner could have read, and the older lines.
       const loose = v && typeof v === 'object' && v.loose && typeof v.loose === 'object' ? v.loose : null;
       if (loose) {
         memo.value.loose = {

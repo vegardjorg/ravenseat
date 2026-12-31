@@ -377,59 +377,6 @@ function openHungBlocks(queue, { now = Date.now(), cli = 'ravenseat', hung = nul
   return list.map((h) => hungLine(h, { cli }));
 }
 
-/** How long one reading of the time-log tail for running reviewers is reused (as BUSY_TTL_MS). */
-let reviewRowsCache = null;
-/** SLOT-FREE-2: the most of the time log's end read for running reviewers (bytes); a reviewer runs at most 30 min. */
-const REVIEW_TAIL_BYTES = 2 * 1024 * 1024;
-
-/**
- * SLOT-FREE-2: the time-log rows of the last RH.REVIEWERS_RUN_MIN (and a margin), for reviewHold.js reviewerRuns. Read
- * from the end of the current log (REVIEW_TAIL_BYTES), reused for BUSY_TTL_MS. Fails open to [] (no reviewer is known to
- * run, so the task is set aside; the slot is taken back by the next reading that sees it).
- * @param {{ now?: number, file?: string }} [opt]
- * @returns {object[]}
- */
-function reviewRowsNow({ now = Date.now(), file = null } = {}) {
-  let log = file;
-  if (!log) {
-    try {
-      log = require('../queueConfig.js').timeLog();
-    } catch {
-      return [];
-    }
-  }
-  if (reviewRowsCache && reviewRowsCache.log === log && Math.abs(now - reviewRowsCache.at) < BUSY_TTL_MS) return reviewRowsCache.rows;
-  const fs = require('node:fs');
-  let text = '';
-  let fd;
-  try {
-    fd = fs.openSync(log, 'r');
-    const size = fs.fstatSync(fd).size;
-    const len = Math.min(size, REVIEW_TAIL_BYTES);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    text = buf.toString('utf8');
-  } catch {
-    text = ''; // no log yet, or not readable: no reviewer known to run
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-  const from = now - (RH.REVIEWERS_RUN_MIN + 5) * 60_000;
-  const rows = [];
-  for (const l of text.split('\n')) {
-    if (!l.includes('"agent_id"')) continue;
-    try {
-      const r = JSON.parse(l);
-      const at = Date.parse(r?.time ?? '');
-      if (Number.isFinite(at) && at >= from) rows.push(r); // a row with no readable time is left out
-    } catch {
-      /* a half line at the cut or from a concurrent writer */
-    }
-  }
-  reviewRowsCache = { log, at: now, rows };
-  return rows;
-}
-
 /**
  * The slots in use now, with the same rules as selectNext: agents (running with no delivery seen, without picked_by;
  * counterAsAgent) toward maxConcurrent and maxDPlus; all that own something (active ones, not records outside the queue)
@@ -1145,7 +1092,6 @@ module.exports = {
   hungLine,
   openHungBlocks,
   HUNG_NOTE,
-  reviewRowsNow,
   maxReviewFor,
   unblocks,
   fixesRedBase,

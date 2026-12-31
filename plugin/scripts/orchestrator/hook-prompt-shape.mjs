@@ -32,9 +32,8 @@ const require = createRequire(import.meta.url);
  * (lib/projectRoot.js hasQueue, asked last and only when a shape is found, so a plain line costs no file read).
  * Every shape deny ends with OFF_LINE (DIALOG-SHAPE-2).
  * @param {{ tool?: { name?: string, input?: { command?: unknown } } } | null} p
- * @param {{ env?: NodeJS.ProcessEnv, hasQueue?: () => boolean, shapeOn?: () => boolean, approvals?: () => { ask: boolean, queueWork: unknown } }} [o]
+ * @param {{ env?: NodeJS.ProcessEnv, hasQueue?: () => boolean, shapeOn?: () => boolean }} [o]
  *   shapeOn: guards.promptShape (read from the config by default, only when a shape is found)
- *   approvals: the approval setup (approvals.ask and the Permission prompts groups); read from the config by default
  * @returns {{ reason: string, rule: string } | null}
  */
 export function promptShapeDeny(p, o = {}) {
@@ -100,26 +99,6 @@ function shapeOnInConfig() {
 // PERM-12C's OWNER-SAID GUARD (a deny for an owner call with no --owner-said) is gone (LOCK-GUARD-1, owner 17.12): the
 // push guard takes the owner's newest chat line itself for such a call (lib/approvalAsk.js findingOf, autoSaid) and
 // records it with the call, so the call no longer costs a turn.
-
-/**
- * The approval setup as the push guard reads it: approvals.ask, and the groups from the config, queue.json and the
- * permissions-managed.json record (KS-S30, EX-S18 review L1: approvalAsk.js queueWorkInFolder, the push guard's reading).
- * Exported for the tests; `qc` (tests) the queueConfig module to use.
- */
-export function approvalSetup(qc = null) {
-  const AA = require('./lib/approval/setup.js');
-  const QC = qc ?? require('./lib/queueConfig.js');
-  const k = QC.config();
-  let queue = null;
-  let folder = null;
-  try {
-    folder = QC.dataFolder();
-    queue = require('./lib/hookQueueRead.js').queueOf(folder);
-  } catch {
-    queue = null; // error-ignored: no data folder; the config's switches alone
-  }
-  return { ask: AA.setupOf(k).ask, queueWork: AA.queueWorkInFolder(k, queue, folder) };
-}
 
 /** True when this file is the process's own script (not imported by the push guard or a test). */
 function runAsHook() {

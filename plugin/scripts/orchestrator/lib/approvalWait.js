@@ -221,19 +221,12 @@ function mainPromptRow(transcriptPath, mode, { readTail: tail = readTail, now = 
   return promptRow({ tool: c.tool, input: c.input, mode, time: new Date(now).toISOString() });
 }
 
-/**
- * Does the main session's own transcript show a fresh pending tool call? If so, a permission_prompt firing now is
- * for the main session itself, not a background subagent.
- */
-function mainSessionWaiting(transcriptPath, opts = {}) {
-  return Boolean(mainSessionPending(transcriptPath, opts));
-}
-
 /** Tools that run a subagent: an open call of these in the main session is the subagent working, never a prompt. */
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
 
 /**
- * The main session's fresh pending tool call with the transcript's mtime, or null. An open Agent/Task call is left out:
+ * The main session's fresh pending tool call with the transcript's mtime, or null: with one, a permission_prompt firing
+ * now is for the main session itself, not a background subagent. An open Agent/Task call is left out:
  * a foreground subagent runs then, and a prompt that fires belongs to that subagent, not to the main session.
  * @returns {{ tool: string, id: string, ms: number } | null}
  */
@@ -431,7 +424,6 @@ module.exports = {
   GUARD_ASK_MS,
   promptWaits,
   pendingToolUse,
-  mainSessionWaiting,
   pendingCall,
   PROMPT_EVENT,
   firstWords,

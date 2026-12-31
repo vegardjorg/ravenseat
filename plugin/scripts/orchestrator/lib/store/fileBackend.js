@@ -43,7 +43,7 @@ function tmpName(file, pid = process.pid) {
  * Per fs object: file -> { mtimeMs, size, good: true, value?: any } for the version of the file this process last saw.
  * Per fs, so two memory backends (or a test's wrapped fs) with the same path and the same clock never share an entry.
  */
-let seenByFs = new WeakMap();
+const seenByFs = new WeakMap();
 function seenOf(f) {
   let m = seenByFs.get(f);
   if (!m) {
@@ -84,11 +84,6 @@ function cached(file, f = nodeFs) {
   const hit = seenOf(f).get(path.resolve(file));
   return hit && sameStat(hit, statOf(file, f)) ? hit : null;
 }
-
-/** Forgets everything (tests). */
-const clearCache = () => {
-  seenByFs = new WeakMap();
-};
 
 // ---- writes -----------------------------------------------------------------------------------------------------------
 
@@ -220,4 +215,4 @@ function readJson(file, { onCorrupt = 'fail', fallback = null, describe, cache =
   }
 }
 
-module.exports = { tmpName, keepPrevious, writeText, writeJson, jsonText, readJson, statOf, markGood, markGoodIf, clearCache, StoreCorruptError };
+module.exports = { tmpName, keepPrevious, writeText, writeJson, jsonText, readJson, statOf, markGood, markGoodIf, StoreCorruptError };

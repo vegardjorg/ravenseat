@@ -106,21 +106,15 @@ function appendAutoSaid(folder, entry) {
 
 // ---- PERM-12B r2: one pass per owner message, and the records the session may not write ----------------------------
 
-/** The folder in the data folder that holds one empty file per owner message a pass has used (spendOwnerLine). */
+/** The folder in the data folder that holds one empty file per owner message a pass has used (spendOwnerLineWhy). */
 const SPENT_DIR = 'owner-said-spent';
 /** Claude Code's auto-memory, inside the transcript folder: the session writes it by design, and no guard reads it. */
 const MEMORY_DIR = 'memory';
 
 /**
  * r2: records that owner message `key` gave its one pass: an exclusive create of an empty file in
- * `<data folder>/owner-said-spent/`. True only for the call that made it; false otherwise. Never throws.
- */
-function spendOwnerLine(folder, key) {
-  return spendOwnerLineWhy(folder, key) === true;
-}
-
-/**
- * OWNER-SPENT-DENY-1: spendOwnerLine with the reason it gave no pass: true (spent now), SPENT_ALREADY (the record
+ * `<data folder>/owner-said-spent/`. True only for the call that made it.
+ * OWNER-SPENT-DENY-1: else the reason it gave no pass: true (spent now), SPENT_ALREADY (the record
  * exists: an earlier call, or the EEXIST loser of two parallel calls), or a short plain reason the record could not be
  * written. Never throws.
  */
@@ -708,11 +702,6 @@ function holdOwnerSpend(transcript) {
   if (typeof transcript === 'string' && transcript) HELD_SPENDS.add(transcript);
 }
 
-/** FIXUSER-1: ends holdOwnerSpend for this transcript. */
-function releaseOwnerSpend(transcript) {
-  HELD_SPENDS.delete(transcript);
-}
-
 /**
  * FIX-APPROVAL-LOCKOUT-1 (H1): the time (ms) of the owner line a spend key belongs to, or NaN when unknown. findings.js
  * spends compound keys (`<line key>\u0000assent`, `<line key>\u0000grant\u0000<id>`, `<line key>\u0000<call>`), so the
@@ -976,7 +965,6 @@ module.exports = {
   unverifiedSaidRecord,
   AUTO_SAID_FILE,
   SPENT_DIR,
-  spendOwnerLine,
   spendOwnerLineWhy,
   spendOwnerLinesWhy,
   spendKeyAt,
@@ -996,7 +984,6 @@ module.exports = {
   lineCallKeys,
   RECEIPT_MAX_AGE_MS,
   holdOwnerSpend,
-  releaseOwnerSpend,
   ownerAnswerOptions,
   chatApplied,
   closeChatAsks,

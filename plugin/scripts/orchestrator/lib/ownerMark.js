@@ -157,8 +157,6 @@ function packageSection(list) {
 
 /** The longest owner line a relay carries (one chat line, not a mission). */
 const RELAY_MAX = 2000;
-/** The relayed message: `Owner (mark om-…): <the owner's words>`. */
-const RELAY = /^Owner \(mark (om-[0-9a-f]{12})\): (\S[\s\S]*)$/;
 /** The owner's words as one line: any run of whitespace (newlines too) is one space. */
 const oneLine = (line) => String(line ?? '').replace(/\s+/g, ' ').trim();
 
@@ -176,20 +174,6 @@ function relayLineError(line) {
 function relayMessage(mark, line) {
   if (!mark || relayLineError(line)) return null;
   return `Owner (mark ${mark}): ${oneLine(line)}`;
-}
-
-/**
- * Does a relayed message carry the owner mark of this task's mission in this round? The mark binds task and round, not
- * the text: like every marked line, it says who sent it, and the track reads the words after it.
- * @returns {{ ok: true, line: string } | { ok: false, why: string }}
- */
-function verifyRelay(message, id, round, opts = {}) {
-  const m = RELAY.exec(String(message ?? '').trim());
-  if (!m) return { ok: false, why: 'not a relayed owner line' };
-  const want = markFor(id, round, opts);
-  if (!want) return { ok: false, why: 'this mission has no owner mark (off, or no key)' };
-  const same = m[1].length === want.length && crypto.timingSafeEqual(Buffer.from(m[1]), Buffer.from(want));
-  return same ? { ok: true, line: m[2] } : { ok: false, why: "the mark is not this mission's" };
 }
 
 /**
@@ -229,5 +213,5 @@ function relayRecord(line, round, now) {
 
 module.exports = {
   KEY_FILE, WHY, RELAY_MAX, on, keyOf, markFor, frameLines, tag, suspicious, foreignClaims, receiveLines, packageSection,
-  relayLineError, relayMessage, verifyRelay, relayRecord, relayRefusal, relayArgs,
+  relayLineError, relayMessage, relayRecord, relayRefusal, relayArgs,
 };
