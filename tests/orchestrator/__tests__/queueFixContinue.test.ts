@@ -243,7 +243,7 @@ describe('queue.mjs: fix round as continuation, short mission and delta review',
     expect(res2.out).toContain('new agent: asked for a new agent (--new-agent)');
     const prompt = fs.readFileSync(path.join(scratch, 'prompt-A-r2.md'), 'utf8');
     expect(prompt).toContain('## Fix round 2 for A');
-    expect(prompt).toContain('that your fix touches (`pytest <files>`)');
+    expect(prompt).toContain('- targeted tests: `pytest <files>`');
     expect(prompt).not.toContain('npx vitest');
     expect(prompt).toContain('prepare-track A-r2 --branch queue/A --continue');
     expect(prompt).toContain('**Ownership in the queue:** files src/a.ts, src/b.ts');

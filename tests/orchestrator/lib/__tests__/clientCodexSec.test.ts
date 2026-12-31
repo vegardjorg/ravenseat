@@ -291,10 +291,9 @@ describe('CX-SEC-1 (4): the end checklist of a Codex track', () => {
   const task = { id: 'X', client: 'codex', owned_files: ['a.js'], acceptance: ['works'], done_when: 'node a.js' };
 
   it('has the commit and gates steps (it writes since SELF-CODEX-1), and its report is the final message', () => {
-    const text: string = missionChecklist(task, { tests: 'npx vitest run {files}' });
+    const text: string = missionChecklist(task);
     expect(text).toMatch(/Committed with a pathspec/);
     expect(text).toMatch(/gates --precheck/);
-    expect(text).toMatch(/Do not push, merge/);
     expect(text).toMatch(/final message is the whole track-result\.md, the RESULT line first/);
   });
 

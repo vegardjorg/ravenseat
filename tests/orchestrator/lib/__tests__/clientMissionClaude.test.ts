@@ -111,12 +111,12 @@ describe('Claude mission addendum (lib/clients/claude/mission.js)', () => {
   it('trackBlock takes the end of the ownership line from the addendum (default Claude, cloud included)', () => {
     const o = { id: 'A', title: 'Task A', class: 'K', owned_files: ['a.ts'] };
     const q = { tasks: [o], resolved: [] };
-    expect(L.trackBlock(o, q, { text: 'M' })).toContain('SendMessage');
+    expect(L.trackBlock(o, q, { text: 'M' })).toContain('follow "A file you need but do not own"');
     expect(L.trackBlock(o, q, { text: 'M', cloud: true })).toContain('CLOUD-STOP');
     expect(L.trackBlock(o, q, { text: 'M', addendum: missionAddendum })).toBe(L.trackBlock(o, q, { text: 'M' }));
     const other = L.trackBlock(o, q, { text: 'M', addendum: dummy });
     expect(other).toContain('put it in the report instead of editing it.');
-    expect(other).not.toContain('SendMessage');
+    expect(other).not.toContain('A file you need but do not own');
     expect(L.trackBlock(o, q, { text: 'M', cloud: true, addendum: dummy })).toContain('stop and say what is needed.');
   });
 });
