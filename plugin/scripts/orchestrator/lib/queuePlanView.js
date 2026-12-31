@@ -55,6 +55,12 @@
   };
   const PRIORITIES = Object.keys(PRIORITY);
   const CATEGORY = { security: 'security', 'for-prod': 'before prod', important: 'important' };
+  /**
+   * The Now categories the board names and offers, in order: all but the "before prod" marker, which stays in the
+   * register and in `plan show`.
+   * @param {string[]} [list] a plan's categories (default: every category)
+   */
+  const shownCategories = (list = Object.keys(CATEGORY)) => list.filter((k) => k !== 'for-prod');
   const MATURITY = {
     idea: 'Idea',
     investigated: 'Investigated',
@@ -240,7 +246,8 @@
     const surface = q.get('surface');
     return {
       room: q.get('room') === 'plans' ? 'plans' : 'queue',
-      surface: SURFACES.some((x) => x.id === surface) ? surface : 'entries',
+      // no surface in the link: Plan entries; one the room does not have (an old link): the Overview.
+      surface: SURFACES.some((x) => x.id === surface) ? surface : surface ? 'overview' : 'entries',
       filter,
       search: String(q.get('q') ?? '').slice(0, 120),
       entry: entry && ENTRY_ID.test(entry) ? entry : null,
@@ -3593,6 +3600,7 @@
     PRIORITY,
     PRIORITIES,
     CATEGORY,
+    shownCategories,
     MATURITY,
     SIZE,
     WAITING,
