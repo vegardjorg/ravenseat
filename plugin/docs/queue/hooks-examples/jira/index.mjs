@@ -506,8 +506,9 @@ async function wantedOf(id, link, ctx) {
     task = next;
     accepted ||= agreed(task);
   }
-  // An issue made for the task is the task's own, so it ends with it, also when that was only a proposal.
-  if (task?.status === 'cancelled' && !accepted && link.made !== 'new') {
+  // An issue made for the task is the task's own, so it ends with it, also when that was only a proposal. One that a title named
+  // or jira-sync stored can be someone else's, so a cancelled task says nothing about it.
+  if (task?.status === 'cancelled' && (link.made ? link.made !== 'new' : !accepted)) {
     link.declined = true;
     return null;
   }

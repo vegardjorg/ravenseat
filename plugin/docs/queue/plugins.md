@@ -284,6 +284,7 @@ service. Turn it on with the environment variable `LINEAR_CREATE=on` or `JIRA_CR
 - **A task that was made from an issue gets no second one**, and an issue made from a task never becomes a proposal.
 - A title with an issue's key in it, such as `[ENG-12]`, links that issue instead. If the service does not have it, a new one is made.
 - An issue made for a task is cancelled with it, also when you turn a proposal down. In Jira it stays where it is, and one line says so.
+  An issue that a title links, or that `linear-sync` or `jira-sync` stored, is never cancelled with its task.
 - When the service does not answer, the task waits and is tried again at the next looks. An issue that may have been made is looked
   up first, so a task does not get two. `hooks.log` says why one waits.
 - Linear needs `LINEAR_TEAM_ID` when the key sees more than one team. Jira makes issues of the type `Task`, or `JIRA_ISSUE_TYPE`.

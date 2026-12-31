@@ -59,14 +59,14 @@ export function adopt(data, sync) {
 /** Was the task made from an issue in Linear, by its label or on the Issues page? */
 const isFromIssue = (task) => task.added_by === `hook:${NAME}` || /^(?:Linear issue |Issue linear:)/.test(String(task.source ?? ''));
 
-/** The issue with an id or a key such as ENG-12, or null. Linear answers one it does not have with an error. */
+/** The issue with an id or a key such as ENG-12, or null when Linear says it has none. After any other error the task waits. */
 async function issueOf(id, ctx) {
   try {
     const { issue } = await gql(ctx, Q_ISSUE, { id });
     return issue?.id ? issue : null;
   } catch (e) {
-    if (!(e instanceof Quiet) || e.stop) throw e;
-    return null;
+    if (e?.gone) return null;
+    throw e;
   }
 }
 

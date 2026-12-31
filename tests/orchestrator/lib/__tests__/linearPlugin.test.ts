@@ -1123,9 +1123,28 @@ describe('an issue for each new task, only with LINEAR_CREATE=on', () => {
   it('a title with the key of an issue links that one, and "[UTF-8]" does not', async () => {
     const s = creating();
     s.issue(3, { labels: [] });
+    s.broken['ENG-3'] = { status: 200, body: { errors: [{ message: 'Something went wrong' }] } }; // not an answer that there is none
     await s.add('T-1', { title: 'Do it [ENG-3]' });
+    expect(s.made).toEqual([]);
+    s.broken = {};
     await s.add('T-2', { title: 'Read [UTF-8] files' });
     expect(s.made.map((i) => i.title)).toEqual(['T-2: Read [UTF-8] files']);
     expect(s.links()[uuid(3)]).toMatchObject({ issue: 'ENG-3', task: 'T-1' });
+  });
+
+  it.each([
+    ['an issue made for it is cancelled too, also when it was only a proposal', { status: 'proposed' }, {}, 1, ['dropped']],
+    ['an issue its title names is left alone', { title: 'Do it [ENG-3]', approved: '2026-12-01' }, {}, 0, []],
+    ['an issue linear-sync stored is left alone', { approved: '2026-12-01' }, { 'T-1': { issue: 'ENG-3', issueId: uuid(3) } }, 0, []],
+    ['no issue is made when that was before the create', { status: 'cancelled' }, {}, 0, []],
+  ] as [string, Partial<Task>, object, number, string[]][])('the task is cancelled: %s', async (_, task, stored, made, moved) => {
+    const s = creating();
+    s.issue(3, { labels: [] });
+    s.sync({ tasks: stored });
+    await s.add('T-1', task);
+    s.task('T-1').status = 'cancelled';
+    await s.changed('T-1');
+    await s.look(60);
+    expect([s.made.length, s.moves.map((m) => m[1])]).toEqual([made, moved]);
   });
 });

@@ -51,12 +51,12 @@ export const ENDED = ['completed', 'canceled', 'duplicate'];
 
 /**
  * A failure whose message is safe to print. stop: other work would fail too; one: when the call was for one issue, the next
- * issue may still work; wait: no failure, only the limit of this run.
+ * issue may still work; wait: no failure, only the limit of this run; gone: Linear says it does not have what was asked for.
  */
 export class Quiet extends Error {
-  constructor(message, { stop = false, one = false, wait = false } = {}) {
+  constructor(message, { stop = false, one = false, wait = false, gone = false } = {}) {
     super(message);
-    Object.assign(this, { stop, one, wait });
+    Object.assign(this, { stop, one, wait, gone });
   }
 }
 export const reason = (e) => (e instanceof Quiet ? e.message : `it failed (${e?.code ?? e?.name ?? 'error'})`);
@@ -187,8 +187,10 @@ export async function gql(ctx, query, variables) {
   const login = res.status === 401 || is('authenticationerror');
   // Forbidden without that can be about one issue only, such as one in a team the key may not change.
   if (login || res.status === 403 || is('forbidden')) throw new Quiet(`Linear refused the key: ${ENV_KEY} is wrong, has expired or may not do this`, { stop: true, one: !login });
-  if (!res.ok) throw new Quiet(`Linear answered HTTP ${res.status}`, { stop: res.status >= 500, one: true });
-  if (errors.length) throw new Quiet('Linear answered with an error');
+  // Only its text says so: its code, INPUT_ERROR, is that of every wrong input.
+  const gone = res.status < 500 && errors.some((x) => /^Entity not found\b/i.test(String(x?.message ?? '')));
+  if (!res.ok) throw new Quiet(`Linear answered HTTP ${res.status}`, { stop: res.status >= 500, one: true, gone });
+  if (errors.length) throw new Quiet('Linear answered with an error', { gone });
   if (!isMap(body?.data)) throw new Quiet('Linear answered something other than JSON data', { stop: true, one: true });
   return body.data;
 }
@@ -305,8 +307,9 @@ async function wantedOf(id, link, ctx) {
     task = next;
     accepted ||= agreed(task);
   }
-  // An issue made for the task is the task's own, so it ends with it, also when that was only a proposal.
-  if (task?.status === 'cancelled' && !accepted && link.made !== 'new') {
+  // An issue made for the task is the task's own, so it ends with it, also when that was only a proposal. One that a title named
+  // or linear-sync stored can be someone else's, so a cancelled task never moves it.
+  if (task?.status === 'cancelled' && (link.made ? link.made !== 'new' : !accepted)) {
     link.declined = true;
     return null;
   }

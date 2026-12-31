@@ -1652,4 +1652,35 @@ describe('an issue for each new task, only with JIRA_CREATE=on', () => {
     expect(s.made.map((f) => f.summary)).toEqual(['T-2: Read [UTF-8] files']);
     expect(s.links()[num(3)]).toMatchObject({ issue: 'ENG-3', task: 'T-1' });
   });
+
+  it('a create that never reached Jira is sent again once, when the search has not found it for 60 s', async () => {
+    const s = creating();
+    s.down = 'timeout';
+    await s.add('T-1');
+    s.down = null;
+    const sent = () => s.requests.filter((r) => r.method === 'POST').length;
+    s.t += MIN / 2;
+    await s.run([{ id: 'x', name: 'task.created', task: 'T-0', data: {} }]);
+    expect(sent()).toBe(1);
+    s.t += MIN;
+    await s.run([{ id: 'y', name: 'task.created', task: 'T-0', data: {} }]);
+    await s.look();
+    expect([sent(), s.made.length]).toEqual([2, 1]);
+  });
+
+  it.each([
+    ['an issue made for it stays with one line, also when it was only a proposal', { status: 'proposed' }, {}, 1, 1],
+    ['an issue its title names is left alone', { title: 'Do it [ENG-3]', approved: '2026-12-01' }, {}, 0, 0],
+    ['an issue jira-sync stored is left alone', { approved: '2026-12-01' }, { 'T-1': { issue: 'ENG-3' } }, 0, 0],
+    ['no issue is made when that was before the create', { status: 'cancelled' }, {}, 0, 0],
+  ] as [string, Partial<Task>, object, number, number][])('the task is cancelled: %s', async (_, task, stored, made, lines) => {
+    const s = creating();
+    s.issue(3, { labels: [] });
+    s.sync({ tasks: stored });
+    await s.add('T-1', task);
+    s.task('T-1').status = 'cancelled';
+    await s.changed('T-1');
+    const { err } = await s.look(60);
+    expect([s.made.length, s.moves, err.match(/stays where it is/g)?.length ?? 0]).toEqual([made, [], lines]);
+  });
 });
