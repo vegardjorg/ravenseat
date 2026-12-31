@@ -282,7 +282,7 @@ export function cmdResolve() {
     // on the question (idempotent).
     const added = L.ownerAnswerBonus(queue, sp, s.answer, now, { by: val('--by') ?? null });
     if (s.answer != null) for (const id of earlier.keys()) keepNewestAnswer(queue, id, s.answer);
-    const replaced = s.answer == null ? [] : [...earlier].map(([id, was]) => answeredBeforeLine(id, was, s.answer, Date.parse(now))).filter(Boolean);
+    const replaced = s.answer == null ? [] : [...earlier].map(([id, was]) => answeredBeforeLine(id, was, s.answer)).filter(Boolean);
     // An answer to an intake triage question (lib/queueTriage.js): close, keep or rewrite, as the owner chose.
     const triage = s.answer == null ? [] : sp.map((q) => T.ownerChoice(queue, q, s.answer, { by: val('--by') ?? null, now })).filter(Boolean);
     // An answer to a checkpoint (lib/checkpoint.js): Continue lets the rest start, Adjust and Stop park it.
