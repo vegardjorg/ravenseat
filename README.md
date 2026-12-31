@@ -16,7 +16,8 @@ Working on a larger project? Take a look at [Full mode](#lite-or-full). It's inc
 
 Free and open source (MIT) · No Ravenseat account, telemetry or paid tiers · Use your existing coding subscriptions
 
-https://github.com/user-attachments/assets/6a31e464-74a6-4033-817f-8e0f4a200438
+
+https://github.com/user-attachments/assets/3631f402-eeef-43c9-98af-53ed688a2359
 
 ## Why I built Ravenseat
 
