@@ -11,8 +11,8 @@
 // in the system's temp folder. So uncommitted files and what an earlier build left are not counted, and your folders stay as
 // they are. The folders in `sharedLinks` (node_modules) are linked there and the files in `worktree.copyFiles` (.env.local) are
 // copied; another file git ignores is not there. Committed files in the bundle's path are counted with what is built.
-// Without BUNDLE_BUILD a bundle that is committed on the task's branch is measured from the commit. Any other is read from the
-// task's worktree, as it was last built. When the base branch has no committed bundle, only the limit is checked. The build in
+// Without BUNDLE_BUILD a bundle that is committed on the task's branch is measured from the commit. Any other, also one with
+// only empty files committed (dist/.gitkeep), is read from the task's worktree, as it was last built. When the base branch has no committed bundle, only the limit is checked. The build in
 // the main project folder is never used.
 // By default it answers { "note": ... }: the merge goes on, and the note is shown in the merge output and in hooks.log.
 // With the argument --block (ravenseat hooks enable bundle-size --block) it answers { "block": ... } for a bundle over a
@@ -219,7 +219,8 @@ export function filesIn(folder, spec) {
   return found;
 }
 
-const total = (files) => (files.size ? [...files.values()].reduce((a, b) => a + b, 0) : null);
+/** The bytes of the files, null for none: empty files alone, such as dist/.gitkeep, are no bundle. */
+const total = (files) => [...files.values()].reduce((a, b) => a + b, 0) || null;
 
 /**
  * The files that grew most: [{ name, bytes }], the largest first. A name on one side only is compared without the hash a bundler
@@ -601,7 +602,7 @@ export function run({ input, block = false, env = process.env, git = gitText, ex
   }
   const answer = (why) => answerFor(s, { before: total(before), after: total(after), grown: grownFiles(before, after), why }, { block });
   // With BUNDLE_BUILD a committed file is no sign that the whole bundle is committed: dist/.gitkeep is one too.
-  if (after.size && !s.build) return answer(`${line(base, 40)} has no such bundle`);
+  if (total(after) !== null && !s.build) return answer(`${line(base, 40)} has no such bundle`);
   let folder;
   try {
     folder = worktreeOf(git(['worktree', 'list', '--porcelain'], root), branch);

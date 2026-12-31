@@ -834,7 +834,8 @@ function placeLines(name, { root, configFile, decides = null }) {
   if (!open) return lines;
   const points = PD.pointsOf(open.plugin);
   // Its file does not say which place it is for, or if it is for one of these.
-  if (points.length > 1) return open.places.length < points.length ? lines : [...lines, `Its file says that it can decide something. If that is the ${points.map((x) => PD.WHAT[x]).join(' or the ')}: ravenseat plugins enable ${name} --decides ${points.join('|')}`];
+  // One command for each place: a "|" between them would be a pipe in a shell.
+  if (points.length > 1) return open.places.length < points.length ? lines : [...lines, ...points.map((x) => `Its file says that it can decide something. If that is the ${PD.WHAT[x]}: ravenseat plugins enable ${name} --decides ${x}`)];
   for (const { point, by } of open.places)
     lines.push(`It can decide the ${PD.WHAT[point]}, and does not now${by === null ? '' : `: ${shown(by)} does`}. To let it: ravenseat plugins enable ${name} --decides ${point}${by === null ? '' : ' --yes'}`);
   return lines;

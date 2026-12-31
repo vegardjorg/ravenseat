@@ -545,9 +545,9 @@ describe('what changes nothing', () => {
     for (const more of [[], ['--yes']]) {
       const r = p.run('backup', 'restore', old.bare, ...more);
       expect(r.code, r.out).toBe(more.length ? 0 : 1);
-      expect(r.out).toContain('project/notes/a.md (notes here is a link to another place)');
-      expect(r.out).toContain('project/notes/deep/b.md (notes here is a link to another place)');
-      expect(r.out).toContain('project/drafts/sub/c.md (drafts/sub here is a link to another place)');
+      expect(r.out).toContain('2 files in project/notes (notes here is a link to another place)');
+      expect(r.out).toContain('1 file in project/drafts/sub (drafts/sub here is a link to another place)');
+      expect(r.out).not.toContain('project/notes/a.md');
       expect(r.out).toMatch(/chosen folders written into the project: drafts \(1 file\)\./);
     }
     expect(p.queue().tasks.map((t: Any) => t.id)).toEqual(OLD_TASKS().map((t) => t.id));

@@ -61,7 +61,7 @@ export const LINES = {
   refused: 'telegram: Telegram refuses the request for messages.',
   long: `telegram: Telegram asks this bot to wait more than ${WAIT_LONG_SEC / 60} minutes, so messages and answers come late. Until then, answer on the board.`,
   noToken: `telegram: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token. Set it, then ${RESTART}`,
-  noPower: 'telegram: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
+  noPower: 'telegram: it does not have the power owner-answer, so it can take no answer. Give it with: ravenseat plugins enable telegram --may owner-answer',
   noBatch: 'telegram: the input is not a batch of events or a queue.idle event.',
   state: 'telegram: its state file could not be read or saved.',
 };

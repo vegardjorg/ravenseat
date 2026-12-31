@@ -79,7 +79,7 @@ export const LINES = {
   full: (why) => `slack: the workspace sends too many messages (${why}). It is tried again by itself.`,
   noToken: () => `slack: ${ENV_TOKEN} is not set where the queue runs, or it is not a bot token (xoxb-). Set it, then ${RESTART}`,
   noChannel: () => `slack: ${ENV_CHANNEL} is not set where the queue runs, or it is not the ID of a user or a channel. Set it, then ${RESTART}`,
-  noPower: () => 'slack: it does not have the power owner-answer, so it can take no answer. Add "may": ["owner-answer"] to its entry in queue.config.json.',
+  noPower: () => 'slack: it does not have the power owner-answer, so it can take no answer. Give it with: ravenseat plugins enable slack --may owner-answer',
   noBatch: () => 'slack: the input is not a batch of events or a queue.idle event.',
   state: () => 'slack: its state file could not be read or saved.',
 };
