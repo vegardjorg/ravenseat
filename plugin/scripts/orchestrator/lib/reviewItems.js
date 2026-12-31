@@ -79,6 +79,25 @@ function plain(text, max = 500) {
  */
 const keyOf = (reviewer, round, code, client = null) => `${reviewer}#${round}:${client ? `${client}-` : ''}${code}`;
 
+/** Is the finding about the tests: one of reviewer-tests (by reviewer or key), or of the class test-weakening? */
+const aboutTests = (x) =>
+  x?.reviewer === 'reviewer-tests' || /^reviewer-tests#/.test(String(x?.key ?? '')) || x?.class === 'test-weakening';
+
+const LESS_TEST =
+  /(?<!\b(?:not|never|to|can|could|may|might|will|would|should|must|did|does|do)\s)\b(?:remove|delete|drop|join|merge|fold)\s+(?:[\w./-]+\s+){0,5}(?:tests?|cases?|rows?)\b|\btests?\s+to\s+(?:remove|delete|drop|join|merge)\b/i;
+const MORE_TEST =
+  /\b(?:no|missing|without|needs?|lacks?|adds?)\s+(?:[\w-]+\s+){0,3}tests?\b|\buntested\b|\b(?:not|never)\s+(?:[\w-]+\s+)?(?:tested|covered)\b|\bno\s+(?:test\s+)?coverage\b/i;
+
+/** Does a finding about the tests ask for less: a test to remove or join? "It removes the test; restore it" does not. */
+const asksForLess = (x) => aboutTests(x) && !x.invalid && LESS_TEST.test(String(x.text ?? ''));
+
+/**
+ * Does a finding only ask for a test, as a LOW the reviewer says can wait? Such a one is closed when it is read
+ * (mergeItems), never deferred or packed. One marked before-merge stays open.
+ */
+const onlyAsksForTest = (x) =>
+  x?.severity === 'L' && !x.invalid && x.mark !== 'before-merge' && aboutTests(x) && !asksForLess(x) && MORE_TEST.test(String(x.text ?? ''));
+
 /** The worst severity a report counts, or null. */
 function worstOf(counts) {
   return SEVERITY_ORDER.find((k) => Number(counts?.[k] ?? 0) > 0) ?? null;
@@ -504,6 +523,7 @@ const runKey = (key, n) => (n < 2 ? key : key.replace(/^([^:]*:)/, `$1r${n}-`));
  * report's (its severity back); a closed one with a lower severity gets a new, open item beside it.
  * REOPEN-SAME-ROUND-1: an item found again in the review of a newer commit (foundAgain) takes that commit, and one closed
  * as fixed opens again: the round stays the same after a commit without a fix round, so the key alone hid that HIGH.
+ * A new LOW that only asks for a test (onlyAsksForTest, and so does each finding that joined it) is added as closed.
  * @returns {{ items: object[], added: object[] }}
  */
 function mergeItems(existing, incoming, { now } = {}) {
@@ -514,6 +534,7 @@ function mergeItems(existing, incoming, { now } = {}) {
   // Items without readable lines have only their counts as text: two reports with the same counts are two items, so each
   // item answers for one report of the call.
   const unparsed = new Set();
+  const asksMore = new Set(); // items joined by a finding that asks for more than a test
   for (const raw of incoming ?? []) {
     let n = 1;
     let known = null;
@@ -553,6 +574,7 @@ function mergeItems(existing, incoming, { now } = {}) {
     const repeat = joined ? null : repeatedFinding(items, p);
     const same = joined ?? repeat;
     if (same) {
+      if (!onlyAsksForTest(p)) asksMore.add(same);
       same.also = [...(same.also ?? []), p.key];
       byKey.set(k, same);
       if (p.late) same.late = now ?? true;
@@ -567,6 +589,14 @@ function mergeItems(existing, incoming, { now } = {}) {
     if (item.invalid) unparsed.add(item);
     added.push(item);
   }
+  for (const x of added)
+    if (x.status === 'open' && onlyAsksForTest(x) && !asksMore.has(x))
+      Object.assign(x, {
+        status: 'closed',
+        disposition: { kind: 'rejected', ref: 'wont-fix', note: 'a LOW that only asks for a test closes without one' },
+        closed: now,
+        by: 'ravenseat',
+      });
   return { items, added };
 }
 
@@ -2109,6 +2139,8 @@ module.exports = {
   markRestOfRest,
   keyOf,
   itemsFromReport,
+  aboutTests,
+  asksForLess,
   reviewedSha,
   noteReview,
   noteAnswered,

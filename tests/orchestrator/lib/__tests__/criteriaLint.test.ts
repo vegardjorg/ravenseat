@@ -139,14 +139,12 @@ describe('AC-1 acceptance 1: the 48 real criteria', () => {
     expect(CL.namedCheck('x (test: refuses when not allowed)')).toBe('test');
     expect(CL.namedCheck('x (review: no secret in docs/x.md)')).toBe('review');
   });
-  it('AC4 asks a bug fix for a red-first and a negative case; CIW-1 has both', () => {
+  it('AC4 asks a bug fix for a red-first case and for no other; CIW-1 has it', () => {
     expect(byTask('AC4')).toEqual([]);
     const fix = { id: 'F1', class: 'K', title: 'Fix the login redirect', acceptance: ['The redirect goes to /home (test)'] };
-    expect(CL.lint(fix).find((f: { rule: string }) => f.rule === 'AC4').detail).toBe(
-      'a bug fix needs one that reproduces the bug (red first) and an edge or negative case',
-    );
+    expect(CL.lint(fix).find((f: { rule: string }) => f.rule === 'AC4').detail).toBe('a bug fix needs one that reproduces the bug (red first)');
     expect(CL.lint({ ...fix, title: 'Login', fixes: ['B1'] }).some((f: { rule: string }) => f.rule === 'AC4')).toBe(true);
-    expect(CL.lint({ ...fix, acceptance: ['Fails before the fix, red first (test)', 'A bad token is not accepted (test)'] }).some((f: { rule: string }) => f.rule === 'AC4')).toBe(false);
+    expect(CL.lint({ ...fix, acceptance: ['Fails before the fix, red first (test)'] }).some((f: { rule: string }) => f.rule === 'AC4')).toBe(false);
   });
 });
 

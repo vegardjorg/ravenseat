@@ -1117,7 +1117,7 @@ Each finding becomes an item on the task (the field `review_items`), keyed `<rev
 `reviewer#1:M2`. `merge` records them, and so does `ravenseat resume <id> --reason fix`, before the fix round, so a
 finding the orchestrator leaves out of the findings file is still on the task. Recording again adds nothing. Then
 `ravenseat set <id> done` and the done step of `merge` refuse while an item is open, next to the wiring items, and
-`merge <id> --resume` runs done once they are closed. An item is closed in one of four ways:
+`merge <id> --resume` runs done once they are closed. A LOW that only asks for a test closes by itself. An item is closed in one of four ways:
 
 ```
 ravenseat review-item <id>                                 # the items, open first, with the commands

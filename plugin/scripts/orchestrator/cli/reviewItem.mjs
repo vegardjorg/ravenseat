@@ -550,6 +550,11 @@ export function registerReviewItems(id, reports, { last = false } = {}) {
     task = { ...o };
     return m.added;
   });
+  const testOnly = added.filter((x) => x.status === 'closed');
+  if (testOnly.length && task) {
+    logClosed(task, testOnly);
+    console.error(`${id}: ${testOnly.length} LOW finding(s) that only ask for a test closed without one: ${testOnly.map((x) => x.key).join(', ')}.`);
+  }
   if (deltaClosed.length && task) {
     logClosed(task, deltaClosed);
     console.error(
@@ -799,8 +804,9 @@ function factsOf(o, sha) {
  * changed test file will do (FR-157, changedTest). A --round names no item, so it keeps the stem rule (FR-145).
  * In both forms a changed test (or, for a reviewer-tests finding, a docs change) closes a finding only from a commit newer
  * than the one its review covered (newerThan), and only when the commit still has the test (keptPaths; a rename to
- * another test file keeps it): a test that was there before the review, or is gone, is not the fix. The key in the
- * message or --fixed-elsewhere still closes it. `facts`, `run` and `filesAt`: git's answers, given by the unit tests.
+ * another test file keeps it): a test that was there before the review, or is gone, is not the fix, unless the finding
+ * asks to remove or join tests (removedTest). The key in the message or --fixed-elsewhere still closes it. `facts`, `run`
+ * and `filesAt`: git's answers, given by the unit tests.
  * REVIEW-CLOSE-SHORT-1: the short code (L1) in the message counts as the key when one item of the task has it
  * (RI.shortCodeFor), and the commit changes the item's file, is on the task's branch and is newer than the review.
  * `mustName`: only a commit that names the item closes it (checkRound).
@@ -832,6 +838,7 @@ export function checkCommit(o, x, sha, elsewhere = null, { alone = false, mustNa
   const docsCount = () => !testsFinding(x) || newer();
   const files = () => filesAt(facts.full);
   let ofFile = false;
+  let removed = null;
   const first = RI.commitCheck(x, { ...facts, elsewhere });
   // Docs evidence that does not count is only "the commit is there": the key, a reason or a test can still close it.
   const [asked, found] = first.evidence === 'docs' && !docsCount() ? [{ ...x, file: null }, { evidence: 'file' }] : [x, first];
@@ -851,15 +858,16 @@ export function checkCommit(o, x, sha, elsewhere = null, { alone = false, mustNa
         p = old ? still(old) : null;
       }
       const hit = p ?? (alone ? changedTest(x, kept(), testPaths) : null);
-      if (!hit || !newer()) return null;
+      if (!hit) removed = removedTest(x, pathsOf(facts.full, 'D', { run }), testPaths, { alone, files });
+      if (!(hit ?? removed) || !newer()) return null;
       ofFile = !!p;
-      return hit;
+      return hit ?? removed;
     },
     isTest: (p) => TW.isTestFile(String(p ?? '').replace(/\\/g, '/'), testPaths) && !!still(p) && newer(),
     // The docs rule alone (lib/reviewItems.js commitCheck): the item's own file and the message left out of it.
     docs: () => RI.commitCheck({ ...x, file: NO_FILE }, { ...facts, message: '', elsewhere: null }).evidence === 'docs' && docsCount(),
   });
-  if (c.test) return { full: facts.full, note: `fixed by a test${ofFile ? ` of ${x.file}` : ''}: ${c.test}` };
+  if (c.test) return { full: facts.full, note: removed ? `fixed by removing a test: ${removed}` : `fixed by a test${ofFile ? ` of ${x.file}` : ''}: ${c.test}` };
   if (!c.error) return { full: facts.full, note: RI.evidenceNote(c, elsewhere) };
   const why = [
     ...(short?.count > 1 ? [`${short.code} is the code of ${short.count} findings of ${o.id}, so name the whole key`] : []),
@@ -994,7 +1002,7 @@ export function closeEvidence(x, c, { message = '', byCode = false, elsewhere = 
   if (named) return c;
   if (String(elsewhere ?? '').trim()) return { evidence: 'elsewhere' };
   if (testsFinding(x) && x.file && c.evidence === 'file' && isTest(x.file)) return c;
-  if (testsFinding(x) || weakensTests(x)) {
+  if (RI.aboutTests(x)) {
     const hit = byTest();
     if (hit) return hit;
   }
@@ -1040,27 +1048,41 @@ export function joinRepoFiles(index, tree, needTree) {
 /** Is the item a reviewer-tests finding (its reviewer, or its key `reviewer-tests#<n>:<code>`)? */
 const testsFinding = (x) => x?.reviewer === 'reviewer-tests' || /^reviewer-tests#/.test(String(x?.key ?? ''));
 
-/** Is the finding of the class test-weakening, whichever reviewer raised it? */
-const weakensTests = (x) => x?.class === 'test-weakening';
-
 /**
  * FR-157: the first changed test file, for a finding about the tests (test-weakening, or any reviewer-tests finding: that
  * is where missing coverage is reported, there is no class for it), or null. Only for an item the caller named together
  * with the commit. Why: a test-weakening finding on a production file was fixed by a test under another name, and
- * --commit refused it. `kept`: the paths the commit changes and does not delete, so a removed test is never the fix. Pure.
+ * --commit refused it. `kept`: the paths the commit changes and does not delete (removedTest has those). Pure.
  * @param {object} x @param {string[]} kept @param {string[]} [testPaths] @returns {string|null}
  */
 export function changedTest(x, kept, testPaths = []) {
-  if (x?.invalid || !(testsFinding(x) || weakensTests(x))) return null;
+  if (x?.invalid || !RI.aboutTests(x)) return null;
   const TW = require('./lib/testWeakening.js');
   return (kept ?? []).find((p) => TW.isTestFile(String(p).replace(/\\/g, '/'), testPaths)) ?? null;
 }
 
-/** The paths a commit changes without deleting them; none when git gives no answer (then nothing closes on them). */
-export const keptPaths = (full, { run = git } = {}) =>
-  String(run(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', '--diff-filter=d', '-z', full]) ?? '')
+/**
+ * The test file a commit removed for a finding that asks for less (lib/reviewItems.js asksForLess), or null: the
+ * finding's own file or the test of it, and any test file when the caller named the item with the commit (`alone`).
+ * `files`: a function that gives the repo's files. Pure.
+ */
+function removedTest(x, deleted, testPaths, { alone, files }) {
+  if (!RI.asksForLess(x)) return null;
+  const TW = require('./lib/testWeakening.js');
+  const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
+  const tests = deleted.filter((p) => TW.isTestFile(p, testPaths));
+  if (!tests.length) return null;
+  return tests.find((p) => norm(p) === norm(x.file)) ?? testForFinding(x, tests, testPaths, { files: files() }) ?? (alone ? tests[0] : null);
+}
+
+/** The paths of a commit under a git --diff-filter; none when git gives no answer (then nothing closes on them). */
+const pathsOf = (full, filter, { run = git } = {}) =>
+  String(run(['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--no-renames', `--diff-filter=${filter}`, '-z', full]) ?? '')
     .split('\0')
     .filter(Boolean);
+
+/** The paths a commit changes without deleting them. */
+export const keptPaths = (full, o) => pathsOf(full, 'd', o);
 
 /** The test file that `file` was renamed to in the commit, or null (no rename, not a test any more, or no answer from git). */
 function renamedTest(full, file, testPaths, { run = git } = {}) {

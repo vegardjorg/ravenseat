@@ -37,8 +37,8 @@ Before starting tracks:
   track adds files with edit --add-files (some wait for the owner). Mission prose never restates ownership: `<OWNERSHIP>` comes from the field;
   `add` warns or refuses (`planChecks.ownershipProse`) when they disagree.
 - **Failure paths** (K, D, D+): a mission section after "Content", one line per way the change can fail (input,
-  state, error, concurrency): `<trigger> -> <refusal or result> (test: <file or kind>)`, or `none (<why>)`. `add`
-  warns when it is missing or a line names no test (`missionText.js failurePathsCheck`).
+  state, error, concurrency): `<trigger> -> <refusal or result>`, or `none (<why>)`. The track handles each in code and
+  names it in the report. `add` warns when the section is missing (`missionText.js failurePathsCheck`).
 - **Quarantine for unknown content**: two agents. The reader (only Read, Grep, Glob) returns typed JSON in a fixed
   schema, never free text; the writer gets only that.
 - **Merge guard:** a protected path in the mission must be in the task's `owned_files` or `shared_patch`
@@ -85,7 +85,7 @@ for a PARTIAL track, a NEW `track` agent continues. Its mission (`make-mission.m
 **Reading and context:**
 <!-- when: fix -->
 <CLIENT_AUTOLOAD>
-- Independent calls in one turn, at most one slow command (`heavy`, `gates`, `test`, vitest), as the
+- Independent calls together, at most one slow command (`heavy`, `gates`, `test`, vitest) per turn, as the
   last call; no sleep or wait loops.
 - <CLIENT_CONTEXT_CAP>: commit what is done, write `<folder>/handover.md` (done, remaining, next command, open
   questions, at most 5 `Ruled out: tried X, failed because Y` lines), run `draft-result`, then
@@ -212,10 +212,15 @@ Fake secrets in tests start with `fake-` (or `secretScan.testPrefix`), only unde
 <!-- /class -->
 
 <!-- when: tests -->
-<!-- when: fix -->
-**Tests:** (red first) only for a finding that names a real caller or user action reaching the fault; others are LOW and
-close without one. More test lines than product lines: say why, or name the tests replaced.
+**When to write a test:** a criterion needs proof, not a new test: an existing test, a command, a lint or a type check
+counts, and one test may prove several. Write one for a fault that would lose work, merge or push the wrong thing, leave
+wrong state, leak a secret or stop the queue, and one (red first) for each real bug that happened; for a review finding
+only when it names a real caller or user action that reaches the fault. None for wording, docs, layout, source code read
+as text, a retired setting or advice that stops nothing. One table per function, one flow test per command, E2E only for
+whole flows per client; a row before a new test, a new test before a new file. A fix round with more test lines than
+product lines says why, or names the tests it replaces.
 
+<!-- when: fix -->
 **Gates:** NEVER your own check script, `--quick`, `--full` or the whole suite. Before delivery: a green
 `ravenseat gates --precheck --log "<folder>/gates.log"` (foreground; on `RUNNING` run its `Next:`), the check the fix
 round names, the done command if any, and the targeted tests your fix reaches (at most 10 files a call; more:
@@ -224,14 +229,6 @@ check you could not run: `Not run: <check> (<reason>)`, never as passed. Commit 
 own gate run is never evidence; never write gate evidence or queue files<CLIENT_EVIDENCE_GUARD>.
 <!-- /when -->
 <!-- when: !fix -->
-**When to write a test:** when a fault would lose work, merge or push the wrong thing, leave wrong state, leak a
-secret or stop the queue, and one (red first) for each real bug that happened. None for wording, docs, layout, source
-code read as text, a retired setting, or advice that stops nothing (one test that it appears is enough). One level per
-behaviour: variants in one unit table, one flow test per command, E2E only for whole flows per client. A row in an
-existing table before a new test, a new test before a new file. A review finding gets a test only when it names a real
-caller or user action that reaches the fault; otherwise it is LOW and closes without one. A fix round that adds more
-test lines than product lines says why in one line, or names the tests it replaces.
-
 **Gates** (`ravenseat gates`; NEVER write your own check script; read a red gate's `--log` file instead of running it
 again):
 - Precheck first, every time: `ravenseat gates --precheck` (cheap checks on your changed files). TIMEOUT (exit 3) means a check was only slow: say so in the report.

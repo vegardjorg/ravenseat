@@ -1,0 +1,1 @@
+Changed: Tracks and reviewers ask for fewer tests: an existing test, a command or a lint is proof enough, a low finding that only asks for a test closes by itself, and removing or joining tests can close a test finding.

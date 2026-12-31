@@ -109,7 +109,7 @@ const MISSION: [string, string][] = [
   ['K D D+', '**Recurring review findings (rank order):**'],
   ['K D D+', '- [ ] Tests importing your files pass; the caller calls the new code.'],
   ['K D D+', '- [ ] Lists, help and docs name the change.'],
-  ['K D D+', '- [ ] Each "Failure paths" line and refusal has a test, one via the real entry.'],
+  ['K D D+', '- [ ] Each "Failure paths" line is handled in code and named in the report.'],
   ['K D D+', '- [ ] A failing git, fs or spawn fails closed, never reads as empty.'],
   ['K D D+', '- [ ] Every site of a changed rule changed; new tests red without it.'],
 ];
