@@ -498,4 +498,66 @@ describe('two people and one list in a bare repo', () => {
     expect(first.row().blocks![0].to).toEqual(expect.any(String));
     expect(await first.run([], 'worktree.created')).toBe('');
   }, LONG);
+
+  it('a shared folder: a file reaches the other clone, the change comes back, two sends at once both arrive, and leave deletes nothing', async () => {
+    const dir = tempDir();
+    const url = path.join(dir, 'list.git');
+    copyRepoWithOrigin(path.join(dir, 'unused'), url, SPEC);
+    const [kari, ola] = ['kari', 'ola'].map((name) => {
+      const [root, home, folder] = [path.join(dir, name), path.join(dir, `home-${name}`), path.join(dir, `queue-${name}`)];
+      copyRepo(root, SPEC);
+      fs.mkdirSync(home);
+      fs.mkdirSync(path.join(root, '.git', 'info'), { recursive: true });
+      fs.writeFileSync(path.join(root, '.git', 'info', 'exclude'), 'notes/\n');
+      seedQueue(folder, { tasks: [] });
+      const env = cleanEnvNoGit({ HOME: home, USERPROFILE: home, RAVENSEAT_CLI: CLI, QUEUE_ROOT: root, QUEUE_FOLDER: folder });
+      const run = (words: string[], more: Record<string, string> = {}) =>
+        new Promise<string>((resolve, reject) => {
+          const child = spawn(process.execPath, [TEAM, ...words], { cwd: root, env: { ...env, ...more }, windowsHide: true });
+          let said = '';
+          for (const s of [child.stdout, child.stderr]) s.on('data', (d) => (said += d));
+          child.on('error', reject);
+          child.on('close', (code) => (code === 0 ? resolve(said) : reject(new Error(`exit ${code}: ${said}`))));
+          child.stdin.end('{}');
+        });
+      const at = (f: string) => path.join(root, 'notes', f);
+      return { run, look: () => run([], { RAVENSEAT_HOOK_EVENT: 'events' }), write: (f: string, text: string) => fs.writeFileSync(at(f), text), read: (f: string) => fs.readFileSync(at(f), 'utf8'), root };
+    });
+    for (const [p, name] of [[kari, 'kari'], [ola, 'ola']] as const) await p.run(['join', url, '--name', name]);
+    fs.mkdirSync(path.join(kari.root, 'notes'));
+    kari.write('plan \u00e5.md', 'one\r\n');
+    await expect(kari.run(['folders', 'add', 'notes'], { RAVENSEAT_TASK_ID: 'A-1' })).rejects.toThrow("the owner's own choice, so it is not made from a task");
+    expect(await kari.run(['folders', 'add', 'notes'])).toContain('they stay in its history');
+    expect(await ola.run(['folders', 'add', 'notes'])).toContain('notes is received here');
+    expect(ola.read('plan \u00e5.md')).toBe('one\r\n');
+
+    ola.write('plan \u00e5.md', 'two\n');
+    await ola.look();
+    await kari.look();
+    expect(kari.read('plan \u00e5.md')).toBe('two\n');
+
+    kari.write('k.md', 'k');
+    ola.write('o.md', 'o');
+    await Promise.all([kari.look(), ola.look()]);
+    await Promise.all([kari.look(), ola.look()]);
+    expect([kari.read('o.md'), ola.read('k.md')]).toEqual(['o', 'k']);
+
+    kari.write('k.md', 'by kari');
+    ola.write('k.md', 'by ola');
+    await kari.look();
+    expect(await ola.look()).toContain('team: notes/k.md was changed both by you and by kari');
+    expect([ola.read('k.md'), ola.read('k.kari.md')]).toEqual(['by ola', 'by kari']);
+
+    await ola.run(['leave']);
+    expect(fs.readdirSync(path.join(ola.root, 'notes')).sort()).toEqual(['k.kari.md', 'k.md', 'o.md', 'plan \u00e5.md']);
+    const names = (branch: string) => git(dir, ['--git-dir', url, '-c', 'core.quotepath=off', 'ls-tree', '-r', '--name-only', branch]).split('\n');
+    expect(names('ravenseat-team-folders')).toEqual(['files/notes/k.md', 'files/notes/o.md', 'files/notes/plan \u00e5.md', 'folders.json', expect.stringMatching(/^people\/kari\./)]);
+    expect(names('ravenseat-team').filter((f) => /notes|folders/.test(f))).toEqual([]); // the list itself knows nothing of it
+    // The last one to leave clears the files, also one whose name would be a command of its own in the stream to git.
+    const branch = 'refs/heads/ravenseat-team-folders';
+    git(dir, ['--git-dir', url, '-c', 'core.protectNTFS=false', 'fast-import', '--quiet', '--done'], `commit ${branch}\ncommitter x <x@example.invalid> 1 +0000\ndata 0\nfrom ${branch}^0\nM 100644 inline "files/notes/odd\\nD folders.json"\ndata 1\nx\ndone\n`);
+    await kari.run(['leave']);
+    expect(names('ravenseat-team-folders')).toEqual(['folders.json']);
+    expect(spawnSync('git', ['--git-dir', url, 'fsck', '--strict', '--no-dangling', '--no-progress'], { encoding: 'utf8', env: ENV, windowsHide: true })).toMatchObject({ status: 0, stderr: '' });
+  }, LONG);
 });

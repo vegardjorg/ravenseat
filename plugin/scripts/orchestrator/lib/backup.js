@@ -1162,7 +1162,7 @@ function notice({ folder, cli }) {
 module.exports = {
   CHOICE_FILE, STATE_FILE, CLONE_DIR, LOCK_NAME, EVERY_HOURS, BackupError,
   readChoice, changeChoice, isDue, nextTry, dataFiles, namedDocs, maskFile, addressProblem, targetProblem, hostOf, chooseNames, runGit, ownKeys, decode,
-  plan, turnOn, runBackup, blockedHere, startDue, status, sizeText, notice, MAX_FILE, LARGE_BYTES,
+  plan, turnOn, runBackup, blockedHere, startDue, status, sizeText, notice, configProblem, MAX_FILE, LARGE_BYTES,
   // For lib/backupRestore.js, which reads the same repo with the same git rules.
   MANIFEST, FORMAT, DOC, caller, openClone, lookAt, fetchTip, firstCommit, localPath, leftAlone, slug, said,
 };

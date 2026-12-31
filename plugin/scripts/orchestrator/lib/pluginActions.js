@@ -228,6 +228,7 @@ const STRONG_FLAG = /^--(allow-|force|approved|i-understand|owner-said)/;
 const OWNER_ONLY = Object.freeze({
   share: ['on', 'off'],
   backup: ['on', 'off', 'restore', 'folders'],
+  team: ['folders'],
   private: ['add', 'remove'],
   secrets: ['clean', 'scan'],
   qa: ['deviation'],
@@ -238,12 +239,12 @@ const OWNER_ONLY = Object.freeze({
 });
 
 /**
- * The ones of OWNER_ONLY that publish something (share on, backup on, backup folders), write over the queue (backup restore), take a protection away (private remove) or rewrite the owner's
+ * The ones of OWNER_ONLY that publish something (share on, backup on, backup folders, team folders), write over the queue (backup restore), take a protection away (private remove) or rewrite the owner's
  * files (secrets clean removes permission rules): approval/hostOwner.js refuses them under another client. The rest is
  * routine work there, but for one form of private add and of checks turn-on (hostOwner.js ownerCallOf). A new entry in
  * OWNER_ONLY fails hostOwner.test.ts until it is here or named as routine in that test.
  */
-const OWNER_HARM = Object.freeze({ share: ['on'], backup: ['on', 'restore', 'folders'], private: ['remove'], secrets: ['clean'] });
+const OWNER_HARM = Object.freeze({ share: ['on'], backup: ['on', 'restore', 'folders'], team: ['folders'], private: ['remove'], secrets: ['clean'] });
 
 /** The powers a plugin has now: every word on any entry of it. */
 function mayOf(hooks, name) {

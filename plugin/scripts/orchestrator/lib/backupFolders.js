@@ -9,7 +9,7 @@
 //
 // SAFETY: no link is followed, a folder that cannot be read is said (never read as empty), and git failing is a failed try.
 //
-// Used by: lib/backup.js, lib/backupRestore.js, cli/backup.mjs. Tested in: lib/__tests__/backupFolders.test.ts.
+// Used by: lib/backup.js, lib/backupRestore.js, cli/backup.mjs, the team plugin (hooks-examples/team/folders.mjs). Tested in: lib/__tests__/backupFolders.test.ts.
 // =============================================================
 'use strict';
 
@@ -222,8 +222,9 @@ function sourcesOf(items, p, base) {
  * The files of the chosen folders for one backup: { files: [{ from, to, folder, all }], folders: [{ path, all }], leftOut:
  * [{ file, why }], unread: [name], mayKeep }. leftOut: chosen, but not in this backup. unread: there, and could not be read;
  * of the repo's last copy of such a folder only what mayKeep(name) allows stays, so a path made private since then goes.
+ * `skip(rel, why)`: each name in a chosen folder that never goes in.
  */
-async function take({ at, root, folder, cfg, configFile, choice, read }) {
+async function take({ at, root, folder, cfg, configFile, choice, read, skip = () => {} }) {
   const { list, bad } = chosen(choice);
   const got = { files: [], folders: [], leftOut: bad.map((x) => ({ ...x, file: `project/${x.file}` })), unread: [], mayKeep: () => false };
   if (!list.length) return got;
@@ -249,7 +250,7 @@ async function take({ at, root, folder, cfg, configFile, choice, read }) {
       for (const s of from) {
         const why = rules.headWhy(s);
         if (why) left(s.rel, why);
-        else if (s.dir) walk(rules, s.rel, { file, skip: () => {}, unread }, read);
+        else if (s.dir) walk(rules, s.rel, { file, skip, unread }, read);
         else file(s.rel, path.join(rules.base, s.rel));
       }
     } catch (e) {

@@ -1,11 +1,12 @@
 // share.mjs: the team's shared list, kept in a small private git repo. Everything that is sent or fetched goes through this
-// file, so a server can take git's place later: list(), change(id, fn) and add(record), and join, leave and tick on top.
+// file, so a server can take git's place later: list(), change(id, fn) and add(record), and join, leave and tick on top. side()
+// is a branch of its own for what is no task.
 //
 // How two people never get the same task: every change is one commit on the newest list, sent without force. Git takes the
 // first one and refuses the other, which then fetches, asks its rule again and tries again.
 // The clone is bare and used by nothing else, so a process that dies leaves no half written file for the next one.
 // What comes from the repo is data from others: recordOf() is the only way in and the only way out.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -164,22 +165,34 @@ function faultOf(r, ms, next) {
   return new Fault(`git could not exchange with the team's repo: ${said}. ${next}`);
 }
 
-/** One commit for git fast-import. files: { path: object to write, or null to remove }. */
+/**
+ * A path as every line of the stream has it, in git's own quotes. A name can come from the repo, and a line break in it would
+ * begin a command of its own.
+ */
+const quoted = (file) => `"${file.replace(/["\\\p{Cc}]/gu, (c) => [...Buffer.from(c)].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join(''))}"`;
+
+/** One commit for git fast-import. files: { path: object or bytes to write, or null to remove }. */
 function commitStream({ tip, who, at, about, files }) {
-  const data = (text) => `data ${Buffer.byteLength(text)}\n${text}\n`;
-  const changes = Object.entries(files).map(([file, value]) => (value === null ? `D ${file}\n` : `M 100644 inline ${file}\n${data(`${JSON.stringify(value, null, 1)}\n`)}`));
-  return `commit ${MINE}\ncommitter ${who} <${who}@team.invalid> ${Math.floor(at / 1000)} +0000\n${data(about)}${tip ? `from ${tip}\n` : ''}${changes.join('')}\ndone\n`;
+  const data = (value) => {
+    const bytes = Buffer.from(value);
+    return Buffer.concat([Buffer.from(`data ${bytes.length}\n`), bytes, Buffer.from('\n')]);
+  };
+  const parts = [`commit ${MINE}\ncommitter ${who} <${who}@team.invalid> ${Math.floor(at / 1000)} +0000\n`, data(about), tip ? `from ${tip}\n` : ''];
+  // What goes, first: a folder can take the place of a file in the same commit.
+  for (const [file, value] of Object.entries(files)) if (value === null) parts.push(`D ${quoted(file)}\n`);
+  for (const [file, value] of Object.entries(files)) if (value !== null) parts.push(`M 100644 inline ${quoted(file)}\n`, data(Buffer.isBuffer(value) ? value : `${JSON.stringify(value, null, 1)}\n`));
+  return Buffer.concat([...parts, '\ndone\n'].map((p) => Buffer.from(p)));
 }
 
-/** The answer of `git cat-file --batch`: the texts, in the order they were asked for. */
-function batchTexts(bytes, count) {
+/** The answer of `git cat-file --batch`: the bytes of each, in the order they were asked for. */
+function batchBytes(bytes, count) {
   const texts = [];
   let at = 0;
   while (texts.length < count) {
     const end = bytes.indexOf(10, at);
     const size = Number(/^\S+ blob (\d+)$/.exec(bytes.subarray(at, Math.max(at, end)).toString())?.[1]);
     if (!Number.isInteger(size)) throw new Fault('the copy of the team\'s list on this computer could not be read. Run ravenseat team join again');
-    texts.push(bytes.subarray(end + 1, end + 1 + size).toString('utf8'));
+    texts.push(bytes.subarray(end + 1, end + 1 + size));
     at = end + 1 + size + 1;
   }
   return texts;
@@ -214,22 +227,35 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   const stamp = () => new Date(now()).toISOString();
 
   // hooksPath and gc: the person's own git settings must neither run something here nor leave a process behind.
-  const inRepo = (args, o) => git(['-c', `core.hooksPath=${at('no-hooks').replaceAll('\\', '/')}`, '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '--git-dir', repo, ...args], o);
-  async function must(args, o) {
-    const r = await inRepo(args, o);
-    if (r.code !== 0) throw new Fault(`git ${args[0]} failed in ${repo}: ${B.said(r)}`);
+  const inClone = (where) => (args, o) => git(['-c', `core.hooksPath=${at('no-hooks').replaceAll('\\', '/')}`, '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '--git-dir', where, ...args], o);
+  const mustIn = (where) => async (args, o) => {
+    const r = await inClone(where)(args, o);
+    if (r.code !== 0) throw new Fault(`git ${args[0]} failed in ${where}: ${B.said(r)}`);
     return r;
+  };
+  const inRepo = inClone(repo);
+  const must = mustIn(repo);
+  /** The files at a commit: [{ file, sha, size, plain }]. plain: an ordinary file, no link and no repo. */
+  const treeOf = async (run, tip) =>
+    (await run(['ls-tree', '-r', '-z', '-l', tip])).stdout.split('\0').flatMap((l) => {
+      const m = /^(\d+) (\w+) ([0-9a-f]+) +(\d+|-)\t([^]*)$/.exec(l);
+      return m ? [{ file: m[5], sha: m[3], size: Number(m[4]), plain: m[2] === 'blob' && m[1] !== '120000' }] : [];
+    });
+  /** The bytes behind these hashes, in their order. */
+  const bytesOf = async (run, shas) => (shas.length ? batchBytes((await run(['cat-file', '--batch'], { input: shas.map((s) => `${s}\n`).join('') })).bytes, shas.length) : []);
+  async function makeClone(where) {
+    if (fs.existsSync(where)) return;
+    fs.mkdirSync(dir, { recursive: true });
+    const r = await git(['init', '-q', '--bare', '--template=', where]);
+    if (r.code !== 0) throw new Fault(`git init failed: ${B.said(r)}`);
   }
 
   /** The list as it is at a commit. */
   async function read(tip) {
-    const rows = (await must(['ls-tree', '-r', '-z', '-l', tip])).stdout.split('\0').flatMap((l) => {
-      const m = /^(\d+) (\w+) ([0-9a-f]+) +(\d+|-)\t([^]*)$/.exec(l);
-      return m && FILE.test(m[5]) ? [{ file: m[5], sha: m[3], plain: m[2] === 'blob' && m[1] !== '120000' && Number(m[4]) <= FILE_MAX }] : [];
-    });
-    const plain = rows.filter((r) => r.plain);
-    const texts = plain.length ? batchTexts((await must(['cat-file', '--batch'], { input: plain.map((r) => `${r.sha}\n`).join('') })).bytes, plain.length) : [];
-    const textOf = new Map(plain.map((r, i) => [r.file, texts[i]]));
+    const rows = (await treeOf(must, tip)).filter((r) => FILE.test(r.file));
+    const plain = rows.filter((r) => r.plain && r.size <= FILE_MAX);
+    const texts = await bytesOf(must, plain.map((r) => r.sha));
+    const textOf = new Map(plain.map((r, i) => [r.file, texts[i].toString('utf8')]));
     const under = (folder, make) => rows.filter((r) => r.file.startsWith(folder)).map((r) => make(r.file.slice(folder.length, -'.json'.length), textOf.get(r.file) ?? null));
     return { team: rows.some((r) => r.file === 'team.json') ? parsed(textOf.get('team.json') ?? null) : null, people: under('people/', readPerson), tasks: under('tasks/', readTask) };
   }
@@ -240,9 +266,10 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     if (team.raw.project !== project) throw new Fault('this repo is the list of another project (its first commit is not the same). Each project has its own');
   }
 
-  async function locked(work) {
+  const sideLock = (name) => `${dir}.${name}.lock`;
+  /** Runs `work` while no other process has this lock. It lies beside the folder, since leave removes that. */
+  async function locked(work, lock = `${dir}.lock`) {
     const L = core('queueLock.js');
-    const lock = `${dir}.lock`; // beside the folder, since leave removes it
     fs.mkdirSync(path.dirname(lock), { recursive: true });
     for (const end = now() + LOCK_MS; ; await wait(200)) {
       const got = L.acquire(lock, { waitMs: 0 });
@@ -452,11 +479,7 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     if (joined && (joined.url !== url || joined.name !== name)) throw new Fault(`you are ${joined.name} in ${joined.url} already. To change it: ravenseat team leave`);
     // A join that was cut off is settled by the clone it left; any other leftover is made again.
     if (!joined && readJson('sending.json')?.url !== url) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (!fs.existsSync(repo)) {
-      fs.mkdirSync(dir, { recursive: true });
-      const r = await git(['init', '-q', '--bare', '--template=', repo]);
-      if (r.code !== 0) throw new Fault(`git init failed: ${B.said(r)}`);
-    }
+    await makeClone(repo);
     const again = joined !== null;
     try {
       const { value } = await exchange(
@@ -482,8 +505,11 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     writeJson('joined.json', joined);
   }
 
-  /** Hands back my open tasks and forgets the team here. Refused while I have a started task: { why, tasks }. */
-  async function leave() {
+  /**
+   * Hands back my open tasks and forgets the team here. Refused while I have a started task: { why, tasks }.
+   * @param {{ last?: () => Promise<void> }} [o] last: what is to be done before the folder with the clones goes
+   */
+  async function leave({ last = async () => {} } = {}) {
     const { value } = await exchange((view) => {
       const mine = view.tasks.filter((t) => t.state === 'ok' && isStarted(t) && t.startedBy === joined.name);
       if (mine.length) return { value: { why: 'you have started tasks', tasks: mine } };
@@ -492,7 +518,9 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
       return { files: { ...Object.fromEntries(back.map((t) => [`tasks/${t.id}.json`, sealed({ ...t, responsible: null, localId: null, waitsFor: null })])), ...(known ? { [`people/${joined.name}.json`]: null } : {}) }, value: { back: back.length } };
     });
     if (value.why) return value;
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await last();
+    // With the lock of the folders too: an exchange that runs now would put its memory back, and with it the ticks.
+    await locked(async () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }), sideLock('folders'));
     joined = null;
     return value;
   }
@@ -531,8 +559,70 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
     return newest;
   }
 
+  /**
+   * A branch of its own in the team's repo for what is no task, such as the shared folders (folders.mjs). It has its own
+   * clone and its own lock, so a large or slow one never holds the list, and an older Ravenseat never sees it.
+   */
+  function side(name) {
+    const clone = at(`${name}.git`);
+    const branch = `${BRANCH}-${name}`;
+    const run = mustIn(clone);
+    // By checkout: two copies of the project on one computer have their own files, so their own memory of them.
+    const memory = `${name}-${createHash('sha256').update(core('pathKey.js').key(root)).digest('hex').slice(0, 12)}.json`;
+    const net = async (args, until) => {
+      const timeoutMs = until - now();
+      if (timeoutMs <= 0) throw new Fault('there was no time left for it. It goes on at the next look');
+      return { timeoutMs, ...(await inClone(clone)(args, { timeoutMs })) };
+    };
+    const again = 'It is tried again by itself';
+    return {
+      read: () => readJson(memory),
+      write: (value) => writeJson(memory, value),
+      exclusive: (work) =>
+        locked(() => {
+          if (!readJson('joined.json')) throw new Fault('you have left the team, so nothing was exchanged');
+          return work();
+        }, sideLock(name)),
+      /**
+       * Fetch, ask, write, send, and again when someone else was first. Never forced.
+       * @param {(view: { tip: string|null, files: Map<string, { sha: string, size: number, plain: boolean }>, texts: Map<string, Buffer> }) =>
+       *   Promise<{ files: object, value: unknown }>} edit asked on each newest commit. texts: the small files outside `files/`
+       * @returns {Promise<{ value: unknown, tip: string|null }>} tip: the commit both sides have now
+       */
+      async exchange(edit, { until }) {
+        await makeClone(clone);
+        for (let n = 1, last = null; ; n++) {
+          const got = await net(['fetch', '-q', '--no-tags', '--no-recurse-submodules', joined.url, `+refs/heads/${branch}:${THEIRS}`], until);
+          if (got.code !== 0 && !/couldn't find remote ref/i.test(got.stderr)) throw faultOf(got, got.timeoutMs, again);
+          const tip = got.code === 0 ? (await run(['rev-parse', '--verify', THEIRS])).stdout.trim() : null;
+          // The same commit and still refused: not a race but a rule at the host.
+          if (last && last.tip === tip && ++last.same > 3) throw faultOf(last.answer, last.answer.timeoutMs, again);
+          const files = tip ? await treeOf(run, tip) : [];
+          const small = files.filter((f) => !f.file.startsWith('files/') && f.plain && f.size <= FILE_MAX);
+          const texts = await bytesOf(run, small.map((f) => f.sha));
+          const { files: changes, value } = await edit({ tip, files: new Map(files.map(({ file, ...f }) => [file, f])), texts: new Map(small.map((f, i) => [f.file, texts[i]])) });
+          if (!Object.keys(changes).length) return { value, tip };
+          await run(['fast-import', '--quiet', '--force', '--done'], { input: commitStream({ tip, who: joined.name, at: now(), about: `${Object.keys(changes).length} files`, files: changes }) });
+          const commit = (await run(['rev-parse', '--verify', MINE])).stdout.trim();
+          const answer = await net(['push', '-q', joined.url, `${MINE}:refs/heads/${branch}`], until);
+          if (answer.code === 0) return { value, tip: commit };
+          // It may have arrived all the same. The next fetch shows it, and what both sides have is then no change.
+          last = { tip, answer, same: last?.tip === tip ? last.same : 0 };
+          await wait(Math.random() * 400 * Math.min(n, 5));
+        }
+      },
+      contents: (shas) => bytesOf(run, shas),
+      /** Who sent the newest version of a file, or null. */
+      async lastBy(file, tip) {
+        const name_ = (await run(['--literal-pathspecs', 'log', '-1', '--format=%cn', tip, '--', file])).stdout.trim();
+        return isName(name_) ? name_ : null;
+      },
+    };
+  }
+
   return {
-    dir,
+    dir, root, git, project, side,
+    url: () => joined?.url ?? null,
     me: () => joined?.name ?? null,
     /** The newest list: { people, tasks }. */
     list: async () => (await exchange((view) => ({ value: { people: view.people, tasks: view.tasks } }), { retried: true })).value,

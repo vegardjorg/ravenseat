@@ -12,13 +12,14 @@ issue in the Ravenseat repo.
 - Only the responsible person's Ravenseat starts a task. The one who starts it answers its questions, approves it and delivers it.
 - A start that touches the same files or database objects as a colleague's started task stops, and says who has them and since when.
 - The page **Team** on your board shows who waits for you, overlaps with your tasks, and all tasks by person.
+- You can share folders that git leaves out, such as `notes/`, both ways. See [Shared folders](#shared-folders).
 
 ## What it does not do
 
 - It does not share your queue. Nobody else can start, answer or approve anything of yours, and you cannot for them.
 - It does not move code. Your work reaches the others when it is on the project's shared main, see [Deliver each task at once](#deliver-each-task-at-once).
 - It is no lock. Without network a start goes on, with a line that it was not checked.
-- It has no roles, no chat and no shared plans.
+- It has no roles, no chat and no shared plan register. Plans you keep as files can go in a shared folder.
 
 ## Set it up for two people
 
@@ -84,6 +85,7 @@ name stops with "you are ola in ... already". Alone, you can join and use the li
 | take a task off the list | `ravenseat team drop t-1a2b3c4d`: one that nobody has started, or your own |
 | start a task of yours that was stopped | `ravenseat team allow LOGIN-2`, with the task's id in your own queue |
 | take a task you were given into your queue | `ravenseat team allow t-1a2b3c4d`. With `"may": ["queue"]` it comes by itself |
+| see the shared folders, or share one | `ravenseat team folders`, `ravenseat team folders add notes` |
 
 You can also ask your assistant to do it. The page cannot run commands, so it makes the command for you with a **Copy** button. A link is
 copied too, since a page in this frame cannot open one. A link that is too long for the page is never cut: the task says so, and
@@ -137,6 +139,44 @@ The line of a start is in `ravenseat team status` and in `hooks.log`. The agent 
 **A task you send to another machine is not checked at start.** It comes on the list at the next look, with a line in `ravenseat team status`.
 The same goes for tasks that ran before you joined, and for a parked task that goes on without a new start.
 
+## Shared folders
+
+A folder that git leaves out of the project, such as `notes/` or `plans/`, can be shared with the team through the same private repo:
+
+```bash
+ravenseat team folders               # what you share, what is offered to you, and what waits for you
+ravenseat team folders add notes     # share it, or receive it when a colleague offers it
+ravenseat team folders remove notes  # stop. Nothing on your computer is deleted
+```
+
+Each person chooses on their own computer, and nothing is written in a folder you have not added. After that the files go both ways about every
+5 minutes. `ravenseat backup folders` lists the folders you can share.
+
+**Everyone who can read the team's repo can read the files, and they stay in its git history, also after you stop sharing.**
+
+- **You both changed the same file:** yours stays as you left it, and the other version is put beside it with the colleague's name, such as
+  `notes.kari.md`. Take what you want from it into yours and delete it. Then yours is sent.
+- **You delete a file:** it leaves the shared set. The others are told, and keep their copy. A folder that is empty or gone as a whole is not
+  taken for deleted files.
+- **Never shared, either way:** pictures and other files that are not text, key files, private paths, every file and folder whose name starts
+  with a dot, and instruction files for agents such as `CLAUDE.md`. Links and names that Windows reads as another file are left out too.
+- **You make a shared file private later:** one you have sent leaves the shared set at the next look. It stays in the git history, and the others
+  keep their copy. One you have only received is left alone on your computer, and the others go on sharing it.
+- **To get a text out of the history:**
+  1. **Each of you takes the text out of your own files in the folder**, also out of files that were deleted or made private by someone else: you
+     still have your copy, and it is sent again if it is there in step 3.
+  2. When all have done that, delete the branch `ravenseat-team-folders` at your Git host, which may keep old commits for a while.
+  3. Each of you removes the shared folders with `folders remove`, and can then add them again.
+- **Known keys in a text are masked in what is sent.** Your own file keeps them. A key in a form Ravenseat does not know is not masked. When a
+  colleague changes a file where yours holds a key, their version is put beside yours.
+- **Limits:** 1 MB for a file, and 2,000 files or 50 MB for a folder. `ravenseat team folders` names what is left out.
+- **A received file must be one git leaves out in your clone too**, so that it does not land in the project by accident.
+- **Only you choose the folders.** Plugins, tasks and agents under other clients are refused.
+
+A shared file is text from someone else, and an agent you ask to read the folder reads it. **Scripts and test files are text too**, such as
+`notes/x.test.js` or `conftest.py`, and they come in without a question. A test runner or a build that looks in the folder runs them, so keep the
+folder out of what yours looks in. Share folders only with people you trust with that.
+
 ## Without network
 
 Your own work goes on. After about 10 seconds without an answer a start goes on, with the line "not checked against the team" in
@@ -149,7 +189,9 @@ Your name, and for each shared task: title, description, responsible person, sta
 the names of its branch, files and database objects. All of it stays in the git history of the shared repo, also after you leave. So keep that
 repo private, and write no secrets in titles and descriptions.
 
-Never sent: code, missions, questions and answers, costs and reports.
+If you share folders: their names and the text files in them, see [Shared folders](#shared-folders).
+
+Never sent, unless you keep it in a folder you share: code, missions, questions and answers, costs and reports.
 
 Text from a colleague is shown as plain text, and a task from the list comes into your queue only as a proposal. Read it before you approve it, as you would
 any text from someone else: your agent will act on it.
@@ -162,4 +204,5 @@ ravenseat plugins disable team
 ```
 
 `leave` hands back the tasks you have not started, takes your name off the list and deletes the copy of the list on your PC. While you have a
-started task it refuses and names it: deliver it or drop it first. When everyone has left, delete the shared repo at your Git host.
+started task it refuses and names it: deliver it or drop it first. The files in
+your shared folders stay where they are. When everyone has left, delete the shared repo at your Git host.

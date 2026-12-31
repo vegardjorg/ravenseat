@@ -68,8 +68,9 @@ export function world() {
     if (parent) l = line();
     const files = new Map(parent ? commits.get(parent)!.files : []);
     for (; l !== 'done'; l = line()) {
-      if (l.startsWith('D ')) files.delete(l.slice(2));
-      else if (l) files.set(l.replace('M 100644 inline ', ''), data());
+      // The names of the list are plain, so what is in git's quotes reads as JSON.
+      if (l.startsWith('D ')) files.delete(JSON.parse(l.slice(2)));
+      else if (l) files.set(JSON.parse(l.replace('M 100644 inline ', '')), data());
     }
     const commit = id(++count);
     commits.set(commit, { parent, files });
@@ -102,6 +103,7 @@ export function world() {
         case 'fetch':
           if (pc.down) return no('', 128, true);
           if (remote.down) return no(remote.down);
+          if (/-folders:/.test(a.at(-1)!)) return no("fatal: couldn't find remote ref refs/heads/ravenseat-team-folders"); // nobody shares a folder here
           if (!remote.tip) return no("fatal: couldn't find remote ref refs/heads/ravenseat-team");
           refs['refs/team/theirs'] = remote.tip;
           return ok();

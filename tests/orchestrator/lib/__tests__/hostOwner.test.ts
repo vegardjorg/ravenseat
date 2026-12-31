@@ -111,6 +111,8 @@ const HARM_CALLS = [
   'backup restore D:/x --project a --machine b --yes',
   'backup folders add notes --all', // what git leaves out, unmasked, to the backup repo
   'backup folders remove notes',
+  'team folders add notes', // to everyone who can read the team's repo
+  'team folders remove notes',
   'private remove notes/',
   'secrets clean',
   'secrets clean --yes',
@@ -252,7 +254,8 @@ describe("SELF-ACCESS-1: the owner's yes in the Codex chat, read by the command 
       'no thread id': { session: [...YES, ran], env: {} },
       'another thread': { session: [...YES, ran], env: { CODEX_THREAD_ID: THREAD.replace('0', 'f') } },
       'a session that did not run it': { session: YES },
-      'a call from before the yes': { session: [runs(`ravenseat ${text}`, Date.now() - 8000), ...YES] },
+      // A yes made now: YES is from when the file was read, which on a busy computer is more than these 3 s ago.
+      'a call from before the yes': { session: [runs(`ravenseat ${text}`, Date.now() - 8000), YES[0], ...says('yes')] },
       'codex exec': { session: [...YES, ran], source: 'exec' },
       'a subagent': { session: [...YES, ran], source: { subagent: 'worker' } },
       'no yes': { session: [YES[0], ran] },

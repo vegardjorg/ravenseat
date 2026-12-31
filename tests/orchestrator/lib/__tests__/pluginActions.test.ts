@@ -221,8 +221,9 @@ describe('acceptance 2: every action is recorded as hook:<plugin>, never as the 
 
   it('a command that always writes the owner is refused with any power, its reads are not', () => {
     const p = project(['all']);
-    // checks turn-on writes a setting with no author at all, so it stays refused though the scan below has no line for it.
-    for (const args of [...new Set([...REFUSED.flatMap(([, , commands]) => commands), 'checks turn-on'])].map((c) => c.split(' ')))
+    // checks turn-on writes a setting with no author at all, and the team's folders are chosen in the team plugin's own file, so
+    // these stay refused though the scan below has no line for them.
+    for (const args of [...new Set([...REFUSED.flatMap(([, , commands]) => commands), 'checks turn-on', 'team folders add', 'team folders remove'])].map((c) => c.split(' ')))
       for (const list of [args, ['queue', ...args, 'x']]) expect(p.cli(list, { counted: true }).refuse, list.join(' ')).toMatch(/always recorded as you/);
     for (const args of [['share', 'status'], ['backup', 'status'], ['private', 'list'], ['qa'], ['checks', 'show'], ['plan', 'show'], ['issues', 'list'], ['resume', 'A-1', '--reason', 'fix']]) expect(p.cli(args).refuse, args.join(' ')).toBeNull();
   });

@@ -64,6 +64,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - Choose which folders git leaves out, such as your notes, also go in the private queue backup, on the board or with `ravenseat backup folders`.
 - A task made from a Jira or Linear label has the issue's address, as a link on its card; the plugin `jira` lists your project's open issues on the Issues page; and `ravenseat jira check` and `ravenseat linear check` say if your setup works
 - Add task and Edit on the board take the files a task may change and what it waits on, Edit takes the title too, and the card on an empty board has the Add task button first.
+- People on one project can share folders that git leaves out, such as notes, both ways through the team's private repo: `ravenseat team folders`. When two change the same file, both versions are kept.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.
