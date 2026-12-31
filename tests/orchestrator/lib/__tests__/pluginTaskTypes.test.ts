@@ -302,6 +302,15 @@ describe('a reviewer from a plugin', () => {
     const scan = require(path.join(LIB, 'helperScan.js')).scanHelper(fs.readFileSync(path.join(dir, plugin.reviewers[0].file), 'utf8'));
     expect(scan.level, JSON.stringify(scan)).not.toBe('red');
   });
+
+  it('in the shipped example has a type that a new task gets by its files (PLUG-SMALL-1)', () => {
+    const { root, cfg } = project({ 'task-type': {} });
+    fs.cpSync(path.join(LIB, '..', '..', '..', 'docs', 'queue', 'hooks-examples', 'task-type'), path.join(root, '.ravenseat', 'hooks', 'task-type'), { recursive: true });
+    const [pay, other]: Any[] = [{ id: 'A', class: 'D', owned_files: ['src/payments/sum.ts'] }, { id: 'B', class: 'D', owned_files: ['src/users/name.ts'] }];
+    const lines = TT.matchNew([pay, other], { cfg });
+    expect([pay.type, pay.class, other.type]).toEqual(['payments', 'D+', undefined]);
+    expect(lines.join('\n')).toContain('A: type payments, chosen by file src/payments/sum.ts');
+  });
 });
 
 describe('the client from the model point', () => {

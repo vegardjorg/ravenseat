@@ -129,7 +129,7 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     expect(ran).toEqual(hooks['after.merge'].map((h) => h.cmd));
     expect(hooksMain([], o)).toBe(0);
     expect(lines).toContain('after.merge: node .ravenseat/hooks/own.mjs (timeout 30 s, async)');
-    expect(lines.join('\n')).toContain('diff-hygiene 1.0.0: Leftovers in the diff (sample; events before.merge; on for before.merge)');
+    expect(lines.join('\n')).toMatch(/diff-hygiene \d+\.\d+\.\d+: Leftovers in the diff \(sample; events before\.merge; on for before\.merge\)/);
     expect(fs.readFileSync(configFile, 'utf8')).toBe(textBefore);
   });
 
@@ -219,10 +219,11 @@ describe('enable and disable', () => {
     const { root, configFile } = project(JSON.stringify({ hooks: { 'before.merge': [own] } }, null, 2));
     const copy = path.join(root, '.ravenseat', 'hooks', 'diff-hygiene.mjs');
     fs.mkdirSync(path.dirname(copy), { recursive: true });
-    fs.writeFileSync(copy, '// my own version\n');
+    const mine = `// diff-hygiene ${HC.sampleFor('diff-hygiene').version}: my own version\n`;
+    fs.writeFileSync(copy, mine);
     const r = HC.enableSample('diff-hygiene', { root, configFile });
     expect(r.code).toBe(0);
-    expect(fs.readFileSync(copy, 'utf8')).toBe('// my own version\n');
+    expect(fs.readFileSync(copy, 'utf8')).toBe(mine);
     expect(r.lines.join('\n')).toMatch(/differs from the sample.*kept/);
     expect(readConfig(configFile).hooks['before.merge']).toEqual([own, { cmd: ['node', '.ravenseat/hooks/diff-hygiene.mjs'], required: false }]);
   });
@@ -947,7 +948,7 @@ describe('direnv-allow, sqlite-test-clone, commitlint and bundle-size samples', 
     const git = (args: string[], cwd: string) => (calls.push([args, cwd]), 'Update stuff\nfeat: ok\n');
     const payload = (branch: string, base = 'main') => JSON.stringify({ projectRoot: '/p', baseBranch: base, task: { branch } });
     expect(Object.keys(CL.run({ input: payload('queue/A-1'), block: true, git }))).toEqual(['block']);
-    expect(calls).toEqual([[['log', '--no-color', '--format=%s', 'main..queue/A-1'], '/p']]);
+    expect(calls).toEqual([[['log', '--no-color', '--format=%h %s', 'main..queue/A-1'], '/p']]);
     expect(CL.run({ input: payload('--all'), block: true, git })).toEqual({ note: expect.stringMatching(/no usable branch/) });
     expect(CL.run({ input: payload('b', '-x'), block: true, git })).toHaveProperty('note');
     expect(calls).toHaveLength(1);

@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { cleanGitEnv, copyRepo, copyRepoWithOrigin, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
+import { cleanGitEnv, copyRepo, copyRepoWithWorktree } from '../../__tests__/fixtures/gitTemplate';
 import { cleanEnvNoGit } from '../../__tests__/helpers/runNode';
 import { seedQueue } from '../../__tests__/helpers/seedQueue';
 
@@ -26,7 +26,7 @@ const BRANCH = 'queue/T1';
 const RUN = 'T1-a1';
 const REF = `refs/ravenseat/machines/${RUN}`;
 const MB = 1024 * 1024;
-const LONG = 60_000;
+const LONG = 120_000; // many real git and node processes: the slowest test took 159 s on a busy PC, where the limit is doubled
 const SPEC = {
   files: { 'README.md': 'start\n', '.gitignore': 'local.txt\n' },
   extraBranch: { name: BRANCH, files: { 'task.txt': 'sent\n' }, message: 'the sent commit' },
@@ -398,6 +398,7 @@ describe('saveReport', () => {
 describe('two people and one list in a bare repo', () => {
   const CLI = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
   const TEAM = path.join(__dirname, '..', '..', '..', '..', 'plugin', 'docs', 'queue', 'hooks-examples', 'team', 'index.mjs');
+  const emptyRepo = (dir: string, url: string) => /* raw-git-init-ok: join takes only a repo without branches, and the template repos all have one */ git(dir, ['init', '-q', '--bare', '--template=', url]);
   const cliBefore = process.env.RAVENSEAT_CLI;
   afterAll(() => {
     if (cliBefore === undefined) delete process.env.RAVENSEAT_CLI;
@@ -410,7 +411,7 @@ describe('two people and one list in a bare repo', () => {
     const B = createRequire(import.meta.url)('../../../../plugin/scripts/orchestrator/lib/backup.js');
     const dir = tempDir();
     const url = path.join(dir, 'list.git');
-    copyRepoWithOrigin(path.join(dir, 'unused'), url, SPEC); // a bare repo that has a first commit, as when a host makes one with a README
+    emptyRepo(dir, url);
     copyRepo(path.join(dir, 'kari'), SPEC);
     copyRepo(path.join(dir, 'ola'), SPEC);
     const start = (name: string, words: string[]) => {
@@ -456,7 +457,7 @@ describe('two people and one list in a bare repo', () => {
   it('two starts on the same file at the same time: one stops, the other delivers, and the first can start', async () => {
     const dir = tempDir();
     const url = path.join(dir, 'list.git');
-    copyRepoWithOrigin(path.join(dir, 'unused'), url, SPEC);
+    emptyRepo(dir, url);
     type Row = { status: string; blocks?: { to?: string }[] };
     const people = ['kari', 'ola'].map((name) => {
       const [root, home, folder, task] = [path.join(dir, name), path.join(dir, `home-${name}`), path.join(dir, `queue-${name}`), `${name.toUpperCase()}-1`];
@@ -502,7 +503,7 @@ describe('two people and one list in a bare repo', () => {
   it('a shared folder: a file reaches the other clone, the change comes back, two sends at once both arrive, and leave deletes nothing', async () => {
     const dir = tempDir();
     const url = path.join(dir, 'list.git');
-    copyRepoWithOrigin(path.join(dir, 'unused'), url, SPEC);
+    emptyRepo(dir, url);
     const [kari, ola] = ['kari', 'ola'].map((name) => {
       const [root, home, folder] = [path.join(dir, name), path.join(dir, `home-${name}`), path.join(dir, `queue-${name}`)];
       copyRepo(root, SPEC);

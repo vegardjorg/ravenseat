@@ -89,14 +89,14 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 
 | Plugin | Event | What it does | Environment | `--block` |
 |---|---|---|---|---|
-| `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, `debugger`, focused tests (`.only(`) and `console.log` outside test files, as file:line | none | yes |
-| `migration-safety` | `before.merge` | names added lines that destroy data in SQL, Knex, Rails, Alembic and Django migrations, see [below](#what-the-local-checks-read) | none | yes |
+| `diff-hygiene` | `before.merge` | names added `DO NOT MERGE`, conflict marks, focused tests (`.only(`) and debug lines in JavaScript, Python, PHP and Ruby, as file:line, see [below](#what-the-local-checks-read) | `DIFF_HYGIENE_IGNORE` (optional) | yes |
+| `migration-safety` | `before.merge` | names added lines that destroy data in SQL, Knex, Rails, Alembic, Django and Laravel migrations, see [below](#what-the-local-checks-read) | none | yes |
 | `commitlint` | `before.merge` | names commit subjects on the branch that do not follow Conventional Commits | none | yes |
 | `bundle-size` | `before.merge` | says when the bundle, a file, a folder or a pattern, is over its size limit or has grown too much, see [below](#what-the-local-checks-read) | `BUNDLE_PATH`, `BUNDLE_MAX_KB`, `BUNDLE_MAX_GROWTH_PCT`, `BUNDLE_BUILD` (all optional) | yes |
 | `playwright-check` | `before.merge` | runs your project's own Playwright tests in the task's worktree and names the failed ones, see [below](#playwright-tests-before-the-merge) | `PLAYWRIGHT_CHECK_SEC`, `PLAYWRIGHT_CHECK_ENV` (both optional) | yes |
 | `page-shots` | `before.merge` | takes pictures of the pages you name before and after a task that changed UI files, see [below](#before-and-after-pictures) | `PAGE_SHOTS_PAGES`, `PAGE_SHOTS_START`, `PAGE_SHOTS_WIDTHS` (optional), `PAGE_SHOTS_FILES` (optional), `PAGE_SHOTS_SEC` (optional), `PAGE_SHOTS_ENV` (optional) | no |
 | `auto-approve-rules` | `before.merge` | approves small class K tasks that change only docs or tests. Needs the power `approve`, which you give when you turn it on | none | no |
-| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `graphql-codegen` or an `openapi` script, only when package.json or the lockfile shows that tool | none | no |
+| `bootstrap-codegen` | `worktree.created` | runs `prisma generate`, `graphql-codegen` and the scripts `openapi`, `codegen` and `generate`, only when package.json or the lockfile shows them, see [below](#code-in-a-new-worktree) | none | no |
 | `direnv-allow` | `worktree.created` | runs `direnv allow` in a new worktree with an `.envrc`, when direnv is installed | none | no |
 | `sqlite-test-clone` | `worktree.created` | copies a SQLite test database into the new worktree | `SQLITE_TEST_DB` | no |
 | `standup-note` | `after.merge` | adds each merged task's id and title to a daily Markdown note | `STANDUP_DIR` (optional) | no |
@@ -115,18 +115,33 @@ a default. What each one sends, how well it is tried and what its test does: [Be
 | `machines` | `machine.slept` | runs a task on another Mac, Linux or Windows machine of yours over SSH, and brings the work home, see [Tasks on another machine](../machines.md) | none | no |
 | `team` | `worktree.created`, `before.merge`, `after.push`, `task.status-changed` | one list of tasks for a small team, with who is responsible for each, in a private git repo you share. Each person keeps their own queue. New, and tried by few, see [Two or more people on one project](../team.md) and [A list for the team](#a-list-for-the-team) | none | no |
 | `fair-share` | `agent.*`, `gate.finished`, `task.status-changed` | one number of running tasks for all your projects on this PC, in equal parts, and what one does not use is lent to the others, see [Several projects on one PC](../fair-share.md) | none | no |
-| `task-type` | none | an example to copy: the task type `payments`, with a reviewer that looks only at sums, currency and rounding, see [Task types and reviewers](#task-types-and-reviewers) | none | no |
+| `task-type` | none | an example to copy: the task type `payments` for tasks with files in a `payments` or `billing` folder, with a reviewer that looks only at sums, currency and rounding, see [Task types and reviewers](#task-types-and-reviewers) | none | no |
 
 One with `--block` answers a note, and the merge goes on. Turned on with `--block`, it stops the merge instead. The note is one
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
 choice is the checkbox "Stop the step instead of only a note", before you turn the plugin on or while it is on.
 
+### Code in a new worktree
+
+`bootstrap-codegen` runs with your project's package manager and downloads no tool.
+
+- **Scripts.** It runs the first script with `openapi` in its name, and `codegen` and `generate`, when every command in it is a
+  generator from a short list (`GENERATORS` in the file), such as `orval`, `openapi-typescript` or `buf generate`. Any other script is
+  named in the note and not run, since it could change a database or files that other tasks use. Add a generator of your own to
+  the list in your copy.
+- **Prisma.** Worktrees share one `node_modules`, and Prisma writes its client there, so two tasks would overwrite each other's.
+  There `prisma generate` is not run, and the note says so. To get a client per worktree, give each generator in the schema an
+  `output` folder in the project.
+
 ### What the local checks read
 
+- `diff-hygiene` reads words, not code. A document that shows a conflict mark, or says `DO NOT MERGE` in an example, is a known
+  false hit: name the file or folder in `DIFF_HYGIENE_IGNORE`, with commas between, such as `docs/git.md,**/fixtures/**`. The note
+  says how many files were left out.
 - `migration-safety` looks at the lines a task adds in `.sql` files and in `migrations/`, `migration/`, `migrate/` and `alembic/`
   folders. It finds `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `ALTER TABLE ... DROP <column>` and `DELETE FROM` without `WHERE`; `dropTable`
   and `dropColumn` (Knex); `drop_table` and `remove_column` (Rails); `drop_table` and `drop_column` (Alembic); `DeleteModel` and
-  `RemoveField` (Django). `DROP CONSTRAINT` deletes no data and gives no alarm. The rollback part of a code migration (`down`,
+  `RemoveField` (Django); `dropIfExists`, `drop`, `dropColumn` and `renameColumn` (Laravel). `DROP CONSTRAINT` deletes no data and gives no alarm. The rollback part of a code migration (`down`,
   `downgrade`) is not read. A file git shows no text for is named as not checked, and that alone never stops a merge. It looks for
   words, so "nothing found" is no promise.
 - `bundle-size` measures the committed bundle, or else the one built in the task's worktree. It builds nothing unless you set `BUNDLE_BUILD`. With no built file
@@ -521,7 +536,7 @@ A test of these runs in the project's main folder, not in a new worktree.
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `bootstrap-codegen` | `prisma`, `graphql-codegen` or an `openapi` script in the project | writes the generated code. Downloads nothing itself | local | start a task and look at its start line. `test` generates the code in the main folder |
+| `bootstrap-codegen` | `prisma`, `graphql-codegen`, or a script `openapi`, `codegen` or `generate` in the project | writes the generated code. Downloads no tool. Does not run a script it does not know, or Prisma when worktrees [share its client](#code-in-a-new-worktree) | local | start a task and look at its start line. `test` generates the code in the main folder |
 | `direnv-allow` | direnv, and the same `.envrc` in the main folder | trusts that `.envrc` in the new worktree, so direnv runs it there | local | start a task. `test` allows the `.envrc` of the main folder |
 | `sqlite-test-clone` | the database file | copies it into the worktree. Never overwrites | local | start a task. `test` finds the file already there and copies nothing, or copies a database from outside the project into the main folder |
 
@@ -564,11 +579,11 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 | `team` | a small private git repo that all of you can push to, used for nothing else | **sends the shared tasks' titles, descriptions, links, status, and file, database and branch names** to that repo, with who is responsible and when. They stay in its history. If you share folders with the team, the text files in them are sent too | local, with a git repo on the same computer | `ravenseat team join <repo url> --name <your name>` says what the others will see before it sends anything. Then `ravenseat team status` |
 
 - Anyone in the team can add a task (`ravenseat team add "<title>"`) and set who is responsible (`ravenseat team assign <id> <name>`), until
-  someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own.
+  someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own. When the one who started a task has been silent for a day, anyone can do both.
 - A start that touches what a colleague has started is stopped, with who, which file and since when. `ravenseat team allow <id>` starts it
   anyway, see [Overlaps](../team.md#overlaps).
 - It uses your own git login and stores no key. It refuses a repo that GitHub or GitLab says is public, and the project's own remotes.
-- Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` shows that copy, with the time.
+- Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` gets the newest list first; without contact it shows that copy and its age.
 - Secrets with a known form are masked in the title and description of a task you add, and a link with a login or such a secret is refused.
   File paths outside the project are left out.
 - With no contact your own work goes on, and `team status` says what is wrong. A `team` command that did not get through says so: run it again.
@@ -987,7 +1002,7 @@ plugin's name, and so does Settings > Task types on the board, where they can be
 "reviewers": ["agents/money-reviewer.md"]
 ```
 
-The shipped example is `task-type`: copy its folder, `plugin/docs/queue/hooks-examples/task-type/`, and change it.
+The shipped example is `task-type`: copy its folder, `plugin/docs/queue/hooks-examples/task-type/`, and change it. Start with `match.paths`: it says which files give a task the type.
 
 - **Types** count while the plugin is on. Turned off or removed, its tasks run as their class. Your own type in `taskTypes` with the same
   name wins. When two plugins bring one name, the first plugin by name is used, and a line says so.

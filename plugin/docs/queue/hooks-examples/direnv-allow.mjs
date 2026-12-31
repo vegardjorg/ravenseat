@@ -1,4 +1,4 @@
-// direnv-allow: a sample user hook for worktree.created (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
+// direnv-allow 1.1.0: a sample user hook for worktree.created (ravenseat.hook.v1, plugin/docs/queue/user-hooks.md).
 //
 // Runs in the new worktree (its working folder). When the worktree has an .envrc and direnv is installed, it runs
 // `direnv allow .`, so the track's shell loads the same environment as your main checkout without a prompt.
@@ -36,19 +36,20 @@ const bytes = (f) => {
  */
 export function main({ input = '', cwd = process.cwd(), run = direnv, out = (l) => process.stdout.write(`${l}\n`) } = {}) {
   const note = (text) => out(JSON.stringify({ note: text }));
-  const here = bytes(path.join(cwd, '.envrc'));
-  if (!here) {
-    note('direnv-allow: no .envrc in the new worktree; nothing run');
-    return 0;
-  }
   let root = null;
   try {
     root = JSON.parse(input)?.projectRoot ?? null;
   } catch {
     root = null;
   }
-  // Only the .envrc you already run in your main checkout is allowed: one that differs waits for your own `direnv allow`.
   const theirs = typeof root === 'string' && root ? bytes(path.join(root, '.envrc')) : null;
+  const here = bytes(path.join(cwd, '.envrc'));
+  if (!here) {
+    const copy = 'but your main folder has one: when git ignores it, add ".envrc" to worktree.copyFiles in queue.config.json and it is copied';
+    note(`direnv-allow: no .envrc in the new worktree${theirs ? `, ${copy}` : ''}; nothing run`);
+    return 0;
+  }
+  // Only the .envrc you already run in your main checkout is allowed: one that differs waits for your own `direnv allow`.
   if (!theirs || !here.equals(theirs)) {
     note('direnv-allow: the .envrc differs from the main checkout (or that has none); nothing run');
     return 0;

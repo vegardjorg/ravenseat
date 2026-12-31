@@ -10,6 +10,8 @@
 
 Use one assistant for everything, or let Claude coordinate, Codex build and Antigravity review. Ravenseat schedules tasks, creates Git worktrees, runs your checks and merges changes locally. By default, you decide when to push.
 
+Working on a larger project? Take a look at [Full mode](#lite-or-full). It's included and free.
+
 **[Install Ravenseat](#quick-start)** · [How it works](#how-it-works) · [Model routing](#model-routing) · [Adversarial review](#automatic-adversarial-review) · [Token costs](#where-the-tokens-go)
 
 Free and open source (MIT) · No Ravenseat account, telemetry or paid tiers · Use your existing coding subscriptions
@@ -61,6 +63,38 @@ If a task needs your input, independent work can continue. Ask **“What's waiti
 ### What needs a model?
 
 Agents plan, write code and review changes. Local Node.js scripts handle task selection, Git operations and test runs. A ten-minute test can finish without the model spending tokens checking its progress.
+
+## Lite or Full?
+
+Both modes are free and included in the same installation. It's a project setting. Switch at any time without losing tasks, plans or history.
+
+**Lite is the default for a quick start.** If you're working on a larger repository, managing several features in parallel or want more control over verification, consider starting with Full.
+
+| Feature | Lite | Full |
+|---|:---:|:---:|
+| Persistent project and task state | ✓ | ✓ |
+| Parallel agents and isolated Git worktrees | ✓ | ✓ |
+| Automated checks and repair rounds | ✓ | ✓ |
+| Project plans, decisions and board | ✓ | ✓ |
+| Task risk classification and sizing | | ✓ |
+| Feature focus and value-based prioritisation | | ✓ |
+| Timeline and advanced project planning | | ✓ |
+| Specialised reviewers and helper agents | Limited | ✓ |
+| Stricter merge safeguards by default | | ✓ |
+
+Switch to Full in chat:
+
+> Switch this project to Full mode and walk me through the additional settings.
+
+Or from the terminal:
+
+```sh
+ravenseat mode full
+```
+
+Switch back with `ravenseat mode lite`. Your existing work stays intact.
+
+[Full mode explained](plugin/docs/full-mode.md) · [Configuration reference](plugin/docs/queue/configuration.md)
 
 ## Quick start
 
@@ -256,7 +290,7 @@ On the same project and model, **a turn in the earlier setup cost 2.4× as much 
 | Subagents · median context | 215k | 122k |
 | Subagents · cost per turn | $0.109 | $0.056 |
 
-*Claude Code with Opus 5.5, 2026, at API list prices. The later runs combined a smaller context window, longer subagent caching and lower reasoning effort.*
+*Claude Code with Opus 5.5, 2026, at API list prices. Caching and effort settings also changed in those weeks. Subagents at the same effort setting still became 50% cheaper per turn: [the comparison](plugin/docs/costs.md#the-same-effort-level-before-and-after).*
 
 Saving the work on disk let me keep the context window small on a large project. [Full measurements, including a separate 19-day comparison of cost per commit against regular Claude Code at 300k](plugin/docs/costs.md)
 
@@ -417,3 +451,16 @@ From a checkout of this repository, run `npm install` to install development dep
 ## License
 
 [MIT](LICENSE) · [Third-party notices](NOTICE) · Created by Vegard Cowie Jørgensen.
+
+## Why Ravenseat?
+
+In Norse mythology, Odin sat on his high seat, Hliðskjálf, from which he could see across all the worlds. His two ravens, Huginn and Muninn, Thought and Memory, flew out each day and returned with news of what they had seen.
+
+You sit in the seat. Your agents fly out, do the work and come back with the results.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/ravenseat-dark.svg">
+    <img src="assets/logo/ravenseat-light.svg" alt="Two ravens on a high seat" width="140">
+  </picture>
+</p>

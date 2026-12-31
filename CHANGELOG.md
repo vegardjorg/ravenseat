@@ -30,6 +30,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The check of an issue uses Claude Code's structured answer, so a judged issue no longer stays unchecked because of the form; a task from an issue gets files only when the check says the problem is real, and a title that changed while it was read is marked as changed.
 - A task whose merge waits on a "Merge it / Change it" question is merged automatically only after a clear yes; after "Change it" or any other answer it waits for a fix round with a new commit, or for "Merge it" as the answer.
 - `ravenseat cost` and `ravenseat schedule` answer much sooner on a large queue, with the same numbers.
+- The plugin `team` holds up when things go wrong. A colleague's wrong clock no longer turns off the overlap stop, started tasks come back after the shared list was set back, `team leave` works when the list is gone, `team join` refuses a repo that is used for something else, and `team status` gets the newest list first. When someone has been silent for a day, the others can drop or reassign what they had started. A task you start in your own queue now goes into the shared repo with its description as well as its title, with known secrets masked, and both stay in the repo's history.
 
 ### Added
 - Your agent tells you in the chat when a newer Ravenseat is out, at most every 12 hours until you update or hide the version, and the morning brief has a line about it. The check on GitHub is made every 12 hours, and a copy installed with `node scripts/install.mjs --user` now gets update steps that fit it.
@@ -75,6 +76,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - An edit, a cancel or a decline on the board shows at once with a "Saving …" mark and is saved in the background; a refused save puts the old value back, says why and keeps what you wrote.
 - The ntfy plugin pings your phone soon after each new question, not once an hour, and once when the queue is idle; without the text setting it still sends only counts
 - The page-shots plugin puts before and after side by side on one page, bundle-size adds up a folder or a pattern and builds both sides when you set `BUNDLE_BUILD`, playwright-check gives the first line of each error and saves the report, and notify-sound says when it played nothing.
+- The small plugins say more. `jira-sync` and `linear-sync` give the service's own reason for a refusal, `diff-hygiene` finds conflict marks and debug lines in Python, PHP and Ruby and leaves out the paths in `DIFF_HYGIENE_IGNORE`, `migration-safety` reads Laravel, `commitlint --block` names the commits, `bootstrap-codegen` also runs `codegen` and `generate` scripts, runs a script (`openapi` too) only when it is made of generators it knows, and no longer lets two tasks overwrite each other's Prisma client, and the example task type picks a task by its paths.
 
 ### Hardened
 - When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).
