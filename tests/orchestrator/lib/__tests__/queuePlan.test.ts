@@ -1,7 +1,7 @@
 // =============================================================
 // queuePlan.test.ts: the plan register (lib/queuePlan.js): validation (project exists, sources exist, drop requires a reason),
 // the limits for the agent on priority, the priority rules as data, derived maturity, filtering and fetching, merging,
-// changelog and undo, the document checks, plus `queue.mjs plan …` against a copy in a temporary folder (never the real
+// changelog and undo, plus `queue.mjs plan …` against a copy in a temporary folder (never the real
 // queue or the real register). See docs/plan-register.md.
 // =============================================================
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
@@ -678,6 +678,58 @@ describe('queue.mjs plan …: against a copy in a temporary folder', () => {
     expect(readReg().entries[1]).toMatchObject({ size: 'M', remark: 'note' });
   });
 
+  it('saved documents and legal fields are the same after other plan commands and undo; plan doc only says it is gone', () => {
+    const legal = {
+      affects: ['Privacy rules'],
+      points: [{ id: 'J-1', question: 'Is an assessment needed?', status: 'open', blocks: 'prod' }],
+    };
+    const documents = [
+      {
+        id: 'DOC-TERMS',
+        title: 'Terms',
+        group: 'customerAgreements',
+        audience: 'customer',
+        status: 'approved',
+        last_revised: '2025-01-01',
+        revision_every: '12 mo',
+        planEntries: ['PL-EXPORT-1'],
+        problems: [{ text: 'Mentions an old vendor', severity: 'high' }],
+      },
+    ];
+    expect(run(['plan', 'new', '--file', file('new.json', [entry('PL-EXPORT-1'), entry('PL-EXPORT-2')])]).error).toBe('');
+    // The register as an older version left it: a document list, and legal points on a plan.
+    const old = readReg() as Reg & { documents?: unknown };
+    old.documents = documents;
+    old.entries[0].legal = legal;
+    file('plans.json', old);
+    const kept = () => {
+      const r = readReg() as Reg & { documents?: unknown };
+      expect(r.documents).toEqual(documents);
+      expect(r.entries.find((p) => p.id === 'PL-EXPORT-1')?.legal).toEqual(legal);
+    };
+
+    expect(run(['plan', 'edit', 'PL-EXPORT-1', '--field', 'size=M']).code).toBe(0);
+    kept();
+    expect(run(['plan', 'edit', 'PL-EXPORT-2', '--field', 'remark=note']).code).toBe(0);
+    kept();
+    expect(run(['plan', 'undo']).code).toBe(0);
+    kept();
+
+    const before = readFileSync(join(folder, 'plans.json'), 'utf8');
+    for (const args of [['plan', 'doc'], ['plan', 'doc', 'show']]) {
+      const gone = run(args);
+      expect(gone.code).toBe(1);
+      expect(`${gone.out}${gone.error}`.trim()).toBe(
+        'ravenseat plan doc is gone. The saved data is still in plans.json, untouched.',
+      );
+    }
+    // Nothing shows the documents or the legal points any more.
+    const shown = `${run(['plan', 'get', 'PL-EXPORT-1']).out}${run(['plan', 'check']).out}`;
+    expect(shown).toContain('PL-EXPORT-1');
+    expect(shown).not.toMatch(/DOC-TERMS|J-1\b/);
+    expect(readFileSync(join(folder, 'plans.json'), 'utf8')).toBe(before);
+  });
+
   it('validation gives exit 1 and writes nothing; --dry writes nothing', () => {
     const r = run([
       'plan',
@@ -880,7 +932,7 @@ type CheckAnswer = {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const P2 = require('../../../../plugin/scripts/orchestrator/lib/queuePlan') as {
   MODULES: { oid: string; title: string }[];
-  PROJECT_MODULE_SUGGESTION: Record<string, string>;
+  projectModuleSuggestion: () => Record<string, string>;
   modulePlan: (
     queue: object,
     o?: { link?: boolean },
@@ -972,8 +1024,8 @@ describe('queuePlan: modules from the configuration', () => {
       'Example',
       'No fixed module',
     ]);
-    expect(P2.PROJECT_MODULE_SUGGESTION.notes).toBe('without-module');
-    expect(P2.PROJECT_MODULE_SUGGESTION.setup).toBe('example');
+    expect(P2.projectModuleSuggestion().notes).toBe('without-module');
+    expect(P2.projectModuleSuggestion().setup).toBe('example');
     const queue = {
       areas: { alpha: { title: 'Alpha-area' } },
       projects: {
@@ -1660,446 +1712,3 @@ describe('queue.mjs plan active', () => {
   });
 });
 
-// ---- The consistency checks for Documents and agreements ----------------------------------------------
-type DocFindings = { doc: string | null; check: string; severity: string; text: string };
-type DocReg = Reg & { documents: Record<string, unknown>[] };
-type Vendor = { id: string; name?: string; word?: string[]; documents?: unknown[] };
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const K = require('../../../../plugin/scripts/orchestrator/lib/queuePlan') as {
-  DOC_CHECKS: string[];
-  vendorsInText: (
-    t: string,
-    o?: { onlyTable?: boolean; vendors?: Vendor[] },
-  ) => string[];
-  sectionInText: (t: string, heading: RegExp) => string | null;
-  checkVendors: (reg: object, queue: object, ctx: object) => DocFindings[];
-  checkRevisions: (reg: object, o?: { now?: Date }) => DocFindings[];
-  assessWebAnswer: (doc: object, pub: object, answer: object) => DocFindings[];
-  webAddresses: (reg: object) => { doc: { id: string }; pub: { url: string } }[];
-  docConsistency: (reg: object, queue: object, ctx?: object) => { findings: DocFindings[]; ran: string[] };
-  syncConsistency: (
-    reg: object,
-    findings: DocFindings[],
-    ran: string[],
-    ctx?: object,
-  ) => { error: string[]; warnings: string[]; changed: string[] };
-  validateDoc: (d: object, ctx?: object) => { error: string[]; warnings: string[] };
-  check: (reg: object, queue: object, ctx?: object) => { count: number; doc_consistency?: DocFindings[] };
-  emptyRegister: (now?: string) => DocReg;
-};
-
-// The vendor list in the tests (in a project it lives in queue.config.json under documents.vendors). The names are
-// made up.
-const VENDORS: Vendor[] = [
-  { id: 'northstock', name: 'Northstock', documents: ['DOC-VENDOR'] },
-  { id: 'postman', name: 'Postman', documents: ['DOC-VENDOR'] },
-  { id: 'pigeon', name: 'Pigeon', documents: ['DOC-VENDOR'] },
-  { id: 'speechbox', name: 'Speechbox', documents: ['DOC-VENDOR'] },
-  {
-    id: 'invoice',
-    name: 'Invoicer',
-    documents: [
-      {
-        doc: 'DOC-DECLARATION',
-        section: '^Who we share with',
-        where: 'DOC-DECLARATION (Who we share with)',
-      },
-    ],
-  },
-];
-const SWITCHES = [{ out: 'postman', in: 'pigeon', planEntry: 'PL-SWAP-1' }];
-
-describe('queuePlan: vendors, revision and web', () => {
-  const UL = [
-    '| Vendor | Service |',
-    '|---|---|',
-    '| **Northstock Ltd** | Database |',
-    '| **Postman Inc.** | Email, mentions Speechbox in the text |',
-  ].join('\n');
-  const MANIFEST = 'NORTHSTOCK_URL, POSTMAN_API_KEY, PIGEON_API_KEY and INVOICER_TOKEN';
-  const PRIVACY = [
-    '### What data we process',
-    'Invoicing via Invoicer.',
-    '### Who we share with',
-    'Northstock (storage).',
-    '### Your rights',
-  ].join('\n');
-  const regWith = (documents: object[], entries: object[] = []) => ({ documents, entries });
-  const ul = {
-    id: 'DOC-VENDOR',
-    status: 'draft',
-    source: 'ul.md',
-    group: 'privacy',
-    audience: 'customer',
-  };
-  const pv = {
-    id: 'DOC-DECLARATION',
-    status: 'draft',
-    source: 'pv.md',
-    group: 'privacy',
-    audience: 'public',
-  };
-  const agreement = {
-    id: 'DOC-AGREEMENT',
-    status: 'draft',
-    source: 'agreement.md',
-    group: 'customerAgreements',
-    audience: 'customer',
-  };
-  const internal = { ...agreement, id: 'DOC-INTERNAL', group: 'governance', audience: 'internal' };
-  const run = (
-    texts: Record<string, string>,
-    documents: object[] = [ul, pv, agreement, internal],
-    extra: object = {},
-  ) =>
-    K.checkVendors(regWith(documents), {}, {
-      readDoc: (s: string) => texts[s] ?? null,
-      vendors: VENDORS,
-      secretsManifest: 'docs/secrets-manifest.md',
-      vendorSwitches: SWITCHES,
-      ...extra,
-    });
-
-  it('vendorsInText only looks at the first cell in table mode, and a word inside another word does not count', () => {
-    const o = { vendors: VENDORS };
-    expect(K.vendorsInText(UL, { ...o, onlyTable: true }).sort()).toEqual([
-      'northstock',
-      'postman',
-    ]);
-    expect(K.vendorsInText('POSTMAN_API_KEY and postmanship', o)).toEqual(['postman']);
-    // Without a list in the configuration there are no vendors
-    expect(K.vendorsInText(UL)).toEqual([]);
-  });
-
-  it('sectionInText gives the text under the heading up to the next one at the same level, otherwise null', () => {
-    expect(K.sectionInText(PRIVACY, /^Who we share with/)).toBe('Northstock (storage).');
-    expect(K.sectionInText('# A\n## B\ntext\n### C\nunder\n## D', /^B$/)).toBe(
-      'text\n### C\nunder',
-    );
-    expect(K.sectionInText(PRIVACY, /^Does not exist/)).toBeNull();
-  });
-
-  it('reports a vendor in the manifest missing from the document, one in the document not in use, and the switch', () => {
-    const findings = run({
-      'docs/secrets-manifest.md': MANIFEST,
-      'ul.md': UL,
-      'pv.md': PRIVACY,
-      'agreement.md': 'Email is sent via Postman.',
-    });
-    // Pigeon is in the manifest, but not in the list: high finding
-    expect(findings).toContainEqual(
-      expect.objectContaining({
-        doc: 'DOC-VENDOR',
-        check: 'vendor',
-        severity: 'high',
-        text: expect.stringContaining('Pigeon is in use'),
-      }),
-    );
-    // Speechbox is in the list, but not in the manifest: low finding (still in use?)
-    expect(findings).toContainEqual(
-      expect.objectContaining({
-        doc: 'DOC-VENDOR',
-        severity: 'low',
-        text: expect.stringContaining('Speechbox is in DOC-VENDOR'),
-      }),
-    );
-    // Invoicer is only under the wrong heading in the declaration: high finding
-    expect(findings).toContainEqual(
-      expect.objectContaining({
-        doc: 'DOC-DECLARATION',
-        severity: 'high',
-        text: expect.stringContaining('DOC-DECLARATION (Who we share with)'),
-      }),
-    );
-    // Postman is on its way out; the planEntry does not exist, so the switch is planned (medium)
-    expect(findings).toContainEqual(
-      expect.objectContaining({
-        doc: 'DOC-AGREEMENT',
-        severity: 'medium',
-        text: expect.stringContaining('Mentions Postman; to be replaced by Pigeon (PL-SWAP-1, planned)'),
-      }),
-    );
-    // Postman does not count as missing anywhere, and internal documents are not checked for switches
-    expect(findings.some((f) => /^Postman is in use/.test(f.text))).toBe(false);
-    expect(findings.some((f) => f.doc === 'DOC-INTERNAL')).toBe(false);
-  });
-
-  it('is silent when everything is correct', () => {
-    const ulCorrect = `${UL}\n| **Pigeon** | Email |`.replace(
-      '| **Postman Inc.** | Email, mentions Speechbox in the text |',
-      '| **Postman Inc.** | Email |',
-    );
-    const privacyCorrect = PRIVACY.replace('Northstock (storage).', 'Northstock (storage) and Invoicer.');
-    const findings = run(
-      { 'docs/secrets-manifest.md': MANIFEST, 'ul.md': ulCorrect, 'pv.md': privacyCorrect },
-      [ul, pv],
-      { vendorSwitches: [] },
-    );
-    expect(findings).toEqual([]);
-  });
-
-  it('without a manifest all in the list count as in use; a document that is missing or cannot be read gives a medium finding', () => {
-    const withoutManifest = run({ 'ul.md': UL, 'pv.md': PRIVACY }, [ul, pv], {
-      secretsManifest: null,
-      vendorSwitches: [],
-    });
-    expect(withoutManifest.map((f) => f.text.split(' ')[0]).sort()).toEqual([
-      'Invoicer',
-      'Pigeon',
-    ]);
-    expect(withoutManifest.some((f) => f.severity === 'low')).toBe(false);
-
-    const withoutDoc = run({ 'ul.md': UL }, [ul], { secretsManifest: null, vendorSwitches: [] });
-    expect(withoutDoc).toContainEqual(
-      expect.objectContaining({
-        doc: null,
-        severity: 'medium',
-        text: expect.stringContaining('DOC-DECLARATION is not in the document register'),
-      }),
-    );
-    const withoutSource = run({ 'ul.md': UL }, [ul, pv], {
-      secretsManifest: null,
-      vendorSwitches: [],
-    });
-    expect(withoutSource).toContainEqual(
-      expect.objectContaining({
-        doc: 'DOC-DECLARATION',
-        severity: 'medium',
-        text: expect.stringContaining('pv.md'),
-      }),
-    );
-    // A manifest that does not exist gives a low finding without a document
-    const gone = run({ 'ul.md': UL, 'pv.md': PRIVACY }, [ul, pv], { vendorSwitches: [] });
-    expect(gone).toContainEqual(
-      expect.objectContaining({ doc: null, severity: 'low', text: expect.stringContaining('Could not find') }),
-    );
-  });
-
-  it('overdue revisions and the web check', () => {
-    const d = {
-      id: 'DOC-X',
-      status: 'draft',
-      last_revised: '2025-01-01',
-      revision_every: '12 mo',
-    };
-    expect(K.checkRevisions(regWith([d]), { now: new Date('2026-10-15T10:00:00Z') })).toEqual([
-      expect.objectContaining({ doc: 'DOC-X', check: 'revision' }),
-    ]);
-    const doc = { id: 'DOC-P', audience: 'public', group: 'privacy' };
-    const pub = { where: 'webPage', url: 'https://example.no/p', version: '1.2' };
-    expect(K.assessWebAnswer(doc, pub, { status: 200, text: 'Version 1.2 (current)' })).toEqual(
-      [],
-    );
-    expect(K.assessWebAnswer(doc, pub, { status: 200, text: 'Version 1.21' })[0].text).toContain(
-      'does not show version 1.2',
-    );
-    expect(K.assessWebAnswer(doc, pub, { status: 404, text: '' })[0]).toMatchObject({
-      severity: 'high',
-    });
-    expect(K.assessWebAnswer(doc, pub, { error: 'timeout' })[0].text).toContain('does not respond');
-    const reg = regWith([
-      { ...doc, status: 'draft', published: [pub, { where: 'admin', path: 'x' }] },
-    ]);
-    expect(K.webAddresses(reg).map((x) => x.pub.url)).toEqual(['https://example.no/p']);
-  });
-});
-
-describe('queuePlan: docConsistency, sync to problems, modules and plan check', () => {
-  const NOW = '2026-10-15T10:00:00.000Z';
-  const fresh = (field: Record<string, unknown>) => ({
-    group: 'privacy',
-    audience: 'internal',
-    status: 'draft',
-    title: 'Title',
-    created: NOW,
-    ...field,
-  });
-
-  it('validateDoc accepts known modules and rejects unknown ones', () => {
-    expect(K.validateDoc(fresh({ id: 'DOC-ASSESSMENT', modules: ['alpha', 'beta'] })).error).toEqual([]);
-    expect(K.validateDoc(fresh({ id: 'DOC-ASSESSMENT', modules: ['junk'] })).error.join()).toContain(
-      'unknown module junk',
-    );
-    expect(K.validateDoc(fresh({ id: 'DOC-ASSESSMENT', modules: 'alpha' })).error.join()).toContain(
-      'modules must be a list',
-    );
-  });
-
-  it('syncConsistency only replaces the problems from the checks that ran, and does not touch others', () => {
-    const reg = K.emptyRegister(NOW);
-    reg.documents = [
-      fresh({
-        id: 'DOC-A',
-        problems: [
-          { text: 'Written by the owner', severity: 'low' },
-          { text: 'Old findings', severity: 'medium', source: 'check:vendor' },
-          { text: 'Web findings', severity: 'medium', source: 'check:web' },
-        ],
-      }),
-      fresh({ id: 'DOC-B' }),
-    ];
-    const findings: DocFindings[] = [
-      { doc: 'DOC-A', check: 'vendor', severity: 'high', text: 'New findings' },
-      { doc: 'DOC-B', check: 'revision', severity: 'medium', text: 'Overdue' },
-      { doc: null, check: 'vendor', severity: 'low', text: 'No document' },
-    ];
-    const s = K.syncConsistency(reg, findings, ['vendor', 'revision'], { now: NOW });
-    expect(s.error).toEqual([]);
-    expect(s.changed).toEqual(['DOC-A']);
-    expect(reg.documents[0].problems).toEqual([
-      { text: 'Written by the owner', severity: 'low' },
-      { text: 'Web findings', severity: 'medium', source: 'check:web' },
-      { text: 'New findings', severity: 'high', source: 'check:vendor' },
-    ]);
-    // Revisions are never recorded as a problem
-    expect(reg.documents[1].problems).toBeUndefined();
-    // The same findings once more: nothing is changed
-    expect(K.syncConsistency(reg, findings, ['vendor'], { now: NOW }).changed).toEqual([]);
-  });
-
-  it('docConsistency is empty without documents, the vendor check only runs with a list, and plan check counts the findings', () => {
-    expect(K.DOC_CHECKS).toEqual(['vendor', 'revision', 'web']);
-    const empty = K.emptyRegister(NOW);
-    expect(K.docConsistency(empty, {})).toEqual({ findings: [], ran: [] });
-    expect(K.check(empty, {}, { now: new Date(NOW) }).doc_consistency).toBeUndefined();
-    const reg = K.emptyRegister(NOW);
-    reg.documents = [fresh({ id: 'DOC-X', last_revised: '2025-01-01', revision_every: '12 mo' })];
-    // Without a vendor list in the configuration only the revision check runs
-    const r = K.docConsistency(reg, {}, { now: new Date(NOW), readDoc: () => null });
-    expect(r.ran).toEqual(['revision']);
-    const withList = K.docConsistency(reg, {}, {
-      now: new Date(NOW),
-      readDoc: () => null,
-      vendors: VENDORS,
-      secretsManifest: null,
-    });
-    expect(withList.ran).toEqual(['vendor', 'revision']);
-    const s = K.check(reg, {}, { now: new Date(NOW) });
-    expect(s.doc_consistency).toHaveLength(1);
-    expect(s.count).toBeGreaterThanOrEqual(1);
-  });
-});
-
-describe('queue.mjs plan doc check, against a copy in a temporary folder', () => {
-  const QUEUE_MJS = join(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator', 'queue.mjs');
-  let folder: string;
-  let root: string;
-  const run = (args: string[]) => {
-    try {
-      const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], {
-        env: {
-          ...process.env,
-          QUEUE_FOLDER: folder,
-          QUEUE_GIT: folder,
-          QUEUE_TIME_LOG: join(folder, 'times.jsonl'),
-          QUEUE_PLAN_SOURCE_ROOT: root,
-          // A configuration of its own with the vendor list, the manifest and the switch.
-          QUEUE_CONFIG: join(folder, 'queue.config.json'),
-        },
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      return { code: 0, out, error: '' };
-    } catch (e) {
-      const x = e as { status: number; stdout: string; stderr: string };
-      return { code: x.status, out: x.stdout ?? '', error: x.stderr ?? '' };
-    }
-  };
-  const readReg = () => JSON.parse(readFileSync(join(folder, 'plans.json'), 'utf8')) as DocReg;
-
-  beforeEach(() => {
-    folder = mkdtempSync(join(tmpdir(), 'queue-plan-doc-'));
-    root = join(folder, 'root');
-    mkdirSync(join(root, 'docs'), { recursive: true });
-    writeFileSync(
-      join(folder, 'queue.config.json'),
-      JSON.stringify({
-        modules: [{ oid: 'alpha', title: 'Alpha' }],
-        documents: {
-          vendors: VENDORS.slice(0, 3),
-          secretsManifest: 'docs/secrets-manifest.md',
-          vendorSwitches: SWITCHES,
-        },
-      }),
-    );
-    writeFileSync(join(root, 'docs', 'secrets-manifest.md'), 'NORTHSTOCK and PIGEON_API_KEY\n');
-    writeFileSync(
-      join(root, 'docs', 'vendors.md'),
-      '| **Northstock** | db |\n| **Postman** | email |\n',
-    );
-    writeFileSync(join(root, 'docs', 'agreement.md'), 'Email is sent via Postman.\n');
-    writeFileSync(
-      join(folder, 'queue.json'),
-      JSON.stringify({
-        tasks: [],
-        projects: PROJECTS,
-        areas: AREAS,
-        question: {},
-        resolved: [],
-      }),
-    );
-    const doc = [
-      {
-        group: 'privacy',
-        status: 'draft',
-        id: 'DOC-VENDOR',
-        title: 'Vendors',
-        audience: 'internal',
-        source: 'docs/vendors.md',
-      },
-      {
-        group: 'customerAgreements',
-        status: 'draft',
-        id: 'DOC-AGREEMENT',
-        title: 'Customer agreement',
-        audience: 'customer',
-        source: 'docs/agreement.md',
-      },
-    ];
-    writeFileSync(join(folder, 'doc.json'), JSON.stringify(doc));
-    expect(run(['plan', 'doc', 'new', '--file', join(folder, 'doc.json')]).code).toBe(0);
-  });
-  afterEach(() => rmSync(folder, { recursive: true, force: true }));
-
-  it('shows the findings, writes them as problems with --write, and undo removes them', () => {
-    const show = run(['plan', 'doc', 'check', '--json']);
-    expect(show.code).toBe(0);
-    const v = JSON.parse(show.out) as { ran: string[]; findings: DocFindings[] };
-    expect(v.ran).toEqual(['vendor', 'revision']);
-    expect(v.findings).toContainEqual(
-      expect.objectContaining({
-        doc: 'DOC-VENDOR',
-        check: 'vendor',
-        severity: 'high',
-        text: expect.stringContaining('Pigeon is in use'),
-      }),
-    );
-    expect(v.findings).toContainEqual(
-      expect.objectContaining({
-        doc: 'DOC-AGREEMENT',
-        severity: 'medium',
-        text: expect.stringContaining('Mentions Postman'),
-      }),
-    );
-    // Without --write nothing is changed
-    expect(readReg().documents.every((d) => !d.problems)).toBe(true);
-
-    const dry = run(['plan', 'doc', 'check', '--write', '--dry']);
-    expect(dry.out).toContain('Preview (nothing written)');
-    expect(readReg().documents.every((d) => !d.problems)).toBe(true);
-
-    const write = run(['plan', 'doc', 'check', '--write']);
-    expect(write.code).toBe(0);
-    expect(write.out).toContain('Problems updated in 2 document(s)');
-    const vendorList = readReg().documents.find((d) => d.id === 'DOC-VENDOR') as {
-      problems: { source: string }[];
-    };
-    expect(vendorList.problems[0].source).toBe('check:vendor');
-
-    // plan check shows them in a section of their own
-    expect(run(['plan', 'check']).out).toContain('Documents and agreements');
-
-    expect(run(['plan', 'undo']).code).toBe(0);
-    expect(readReg().documents.every((d) => !d.problems)).toBe(true);
-  });
-});

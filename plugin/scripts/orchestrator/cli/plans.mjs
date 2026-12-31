@@ -2,7 +2,7 @@
 // cli/plans.mjs: the plan command: the plan register (plans.json), see docs/plan-register.md.
 //
 // planCommand dispatches the plan sub-commands (show, get, new, edit, prioritize, prioritize-many, combine, drop,
-// verify, undo, capture, inbox, propose, accept, decline, merge, rules, check, modules, backup, active, doc, shape,
+// verify, undo, capture, inbox, propose, accept, decline, merge, rules, check, modules, backup, active, shape,
 // checkpoint, postcheck, challenge and cleanup); the rules are in lib/queuePlan.js (the plan gate in lib/planGate.js,
 // lib/checkpoint.js, lib/planPostCheck.js, lib/devilsAdvocate.js and lib/planCleanup.js).
 //
@@ -10,7 +10,7 @@
 // dispatch on the command word) plus the modules in cli/. The code was moved as it was: same output, exit codes and files.
 //
 // Used by: queue.mjs (dispatch).
-// Tested in: lib/__tests__/queuePlan.test.ts, queuePlanDoc.test.ts, queuePlanMap.test.ts, queuePlanWork.test.ts, queueFeatures.test.ts, planCleanup.test.ts.
+// Tested in: lib/__tests__/queuePlan.test.ts, queuePlanMap.test.ts, queuePlanWork.test.ts, queueFeatures.test.ts, planCleanup.test.ts.
 // =============================================================
 
 import fs from 'node:fs';
@@ -23,7 +23,6 @@ import {
   editPlans, existsSource, forFlag, planAnswer, planDiffLines, planError, planFieldAliases, planRole, planRow, readDoc, SOURCE_ROOT,
 } from './planShared.mjs';
 import { planActive, planBackup, planCheck, planModules } from './planCheck.mjs';
-import { planDoc } from './planDoc.mjs';
 import { planAccept, planCapture, planDecline, planInbox, planMerge, planPropose } from './planInbox.mjs';
 import { decisionIds } from './catalog.mjs';
 import { readTimeLog } from './tracks.mjs';
@@ -375,7 +374,6 @@ function planGet(sortKey) {
       console.log(
         `  verified ${p.verified.date} by ${p.verified.by}${p.verified.commit ? ` (${p.verified.commit})` : ''}: ${p.verified.findings}`,
       );
-    if (p.legal) console.log(`  legal: ${cut(JSON.stringify(p.legal), WIDTH - 12)}`);
   }
 }
 
@@ -680,7 +678,7 @@ function planSubcommand() {
   } else if (under === 'backup') {
     planBackup();
   } else if (under === 'doc') {
-    planDoc(json);
+    die('ravenseat plan doc is gone. The saved data is still in plans.json, untouched.');
   } else if (under === 'shape') {
     planShape(json);
   } else if (under === 'checkpoint') {
@@ -693,7 +691,7 @@ function planSubcommand() {
     planCleanup(json);
   } else {
     die(
-      'Use: ravenseat plan <show|get|new|edit|prioritize|prioritize-many|combine|verify|undo|capture|inbox|propose|accept|decline|merge|active|rules|check|areas|backup|doc|shape|checkpoint|postcheck|challenge|cleanup> ...  (see the top of the file)',
+      'Use: ravenseat plan <show|get|new|edit|prioritize|prioritize-many|combine|verify|undo|capture|inbox|propose|accept|decline|merge|active|rules|check|areas|backup|shape|checkpoint|postcheck|challenge|cleanup> ...  (see the top of the file)',
       under ? 1 : 0,
     );
   }

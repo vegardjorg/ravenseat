@@ -3,7 +3,7 @@
 Look up a board action here to see what it changes, who it is recorded as, and the `ravenseat` command or Claude Code
 skill that does the same. The board is optional: you can run the queue without it.
 
-One action has no command yet: the lawyer package draft ([Gaps](#gaps)). The tables cover the actions that have been
+The tables cover the actions that have been
 mapped; [Not in the tables](#not-in-the-tables) names the rest that is known. For how the board looks and works, see
 [the board](board.md). For every command, see [everyday commands](queue/commands.md). Reads (state, statistics, plans,
 documents, the cloud bundles, the plan check) are left out: `ravenseat show`, `ravenseat state`, `ravenseat cost`,
@@ -106,7 +106,6 @@ machine with your rights: see [plugins](queue/plugins.md) before you add one.
 
 - **Local view choices.** Theme, mascot bubbles and the remembered tab and view are in the browser's own storage, per
   viewer. Nothing in the queue changes, so there is no command.
-- **A file the board writes.** The lawyer package draft, see [Gaps](#gaps).
 - **Actions with a command, not mapped row by row yet:**
   - In Decisions: **Seen** (`ravenseat decide --seen`), approving protected files (`ravenseat edit <id> --add-files`),
     **Turn off** and **Apply approved** in away mode (`ravenseat away off|apply`), and GitHub issues
@@ -120,10 +119,3 @@ machine with your rights: see [plugins](queue/plugins.md) before you add one.
   - In Checks: a review of the base branch now (`ravenseat xreview now`).
   - The seen mark (`ravenseat since --mark`), hiding an update (`ravenseat update dismiss`) and recording a setup
     (`ravenseat setup --record`).
-
-## Gaps
-
-- **Lawyer package draft** (`/api/lawyerPackage`, Plans, Legal surface): the board writes the file directly; there is
-  no `ravenseat plan lawyer-package` yet. It writes only a draft file in the project and changes no queue state, so it was
-  left for its own task: a `ravenseat` command that wraps `queuePlan.lawyerPackage` with the same dry run and `replace`
-  rule, which the board would then call.

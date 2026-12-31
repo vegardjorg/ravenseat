@@ -58,9 +58,6 @@ const VIEW_FEATURE = { plan: 'focus', cloud: 'cloud', statistics: 'statistics' }
 // The names in the gear's "Modules" section (a key the board does not know shows as itself).
 const FEATURE_LABEL = {
   plans: 'Plans',
-  'plans.legal': 'Plans: Legal',
-  'plans.launch': 'Plans: Launch',
-  'plans.documents': 'Plans: Documents and agreements',
   focus: 'Focus tab',
   statistics: 'Statistics tab',
   plugins: 'Plugins tab',

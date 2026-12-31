@@ -9,7 +9,7 @@
 //
 // A row:
 //   key            the path inside the file `store` names: "push.mode" in queue.config.json, "limits.maxConcurrent" or
-//                  "guidance" in queue.json. A key under features keeps its dot ("features.plans.legal").
+//                  "guidance" in queue.json. A key under features keeps its dot ("features.<module>.<part>").
 //   category       one of CATEGORIES (the seventeen groups, each with its basic settings first, the advanced ones under)
 //   level          'basic' | 'advanced' (advanced shows the visible label LABELS.advanced, folded in its category)
 //   modes          ['lite', 'full'] or ['full'] (full only: lite hides it behind one line, LABELS.fullOnly)

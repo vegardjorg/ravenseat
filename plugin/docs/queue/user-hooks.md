@@ -123,7 +123,8 @@ the plugin that replaces it. For a plain webhook, for example to Teams, write a 
 
 ### Linear and Jira issues
 
-`linear-sync` and `jira-sync` keep one issue per task. The links are in `.ravenseat/hooks/linear-sync.json` and
+The plugins [`linear` and `jira`](plugins.md#issues-from-your-tasks) make an issue per task. The older samples `linear-sync` and
+`jira-sync` no longer ship, but a copy you have turned on goes on working. For such a copy: its links are in `.ravenseat/hooks/linear-sync.json` and
 `jira-sync.json`, and one run at a time uses the file, so tasks added at the same time all keep their link.
 
 - **The service is down.** The note in `hooks.log` says which task waits. The create, the move or the comment is done at the

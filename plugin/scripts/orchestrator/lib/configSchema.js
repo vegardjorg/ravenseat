@@ -130,7 +130,7 @@ function objectNode(description, closed = false) {
   return n;
 }
 
-/** A dotted key as path segments; a module part keeps its dot under features ("features.plans.legal"), as in FEATURES. */
+/** A dotted key as path segments; a module part keeps its dot under features ("features.<module>.<part>"), as in FEATURES. */
 function segsOf(key) {
   return key.startsWith('features.') ? ['features', key.slice('features.'.length)] : key.split('.');
 }

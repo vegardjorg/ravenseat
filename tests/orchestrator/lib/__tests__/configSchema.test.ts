@@ -45,7 +45,12 @@ describe('configSchema: built from the registry and the defaults', () => {
     }
     expect(at('baseBranch')).toMatchObject({ type: 'string', default: QC.STANDARD.baseBranch });
     expect(at('gates.quick')).toMatchObject({ type: 'array', default: [] });
-    expect(at('features.plans.legal')).toMatchObject({ type: 'boolean', default: false });
+    expect(at('features.cloud')).toMatchObject({ type: 'boolean', default: false });
+    // A retired setting is known (an old file gives no error), with no type and a note that it is ignored.
+    for (const key of ['features.plans.documents', 'features.plans.legal', 'features.plans.launch']) {
+      expect(at(key)?.type, key).toBeUndefined();
+      expect(at(key)?.deprecationMessage, key).toContain('Retired: ignored');
+    }
     expect(schema.$schema).toBe('http://json-schema.org/draft-07/schema#');
     expect(schema.additionalProperties).toBe(false);
     expect(schema.patternProperties).toEqual({ '^[_$]': {} });

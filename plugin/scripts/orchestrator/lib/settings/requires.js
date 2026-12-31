@@ -84,10 +84,6 @@ const REQUIRES = Object.freeze({
   'scopeNotes.driftGapShare': ['scopeNotes.driftGap'],
   // lib/catalogChecks.js: checks off tries no rule, so there is nothing to stop on.
   'catalog.checkStop': ['catalog.checks'],
-  // lib/queueConfig.js features: a part is off while its parent is off.
-  'features.plans.legal': ['features.plans'],
-  'features.plans.launch': ['features.plans'],
-  'features.plans.documents': ['features.plans'],
   // lib/loadSlots.js: adaptive off keeps every slot open, so the scaling numbers are not read.
   'loadGuard.minSlots': ['loadGuard.adaptive'],
   'loadGuard.allSlotsFreeMemoryPct': ['loadGuard.adaptive'],
