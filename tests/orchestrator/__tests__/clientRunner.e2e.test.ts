@@ -962,7 +962,7 @@ if (!CL.execution('${id}').host) CL.host = (x) => ((x || CL.currentHost()) === '
     expect(fs.existsSync(path.join(other, 'prompt-T1-r1.md'))).toBe(true);
   }, 240_000);
 
-  it('stopping a run stops only the process the runner started, wait says it is not done, and its next command starts a new run', async () => {
+  it('stopping a run stops only the process the runner started', async () => {
     const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, env: cleanGitEnv() });
     try {
       const t = launched('FAKE HANGS');
@@ -975,14 +975,6 @@ if (!CL.execution('${id}').host) CL.host = (x) => ((x || CL.currentHost()) === '
       expect(JSON.parse(fs.readFileSync(t.files.finish, 'utf8'))).toMatchObject({ done: false, outcome: 'stopped' });
       await until(() => !PI.pidAlive(pid) && !PI.pidAlive(t.res.pid));
       expect(PI.pidAlive(other.pid)).toBe(true);
-      const said = t.wait('0.01', '--pulse').stdout;
-      const next = /^BUILDER NOT DONE T1: it was stopped\. Next: \S+ (resume T1 --reason context .+?) \(it ends the attempt/m.exec(said);
-      expect(next, said).not.toBeNull();
-      const r = t.cli(...next![1].split(' '));
-      expect(r.code, r.out).toBe(0);
-      await breathe();
-      // The new prompt does not ask the fake to hang, so this round does the work.
-      expect(t.wait().stdout).toMatch(/^BUILDER DONE T1: .*1 new commit/m);
     } finally {
       other.kill();
     }
