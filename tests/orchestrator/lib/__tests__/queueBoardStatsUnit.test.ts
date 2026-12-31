@@ -1151,6 +1151,10 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
       expect(calls).toEqual(['decisions']);
     });
 
+    it('only the item that fires', () => {
+      expect(all(S.attentionStrip(withTop({ growing: true })), (x) => x.tag === 'li')).toHaveLength(1);
+    });
+
     it('a line whose section is not on the page keeps its text but has no link', () => {
       const d = withTop({ growing: true, quota: { ...data().sections.top.quota, pace_pct: 130, warn: true } });
       // Only the cost section is drawn: the Flow line has no button, the Quota line opens Cost and tokens.

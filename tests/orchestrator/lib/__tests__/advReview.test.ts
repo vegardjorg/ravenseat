@@ -1443,6 +1443,14 @@ describe('XREVIEW-DEFAULT-1: a chosen agent is never replaced', () => {
     return { w, r: AR.start(w.deps, { by: 'command', agents: agents(own), from: C(0) }) };
   };
 
+  it('a leader that is named is started, for Codex and for Antigravity', () => {
+    for (const host of ['codex', 'antigravity']) {
+      const { w, r } = start(host, { agents: [host] }, [host]);
+      expect(r).toMatchObject({ ok: true });
+      expect(w.launched).toEqual([`AR-1 ${host}`]);
+    }
+  });
+
   it('a choice that cannot run starts nothing, says which client is missing and names one that is there, if any', () => {
     const said = (host: string, own: object, there: string[]) => {
       const { w, r } = start(host, own, there);
