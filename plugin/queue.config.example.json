@@ -125,7 +125,6 @@
   "documentFolders": ["docs"],
   "indexFile": "docs/INDEX.md",
   "priorityRules": null,
-  "documents": { "vendors": [], "secretsManifest": null, "vendorSwitches": [] },
   "readGuard": { "agentTypes": [], "autoLoaded": [], "largeFiles": [], "maxLines": 300, "blockLines": 2000, "outline": true },
   "_protectedPaths": "Replacing or emptying this list never frees the floor: the queue config, .claude/, git hooks, CLAUDE*.md and the queue scripts. Merge guard: paths a track may only change when its task owns them (owned_files/shared_patch); otherwise merge-track stops with exit 4 (--allow-guard overrides). \"folder/\", \"dir/file\", a bare file name (any folder) or a glob with * or ? (without a slash: the file name in any folder). The default list in queueConfig.js also holds the test, lint and type configs (vitest.config.*, tsconfig*.json, pytest.ini, pyproject.toml, Cargo.toml, Makefile ...). Leave the field out for the default list; a list here REPLACES it (copy the entries you keep); [] leaves only that floor. To change the defaults without copying them, use { \"add\": [...], \"remove\": [...] }: add extends them, remove takes paths out (never the floor; doctor names each removed path, and removing one is a weakened guard that needs --i-understand --by owner).",
   "_testWeakening": "receive warns (never stops) about deleted test files, test files moved out of the test paths and added skip/focus markers in test files (.skip(, .only(, xit(, @pytest.mark.skip, #[ignore], t.Skip(, @Disabled ...): one WARN line and a Test weakening section in 00-package.md. testPaths: more test file globs; markers: more regular expressions.",
@@ -165,12 +164,9 @@
   "board": { "port": 2000, "title": "Queue board" },
   "_updates": "check: look for a newer ravenseat on GitHub at most once per 12 hours (a plain GET, nothing about you is sent). The board shows a banner, ravenseat show, doctor and the morning brief one line, and your agent tells you in the chat at most every 12 hours; show only reads the cache. false turns it off (so does the old name board.updateCheck false); it never stops any work.",
   "updates": { "check": true },
-  "_features": "Modules that can be switched off or on. cloud and follow also answer \"off\" in the CLI; plans.* only hide parts of the board (the CLI plan register always works). Unknown keys are ignored.",
+  "_features": "Modules that can be switched off or on. cloud and follow also answer \"off\" in the CLI; plans only hides the room on the board (the CLI plan register always works). Unknown keys are ignored.",
   "features": {
     "plans": true,
-    "plans.legal": false,
-    "plans.launch": false,
-    "plans.documents": false,
     "statistics": true,
     "cloud": false,
     "follow": false
