@@ -92,8 +92,9 @@ describe('another live orchestrator', () => {
 
   it('is named in place of "start the queue"', () => {
     const r = ask(withMarker({ session: 'orchestrator', session_id: 'other', updated: minAgo(5) }));
-    expect(r.user).toBe("Ravenseat: 1 ready, 0 running. Another session ran the queue 5 min ago: go on there, or say 'take over the queue' here if it is closed.");
+    expect(r.user).toBe("Ravenseat: 1 ready, 0 running. Another session ran the queue 5 min ago: go on there, or say 'take over the queue' here if it is closed. This window can still add tasks, answer questions, plan, or do one task itself.");
     expect(r.claude).toContain('Another session ran the queue 5 min ago');
+    for (const way of ['/ravenseat:add-to-queue', 'ravenseat resolve', '/ravenseat:plans', '/ravenseat:pick']) expect(r.claude).toContain(way);
     expect(r.user).not.toContain('start the queue');
   });
 

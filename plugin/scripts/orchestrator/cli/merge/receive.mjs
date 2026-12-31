@@ -69,6 +69,7 @@ const SUMMARY_KEEP = [
   /^REPORT DELIVERY: /,
   // RESUME-NAMES-1: the start lines follow in the same block; this line says which of them not to use (lib/cutOff.js).
   /^ALREADY REPORTED \S+: /,
+  /^ALREADY PRINTED \S+: /, // alreadyPrintedLine
 ];
 
 /** At most this many copied lines (a long dispatch list stays readable; the frame says how many were left out). */
@@ -223,6 +224,22 @@ export function askedInReport(queue, o, asked) {
   const older = [...listed.matched].filter((q) => !mine.includes(q) && !(queue.resolved ?? []).includes(q));
   const left = Math.max(0, (Number(asked.count) || 0) - mine.length);
   return { registered: [...mine, ...older], unfilled: Math.max(left - older.length, Math.min(left, listed.unnamed)) };
+}
+
+/**
+ * The line for a receive again on the same commit and review round with the same reviewers, else null: their start lines
+ * were printed before, so a second set is not paid for. The rule is reviewRecord's own (it keeps review_at only then).
+ * @param {object} o the task as it was before this receive
+ * @param {{ tip: string, mergeBase: string|null, reviewers: string[], now?: number }} x
+ */
+export function alreadyPrintedLine(o, { tip, mergeBase, reviewers, now = Date.now() }) {
+  const record = require('./lib/deltaReview.js').reviewRecord({ tip, mergeBase, now: new Date(now).toISOString(), reviewers, prev: o });
+  const at = Date.parse(o?.review_at ?? '');
+  if (!tip || !record || !Number.isFinite(at) || record.review_at !== o.review_at) return null;
+  return (
+    `ALREADY PRINTED ${o.id}: the reviewers of this commit and round were printed ${L.ageText(Math.max(0, now - at))} ago, maybe in another chat. ` +
+    'Look whether they run or have reported first, and start only the ones that are missing.'
+  );
 }
 
 /** For tests: forget the tap of this process (the CLI never calls it). */
@@ -1624,6 +1641,8 @@ export function receivePackage({
   // RESUME-NAMES-1: the same commit and round again: who has reported, so only the rest is started. Read after the package
   // folder was made anew (a report file it held no longer counts). A reading that fails says nothing: every reviewer starts.
   if (result?.status !== 'PARTIAL') {
+    const printed = alreadyPrintedLine(o0, { tip: reviewTip, mergeBase: reviewBase, reviewers });
+    if (printed) console.log(printed);
     try {
       const reported = require('./lib/cutOff.js').alreadyReportedLine(o0, { tip: reviewTip, mergeBase: reviewBase, reviewers, reports: () => reviewReportsFor(o0) });
       if (reported) console.log(reported);

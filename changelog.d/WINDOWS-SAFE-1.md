@@ -1,0 +1,1 @@
+Changed: with several chat windows open, an extra one says what it can do, a chat that takes over the queue names the one it took it from, a second answer to a question shows the first and replaces it in the mission, and reviewers or agents printed before are named as such.

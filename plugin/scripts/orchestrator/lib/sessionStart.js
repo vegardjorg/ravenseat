@@ -81,7 +81,10 @@ function countsText(f) {
 /** What the user can say next. */
 function nextText(f) {
   if (f.otherMin !== null)
-    return `Another session ran the queue ${f.otherMin} min ago: go on there, or say 'take over the queue' here if it is closed.`;
+    return (
+      `Another session ran the queue ${f.otherMin} min ago: go on there, or say 'take over the queue' here if it is closed. ` +
+      'This window can still add tasks, answer questions, plan, or do one task itself.'
+    );
   if (isEmpty(f)) return "Say 'add one task to the queue' and describe it.";
   if ((f.ready || f.running) && !f.markerUnread) return "Say 'start the queue'.";
   return f.onYou ? "Say 'what is waiting on me'." : "Say 'what's in the queue'.";
@@ -101,7 +104,13 @@ function claudeLines(f, { cli = 'ravenseat', skill = '/ravenseat:queue', importe
     `Rules the owner saved for the queue, if any: ${cli} handover show`,
   ];
   if (f.markerUnread) lines.push('orchestrator.json could not be read, so another session may run the queue: check it before you start or take over.');
-  if (f.otherMin !== null) lines.push(`Another session ran the queue ${f.otherMin} min ago: ask before you take over from it.`);
+  if (f.otherMin !== null) {
+    const named = (name) => skill.replace(/queue$/, name); // the skills of the same install: /ravenseat:pick or /pick
+    lines.push(
+      `Another session ran the queue ${f.otherMin} min ago: ask before you take over from it. Without taking over, this window can, when the user asks, ` +
+        `add tasks (${named('add-to-queue')}), record answers to questions (${cli} resolve), plan (${named('plans')}), or do one task itself (${named('pick')}).`,
+    );
+  }
   if (!imported)
     lines.push(`CLAUDE.md, .claude/CLAUDE.md and CLAUDE.local.md do not import CLAUDE.queue.md, so the queue rules are not loaded. Tell the user; the fix: ${cli} setup --claude-md`);
   return lines.slice(0, MAX_LINES);

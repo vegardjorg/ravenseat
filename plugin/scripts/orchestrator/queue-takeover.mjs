@@ -325,7 +325,8 @@ const unknownLines = unknown
   .map((x) => `UNKNOWN ${x.id}: ${x.client} keeps no transcript to read, so whether attempt ${x.attempt}'s agent still runs is not known; look in ${x.client} or for its report`);
 const goneLines = gone.map((x) => require('./lib/logic/attempt.js').goneLine(x.id, x, CLI_WORD, age));
 // Under 15 min since the last change, and an orchestrator has checked in within its 2 hours or a task is running: another
-// orchestrator is probably alive. Two at once give double starts and double merges, so the skill stops then and asks the owner. Without
+// orchestrator is probably alive. The queue lock keeps two from starting or merging a task twice, but a message can be shown in
+// the wrong chat, a question can get two answers and reviewers can be paid for twice, so the skill stops then and asks the owner. Without
 // either one, the change was setup or someone adding tasks, as on the first run in a new project.
 const possibleLive =
   queueChangedMs != null &&
