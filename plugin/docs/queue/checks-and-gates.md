@@ -455,14 +455,18 @@ Tests tend to grow faster than the code they cover, one task at a time. So a tas
 
     the larger of 100 and half of its new code lines, plus 40 for each fix round the queue has recorded
 
+A fix round that this limit started itself gives no 40, so a task sent back for its size has to get smaller.
+
 - **Counted as tests:** test files (`*.test.ts`, `test_*.py`, `*_test.go` ...) and every text file under a test folder, so
-  test data too. Removed test lines give room back.
+  test data too, also under `__fixtures__`, `__mocks__`, `testdata` and `cypress`. Removed test lines give room back.
+- A test file with a code ending counts also when git calls it binary (a NUL byte, UTF-16). Any other test file with a NUL
+  byte in it (an image) is not counted, and the review package names it.
 - **Counted as code:** new lines in code files. A line whose text was also removed in the same change is moved, not new.
 - **Counted as neither:** lock files, snapshots a tool wrote, docs, the changelog, and data files outside the test folders.
 - A blank line counts as nothing, and a long line counts once per started 120 characters.
 
 Only the task's own changes count, also after the base branch was merged into it. The precheck and `receive` make the same
-count; merge never does. `testWeakening.room` decides what happens over the limit: `"warn"` (the default) prints one
+count, `receive` also for a PARTIAL delivery; merge never does. `testWeakening.room` decides what happens over the limit: `"warn"` (the default) prints one
 message, `"stop"` makes the precheck red and lets `receive` send the task back in a fix round, `"off"` counts nothing. The
 message says how much room there is, names the three largest new tests, and lists the ways out: join cases into one table,
 drop a case nobody asked for, or remove an old test that covers the same.

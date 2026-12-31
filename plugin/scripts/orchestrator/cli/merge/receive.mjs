@@ -61,7 +61,7 @@ const SUMMARY_KEEP = [
   /^Parts of \S+ done: /,
   /^UNFOLDED: part /,
   /^E2E-GROWTH: /,
-  /^WARN test size: /, // lib/testRoom.js message
+  /^(?:WARN test|Test) size: /, // lib/testRoom.js message and NOT_CHECKED
   // FRIC-RECEIVE-1: a raised ratchet baseline stops the merge until the owner's yes (baselineRaiseLine).
   /^RATCHET BASELINE: /,
   /^REVIEWER BLOCKED: /, // queueHelpers.js blockedReviewerLine
@@ -1058,16 +1058,17 @@ export function baselineRaiseLine(id, { tip, base, changedNames, cwd = GIT_ROOT,
 }
 
 /**
- * The test size of the delivery (lib/testRoom.js), or null: the setting is off, the delivery is unfinished or a report, or
- * the diff could not be read (said in one line, never a stop). Over the room with the setting on stop: no reviewer is
- * listed, the task gets the same record as a red done command, and a fix round starts (this never returns then).
+ * The test size of the delivery (lib/testRoom.js), or null: the setting is off, the delivery is a report, or the diff could
+ * not be read (said in one line, never a stop). Over the room with the setting on stop: no reviewer is listed, the task
+ * gets the same record as a red done command, and a fix round starts (this never returns then). A PARTIAL delivery is
+ * counted as any other: it can be merged, and merge never counts.
  */
 function testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, recordAttempt, gateCheck, doneCheck, pin, reportOnly }) {
   const TR = require('./lib/testRoom.js');
   const setup = CONFIG.testWeakening;
-  const mode = result?.status === 'PARTIAL' || reportOnly ? 'off' : TR.modeOf(setup);
+  const mode = reportOnly ? 'off' : TR.modeOf(setup);
   if (mode === 'off') return null;
-  const room = TR.fromDiff(gitLarge(['diff', ...TR.DIFF_ARGS, scope]), { fixRounds: DC.fixRoundsUsed(o0), testPaths: setup?.testPaths });
+  const room = TR.fromDiff(gitLarge(['diff', ...TR.DIFF_ARGS, scope]), { fixRounds: TR.roundsOf(o0),testPaths: setup?.testPaths });
   if (!room) console.log(TR.NOT_CHECKED);
   if (!room?.over) return room;
   const tail = TR.message(room, { stop: mode === 'stop' });
@@ -1091,7 +1092,8 @@ function testRoomOf({ id, o0, gi, scratch, scope, folder, trackFound, result, re
     require('./lib/logic/pick.js').markReceived(o);
     if (gateCheck.record) o.gate_check = gateCheck.record;
     if (doneCheck) o.done_check = doneCheck.record;
-    o.test_room = TR.record(room, { at: now, tip: pin?.tip });
+    if (result?.status === 'PARTIAL') o.delivered_partial = true; // as receiveRecord keeps it, which this stop never reaches
+    o.test_room = TR.record(room, { at: now, tip: pin?.tip, task: o, stopped: true });
     // The report has been read: the fix round's report is the next new delivery.
     if (trackFound.report) {
       o.report_received = trackFound.report.mtimeMs;

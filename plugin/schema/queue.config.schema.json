@@ -3512,7 +3512,7 @@
           "type": "array"
         },
         "room": {
-          "description": "Limit on new test lines per task. A task may add test lines up to half of its new code lines (100 are always fine), plus 40 for each fix round. Warn: one message in the precheck and at receive. Stop: the precheck is red and receive sends the task back. Off: not counted.",
+          "description": "Limit on new test lines per task. A task may add test lines up to half of its new code lines (100 are always fine), plus 40 for each fix round this limit did not start. Warn: one message in the precheck and at receive. Stop: the precheck is red and receive sends the task back. Off: not counted.",
           "default": "warn",
           "enum": [
             "off",

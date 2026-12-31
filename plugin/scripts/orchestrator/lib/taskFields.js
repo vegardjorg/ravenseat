@@ -117,7 +117,7 @@ const QUEUE_OWNED = Object.freeze({
       'area',
       // It takes the task out of the review limit and the automatic merges, so only the delivery writes it (PR-FLOW-1).
       'pr',
-      // A measurement of the delivery: only receive writes it. The limit never reads it.
+      // A measurement of the delivery: only receive writes it. The limit reads its `stops`, which can only lower the room.
       'test_room',
     ].map((f) => [f, 'command']),
   ),

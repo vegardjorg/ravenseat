@@ -19,6 +19,8 @@ describe('testRoom', () => {
     ['each recorded fix round gives 40', [patch('src/a.ts', many(300))], 2, 230, 0],
     ['moved code gives no room', [patch('src/a.ts', many(300)), patch('src/b.ts', [], many(300).map((l) => `  ${l}`))], 0, 100, 0],
     ['fixtures under a test folder count, any file type', [patch('tests/fixtures/a.json', many(7)), patch('pkg/__tests__/b.txt', many(5))], 0, 100, 12],
+    ['test data folders outside a test folder count', ['src/__fixtures__/a.ts', '__mocks__/b.ts', 'pkg/testdata/c.go', 'cypress/d.ts'].map((f) => patch(f, many(3))), 0, 100, 12],
+    ['NUL bytes hide no code file, an image is left out', [patch('src/a.test.ts', many(9).map((l) => [...l].join('\0'))), patch('tests/a.png', ['\0x', 'y'])], 0, 100, 9],
     ['a long line counts once per started 120 characters', [patch('src/a.test.ts', ['x'.repeat(120), 'x'.repeat(241)])], 0, 100, 4],
     ['deleted tests give room back', [patch('src/a.test.ts', many(50)), patch('src/b.test.ts', [], many(80))], 0, 100, -30],
     ['lock files, snapshots, docs and data count on neither side', ['tests/x/yarn.lock', 'src/__snapshots__/a.snap', 'CHANGELOG.md', 'docs/a.md', 'data.json'].map((f) => patch(f, many(400))), 0, 100, 0],
@@ -29,12 +31,13 @@ describe('testRoom', () => {
   it('the message fits in 8 lines and names the three largest new cases or files; a deleted title is listed, a moved one is not', () => {
     const block = (name: string, n: number) => [`it('${name}', () => {`, ...many(n, name), '});'];
     const added = [...block('small', 2), ...block('big', 60), ...block('mid', 40), ...block('third', 20)];
-    const diff = [patch('src/a.test.ts', added, ["  it('gone', () => {", "it('small', () => {"]), patch('tests/data.json', many(50))];
+    const diff = [patch('src/a.test.ts', added, ["  it('gone', () => {", "it('small', () => {"]), patch('tests/data.json', many(50)), patch('tests/a.png', ['\0'])];
     const r = TR.fromDiff(diff.join('\n'));
     const lines: string[] = TR.message(r, { stop: true });
     expect(lines.length).toBeLessThanOrEqual(8);
     expect(lines.filter((l) => l.startsWith('  - ')).map((l) => /'(\w+)'|data/.exec(l)?.slice().filter(Boolean).pop())).toEqual(['big', 'data', 'mid']);
     expect(r.deleted).toEqual([{ path: 'src/a.test.ts', name: 'gone' }]);
+    expect(TR.packageSection(r)).toContain('Not counted, binary test files: `tests/a.png`.');
   });
 });
 
@@ -60,6 +63,7 @@ describe('the precheck', () => {
     ['warn: one warning, not red', 'warn', {}, 0, /WARN test size: .*130 .*room for 100/],
     ['off: silent', 'off', {}, 0, null],
     ['a fix round in the queue gives 40', 'stop', { task: () => fixed }, 0, null],
+    ['a round the stop started gives nothing, the next one 40', 'stop', { task: () => ({ resumed: [{ reason: 'fix' }, { reason: 'fix' }], test_room: { stops: [0] } }) }, 0, null],
     ['a branch with no task: silent', 'stop', { task: () => null }, 0, null],
     ['a diff that cannot be read: said, no stop', 'stop', { text: null }, 0, /test size: not checked/i],
     ['a queue that cannot be read: said, no stop', 'stop', { task: () => { throw new Error('x'); } }, 0, /test size: not checked/i],

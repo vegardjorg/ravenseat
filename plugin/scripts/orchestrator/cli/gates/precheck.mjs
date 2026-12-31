@@ -106,15 +106,14 @@ export function testRoomCheck(ch, { cwd, K, readTask = taskOnBranch }) {
   if (!task) return null;
   const fresh = own.fresh.flatMap((p) => {
     try {
-      const text = fs.readFileSync(path.join(cwd, p), 'utf8');
-      return text.includes('\0') ? [] : [{ path: p, text }];
+      return [{ path: p, text: fs.readFileSync(path.join(cwd, p), 'utf8') }];
     } catch {
       return []; // error-ignored: a new file that is gone or no plain file has no lines; receive counts what is committed
     }
   });
   const r = TR.fromDiff(own.text, {
     fresh,
-    fixRounds: require('../../lib/doneCheck.js').fixRoundsUsed(task),
+    fixRounds: TR.roundsOf(task),
     testPaths: K.testWeakening?.testPaths,
   });
   if (!r) return { stop: false, lines: [TR.NOT_CHECKED] };

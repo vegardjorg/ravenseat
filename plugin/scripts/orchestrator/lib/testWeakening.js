@@ -101,10 +101,13 @@ function isTestFile(p, extra = []) {
   return (extra ?? []).some((g) => globMatch(g, s));
 }
 
+/** Folders for test data and doubles, which often stand outside a test folder. */
+const TEST_DATA_DIRS = ['__fixtures__', '__mocks__', 'testdata', 'cypress'];
+
 /** Any text that belongs to the tests: a test file, or whatever lies under a test folder (a fixture .json or .txt too). */
 function isTestText(p, extra = []) {
   const dirs = norm(p).toLowerCase().split('/').slice(0, -1);
-  return isTestFile(p, extra) || dirs.some((d) => TEST_DIRS.includes(d));
+  return isTestFile(p, extra) || dirs.some((d) => TEST_DIRS.includes(d) || TEST_DATA_DIRS.includes(d));
 }
 
 /** Is a marker searched for in this file?Test files, and every .rs file (Rust unit tests live inline in src/). */

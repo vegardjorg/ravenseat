@@ -245,8 +245,9 @@ export function receiveRecord({
     // The decision signals of this delivery replace the last ones ("Decided for you" reads them).
     if (signalRecord) o.decision_signals = signalRecord;
     else delete o.decision_signals;
-    // The test size of this delivery (lib/testRoom.js). Not checked: no field, which reads as unknown and never as 0.
-    if (testRoom) o.test_room = require('./lib/testRoom.js').record(testRoom, { at: new Date().toISOString(), tip: pin?.tip ?? reviewTip });
+    // The test size of this delivery (lib/testRoom.js). Not checked: no numbers, which reads as unknown and never as 0.
+    const size = require('./lib/testRoom.js').record(testRoom, { at: new Date().toISOString(), tip: pin?.tip ?? reviewTip, task: o });
+    if (size) o.test_room = size;
     else delete o.test_room;
     // This delivery's door and blast radius replace the last ones, the reviewers' calls with them (a new round is
     // reviewed again; merge records the reviewers' lines).

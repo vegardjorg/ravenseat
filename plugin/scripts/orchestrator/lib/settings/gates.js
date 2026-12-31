@@ -290,7 +290,7 @@ const ROWS = Object.freeze([
   // Friction: on warn (the default) one message, nothing stops, 0 tokens. On stop a delivery over the room costs a fix
   // round. The size of the room is fixed in lib/testRoom.js and is no setting: a number here would only grow.
   row('testWeakening.room', 'tests', 'choice', 'Limit on new test lines per task',
-    'A task may add test lines up to half of its new code lines (100 are always fine), plus 40 for each fix round. Warn: ' +
+    'A task may add test lines up to half of its new code lines (100 are always fine), plus 40 for each fix round this limit did not start. Warn: ' +
     'one message in the precheck and at receive. Stop: the precheck is red and receive sends the task back. Off: not counted.', {
       choices: ['off', 'warn', 'stop'],
       weakens: rankWeakens(['stop', 'warn', 'off']),
