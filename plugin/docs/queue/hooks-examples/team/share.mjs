@@ -412,11 +412,11 @@ export async function openShare({ root, home = os.homedir(), git = core('backup.
   /**
    * What the checks (check.mjs) remember on this computer. Never sent. fn changes it while no other process can; without fn it
    * is only read. All but `seen` go by the task's id in this queue: ids (its shared id), stops, allowed, late, lines, sent (the
-   * record of one that is started here), lost (the shared id of one that was started here and is not mine any more). proposed:
-   * { shared id: local id }.
+   * record of one that is started here), lost (the shared id of one that was started here and is not mine any more), before (the
+   * times its record had before my starts). proposed: { shared id: local id }.
    */
   function memory(fn) {
-    const get = () => ({ ids: {}, stops: {}, allowed: {}, late: {}, lines: {}, sent: {}, lost: {}, proposed: {}, seen: {}, ...readJson('memory.json') });
+    const get = () => ({ ids: {}, stops: {}, allowed: {}, late: {}, lines: {}, sent: {}, lost: {}, before: {}, proposed: {}, seen: {}, ...readJson('memory.json') });
     if (!fn) return get();
     const L = core('queueLock.js');
     const got = L.acquire(`${dir}.memory.lock`);

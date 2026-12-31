@@ -28,8 +28,10 @@ const sharedIdOf = (localId) => (/^TEAM-[a-z0-9]{8}$/.test(localId) ? `t-${local
  * Since when a person has shown no sign of life, if that is over a day, or null. A person's file is written every 8 hours, so
  * what counts is how long this computer has seen the same time there, by its own clock: the other clock may be wrong. So at
  * first sight nobody is away. person undefined: started a task and is not among the people, which is no news either.
+ * One whose file is of a newer version is never away, since their time cannot be read here.
  */
 export function awaySince(person, seen, now) {
+  if (person?.state === 'newer') return null;
   const at = Date.parse(seen && seen.updatedAt === (person?.updatedAt ?? null) ? seen.at : '');
   return Number.isFinite(at) && now - at > DAY_MS ? seen.at : null;
 }
@@ -140,7 +142,12 @@ export async function start(c, localId, { late = null } = {}) {
           if (old && (isEnded(old) || rows.some((x) => x.own))) return AGAIN;
           const { branch, files, db, shared } = facts;
           const mine = old ?? share.draft(textOf(facts, localId));
-          if (!stop) return take(share.me(), { localId, branch, files, db, shared }, iso(c))(mine);
+          if (!stop) {
+            const next = take(share.me(), { localId, branch, files, db, shared }, iso(c))(mine);
+            // Noted before the send, which may be cut off: so notMine() knows the list as it was before this start.
+            if (next?.startedBy && old?.since) share.memory((x) => (x.before[localId] = [...new Set([...(x.before[localId] ?? []), old.since])].slice(-20)));
+            return next;
+          }
           const next = waiting(c, mine, stop);
           return next === old ? null : { ...next, localId, branch, files, db, shared };
         },
@@ -249,12 +256,11 @@ function whyLate(c, t, m) {
 }
 
 /**
- * The tasks started here that the list does not have as started by me. send: gone, or as they were before my start, since the
- * list was set back or begun anew. They are sent again as they last were. lost: a colleague changed them while I was away, or
- * has them now, so they stay as they are: { local id: shared id }. A start is known by its time, which stays in the record
- * when a colleague changes who is responsible.
+ * The tasks started here that the list does not have as started by me. send: gone, or with a time from before my start, so the
+ * list was set back: again as they last were. lost: { local id: shared id }, any other change is a colleague's and stays. A
+ * record's time is that of its last start, whoever made it. One whose start never arrived is in neither: the late check has it.
  */
-function notMine(c, list, sent) {
+function notMine(c, list, { sent, before }) {
   const me = c.share.me();
   const [send, lost] = [[], {}];
   for (const [id, localId] of Object.entries(c.share.here())) {
@@ -264,9 +270,10 @@ function notMine(c, list, sent) {
     if (facts && isEnded(facts)) continue;
     const was = sent[localId];
     const open = t?.status === 'open' && (t.responsible === null || t.responsible === me);
-    if (!t || (was && open && t.since !== was.since)) {
+    const back = !!t && (before[localId] ?? []).includes(t.since);
+    if (!t || (open && back)) {
       if (was) send.push(updated(was, facts));
-    } else if (!open || t.localId !== localId) lost[localId] = id; // else I parked it myself, in a look that was cut off
+    } else if (back ? was : !open || t.localId !== localId) lost[localId] = id; // else I parked it myself, in a look that was cut off
   }
   return { send, lost };
 }
@@ -297,7 +304,7 @@ export async function look(c) {
       return { ...f, title, description };
     },
     (list) => {
-      const { send, lost } = notMine(c, list, m.sent);
+      const { send, lost } = notMine(c, list, m);
       // Noted before the task leaves here.json: else a look that is cut off in between would take it for one that was never told.
       if (Object.keys(lost).length) share.memory((x) => Object.assign(x.lost, lost));
       return [...send, ...Object.entries(facts).flatMap(([localId, f]) => {
@@ -326,7 +333,7 @@ export async function look(c) {
       return r ? [[localId, r]] : [];
     }));
     for (const [id, { ended, stop, unread }] of Object.entries(found)) {
-      if (ended) for (const k of ['ids', 'stops', 'allowed', 'lost']) delete x[k][id];
+      if (ended) for (const k of ['ids', 'stops', 'allowed', 'lost', 'before']) delete x[k][id];
       else if (!unread && x.stops[id] && x.stops[id].at === m.stops[id]?.at) Object.assign(x.stops[id], stop ? stopNote(c, stop) : {}, { free: !stop });
     }
     for (const id of Object.keys(x.lines)) if (!mine.has(id)) delete x.lines[id];

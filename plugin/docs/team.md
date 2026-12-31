@@ -97,8 +97,8 @@ copied too, since a page in this frame cannot open one. A link that is too long 
 - **An issue in GitHub or Linear** goes in as the `--link`. The list is then what you two do now, and the issue keeps the discussion.
 - **A started task keeps its responsible person.** The page says who has it. Talk to them, or see [When someone is away](#when-someone-is-away).
 - **You both set the responsible person at the same time:** one of you is first. The page shows who it became after the next exchange.
-- **A task you start in your own queue** comes on the list by itself, with you as responsible. A new title or description there
-  reaches the list within about 5 minutes.
+- **A task you start in your own queue** comes on the list by itself, with its title and description and you as responsible. A
+  new title or description there reaches the list within about 5 minutes.
 - **A task you are given** comes into your queue once, as a proposal with the id `TEAM-...`. If you say no to it, it stays on the shared list:
   give it to someone else with `ravenseat team assign`.
 - **A started task is yours on the list** until its pull request is merged, or its commit is on the shared main. It is let go at once when you
@@ -110,6 +110,7 @@ copied too, since a page in this frame cannot open one. A link that is too long 
 A person who has shown no sign of life for a day no longer holds what they started. Your own computer measures the day, from when it first saw
 their last sign of life, so a clock that is wrong on theirs does not matter. Then anyone in the team can use `ravenseat team assign` or
 `ravenseat team drop` on a task they have started, and the answer says who was away and since when.
+The choice is yours, so it is refused from a task's own worktree. Someone with a newer version of the list than yours never counts as away.
 
 When they are back, `ravenseat team status` tells them that the task is not theirs any more. Nothing takes it back by itself. If they go on with it
 anyway, `ravenseat team allow <id>` tells the team so.

@@ -85,10 +85,10 @@ export function world() {
   const files = () => Object.fromEntries(remote.tip ? commits.get(remote.tip)!.files : []) as Record<string, string>;
   const tasks = () => Object.entries(files()).filter(([f]) => f.startsWith('tasks/')).map(([, text]) => JSON.parse(text) as Obj);
 
-  /** A computer. next: what happens to its next send ('cut': it arrives and is never heard of, 'lost': it does not, 'dies': the process ends). */
+  /** A computer. next: what happens to its next send ('cut': it arrives and is never heard of, 'lost': it does not, 'dies': the process ends after it, 'gone': before it). */
   function computer(name: string) {
     const refs: Record<string, string> = {};
-    const pc = { next: '' as '' | 'cut' | 'lost' | 'dies', down: false, home: path.join(box, name) };
+    const pc = { next: '' as '' | 'cut' | 'lost' | 'dies' | 'gone', down: false, home: path.join(box, name) };
     const git = async (args: string[], o: Obj = {}) => {
       await new Promise((r) => setImmediate(r)); // so that two people take turns, as two computers do
       const a = args[0] === '-c' ? args.slice(args.indexOf('--git-dir') + 2) : args[0] === '-C' ? args.slice(2) : args;
@@ -136,6 +136,7 @@ export function world() {
           remote.sends += 1;
           const how = pc.next;
           pc.next = '';
+          if (how === 'gone') throw new Error('the process was ended');
           if (how === 'lost') return no('', 128, true);
           if (remote.tip && !isIn(remote.tip, refs['refs/team/mine'])) {
             remote.refused += 1;
@@ -151,7 +152,7 @@ export function world() {
     };
     const open = (o: Obj = {}) => S.openShare({ root, home: pc.home, git, host: { fetchJson: async () => ({ status: 404 }) }, wait: () => new Promise<void>((r) => setTimeout(r, 2)), ...o });
     // The queue of this computer is empty and may not be changed, unless a test says otherwise: never the real one.
-    const queue = { ask: () => null, tasks: () => [], may: () => false, run: () => ({ ok: false, text: 'not in this test' }), hotspots: () => [], inWorktree: () => false };
+    const queue = { ask: () => null, tasks: () => [], may: () => false, run: () => ({ ok: false, text: 'not in this test' }), hotspots: () => [], inWorktree: () => false, blocked: () => null };
     const run = async (words: string[], o: Obj = {}) => {
       const out: string[] = [];
       const err: string[] = [];

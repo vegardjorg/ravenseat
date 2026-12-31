@@ -27,6 +27,7 @@ function person(w: ReturnType<typeof world>, name: string, clock: { at: number }
     may: () => p.power,
     hotspots: () => p.hotspots,
     inWorktree: () => p.worktree,
+    blocked: () => (p.worktree ? 'worktree' : null),
     run(args: string[]) {
       p.ran.push(args);
       if (args[0] === 'unblock') queue[args[1]].blocks = [];
@@ -240,6 +241,21 @@ describe('without contact', () => {
     clock.at += 11 * 60_000;
     for (let n = 0; n < 2; n++) await ola.look();
     expect(w.tasks().filter((t) => t.localId === 'PAY-1')).toMatchObject([{ status: 'working', startedBy: 'ola' }]);
+  });
+
+  it('a task a colleague gave me, and the process ends before the send: the timer still says that it is mine', async () => {
+    const { w, clock, kari, ola } = await two();
+    await ola.team('add', 'Search', '--responsible', 'kari');
+    await kari.look();
+    const { id } = w.tasks().find((t) => t.title === 'Search')!;
+    clock.at += 60_000;
+    kari.pc.next = 'gone';
+    await kari.start(`TEAM-${id.slice(2)}`, { attempts: [{ started: new Date(clock.at).toISOString() }] });
+    expect(w.tasks().find((t) => t.id === id)!.status).toBe('open');
+    clock.at += 11 * 60_000;
+    for (let n = 0; n < 2; n++) await kari.look();
+    expect(w.tasks().filter((t) => t.title.includes('Search'))).toMatchObject([{ id, status: 'working', startedBy: 'kari' }]);
+    expect((await kari.team('status')).out).not.toContain('any more');
   });
 
   it('a task that was sent to another machine, or ran before the join, is told by the timer, with a line', async () => {
@@ -456,6 +472,42 @@ describe('a claim that is old', () => {
     await kari.look();
     expect(w.tasks().filter((t) => t.startedBy === 'kari' && t.status === 'working')).toHaveLength(1);
     expect((await kari.team('status')).out).not.toContain('any more');
+  });
+
+  it.each(['none', 'kari'])('a colleague who took over, parked it and gave it to %s: her timer does not take it back', async (to) => {
+    const { w, clock, kari, ola, of } = await two();
+    kari.queue['LOGIN-1'].attempts = [{ started: AT.toISOString() }];
+    const { id } = of('LOGIN-1')!;
+    const local = `TEAM-${id.slice(2)}`;
+    await ola.look();
+    clock.at += 25 * HOUR;
+    await ola.team('assign', id, 'ola');
+    await ola.look();
+    await ola.start(local);
+    expect(w.tasks()).toMatchObject([{ id, startedBy: 'ola' }]);
+    Object.assign(ola.queue[local], { status: 'waiting', parked: { by: 'ola', at: AT.toISOString() } });
+    await ola.look();
+    await ola.team('assign', id, to);
+    const [now] = w.tasks();
+    expect(now).toMatchObject({ status: 'open', startedBy: null });
+    for (let n = 0; n < 3; n++) await kari.look();
+    expect(w.tasks()).toEqual([now]);
+    expect((await kari.team('status')).out).toContain("LOGIN-1 is not yours on the team's list any more");
+  });
+
+  it('is not taken over from a worktree of a task, nor when her file is from a newer version', async () => {
+    const { w, clock, ola, of } = await two();
+    const { id } = of('LOGIN-1')!;
+    await ola.look();
+    clock.at += 25 * HOUR;
+    ola.worktree = true;
+    for (const words of [['drop', id], ['assign', id, 'ola']]) expect(await ola.team(...words)).toMatchObject({ code: 1, err: expect.stringContaining('not made from a worktree') });
+    ola.worktree = false;
+    w.put({ 'people/kari.json': JSON.stringify({ format: 2, name: 'kari', updatedAt: new Date(clock.at).toISOString() }) });
+    await ola.look();
+    clock.at += 25 * HOUR;
+    expect(await ola.team('drop', id)).toMatchObject({ code: 1, err: expect.stringContaining('only kari can drop it') });
+    expect(of('LOGIN-1')).toMatchObject({ status: 'working', startedBy: 'kari' });
   });
 
   it('gives a line, not a stop, after a day without a sign of life', async () => {

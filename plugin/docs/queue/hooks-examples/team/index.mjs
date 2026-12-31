@@ -159,9 +159,9 @@ function statusLines(s, { here, now, own, seen, fault }) {
 }
 
 const WHAT_IS_SEEN = [
-  'Everyone who can read this repo will see, for each shared task: its title, description, link and status, its file, database and branch names, and who is responsible and since when.',
+  'Everyone who can read this repo will see, for each shared task: its title, description, link and status, its file, database and branch names, and who is responsible and since when. A task that you start in your own queue is on the list too, with its title and description.',
   'They also see your name in the team and when you were last seen. The repo keeps its history, also after you leave.',
-  'Secrets with a known form are masked in the title and description of a task you add, and a link that holds one is refused. Others are not found, so do not write any there.',
+  'Secrets with a known form are masked in titles and descriptions, and a link that holds one is refused. Others are not found, so do not write any there.',
 ];
 
 const FOLDERS_USE = 'Use: ravenseat team folders [--json] | add <path> | remove <path>';
@@ -277,18 +277,18 @@ const COMMANDS = {
     options: {},
     words: [2, 2],
     usage: 'assign <id> <name|none>',
-    async run({ share, words: [id, name], out, now }) {
-      const away = awayFor(share, now);
-      return told(await share.change(id, assignTo(nameOf(name), away.since)), out, (t) => `${t.id} "${t.title}": ${t.responsible ?? 'nobody'} is responsible.${away.said()}`);
+    async run({ share, words: [id, name], out, now, c }) {
+      const away = awayFor(share, now, c);
+      return told(away.answer(await share.change(id, assignTo(nameOf(name), away.since))), out, (t) => `${t.id} "${t.title}": ${t.responsible ?? 'nobody'} is responsible.${away.said()}`);
     },
   },
   drop: {
     options: {},
     words: [1, 1],
     usage: 'drop <id>',
-    async run({ share, words: [id], out, now }) {
-      const away = awayFor(share, now);
-      return told(await share.change(id, drop(share.me(), away.since)), out, (t) => `Dropped ${t.id} "${t.title}".${away.said() || (t.localId ? ` ${t.localId} in your own queue is not touched.` : '')}`);
+    async run({ share, words: [id], out, now, c }) {
+      const away = awayFor(share, now, c);
+      return told(away.answer(await share.change(id, drop(share.me(), away.since))), out, (t) => `Dropped ${t.id} "${t.title}".${away.said() || (t.localId ? ` ${t.localId} in your own queue is not touched.` : '')}`);
     },
   },
   allow: {
@@ -329,17 +329,24 @@ const COMMANDS = {
   },
 };
 
-/** Who is away, by what this computer has seen, for the rules that ask it. said: the last answer in words, or ''. */
-function awayFor(share, now) {
+/**
+ * Who is away, by what this computer has seen, for the rules that ask it. said: the last answer in words, or ''. To end a
+ * colleague's claim is a person's own choice, so nobody is away for a task or a hook, and answer() then says why.
+ */
+function awayFor(share, now, c) {
   const { seen } = share.memory();
   let words = '';
+  let refused = null;
   return {
     since(name, { people }) {
       const at = name === share.me() ? null : awaySince(people.find((p) => p.name === name), seen[name], now());
       words = at ? ` ${name}, who had started it, has shown no sign of life since ${when(at, now())}.` : '';
-      return at;
+      const blocked = at && c.blocked();
+      refused = blocked ? `${name} has shown no sign of life since ${when(at, now())}, but to take over what they started is your own choice, so it is not made from a ${blocked}. Nothing was changed` : null;
+      return blocked ? null : at;
     },
     said: () => words,
+    answer: (r) => (refused && !r.ok ? { ...r, why: refused } : r),
   };
 }
 
