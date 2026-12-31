@@ -71,7 +71,9 @@ export function reasonText(v, secrets = [], max = 200) {
   for (const x of secrets.flatMap((k) => [k, encodeURIComponent(k)])) if (x) s = s.replaceAll(x, '[hidden]');
   return s
     .slice(0, 2000)
-    .replace(/([\w+.-]+:\/\/)\S*@/g, '$1')
+    .replace(/([\w+.-]+:\/\/)[^\s/?#]*@/g, '$1')
+    // An @ that is left is in the query, or ends a password with a / or ? in it: which one cannot be told.
+    .replace(/([\w+.-]+:\/\/)\S*@\S*/g, '$1[hidden]')
     .replace(/\?\S+/g, '')
     .trim()
     .slice(0, max);

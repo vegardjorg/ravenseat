@@ -535,6 +535,10 @@ describe('a refusal says why (PLUG-SMALL-1)', () => {
     const note = await noteOf(sample, 'task.added', text('See\r\n\u001b[31mhttps://me:pw-1@x.example/rest?jql=secret-q&t=1 or\u2028/rest/api?token=secret-t now'));
     expect(note).toMatch(/: See \[31mhttps:\/\/x\.example\/rest or \/rest\/api now$/);
     expect(note).not.toMatch(/the-rest/);
+    // An @ after the host: in the query, or in a password that is not escaped. What is what cannot be told, so nothing is kept.
+    for (const s of ['a.example/b?email=x@y.example&token=z-1', 'me:z-1/q@a.example/b', 'me:z-1?q@a.example/b', 'me:z-1#q@a.example/b', 'me:p@z-1/q@a.example/b?t=1'])
+      expect(await noteOf(sample, 'task.added', text(`See https://${s} now`)), s).toMatch(/: See https:\/\/\[hidden\] now$/);
+    expect(await noteOf(sample, 'task.added', text('See https://me@corp:z-1@a.example/b?email=x@y.example&token=z-1 now'))).toMatch(/: See https:\/\/\[hidden\] now$/);
     const long = await noteOf(sample, 'task.added', text('y'.repeat(5000)));
     expect(/y+$/.exec(long)?.[0]).toHaveLength(200);
   });

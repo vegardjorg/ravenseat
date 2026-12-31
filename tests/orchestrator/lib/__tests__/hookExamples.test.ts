@@ -288,10 +288,24 @@ describe('bootstrap-codegen (PLUG-SMALL-1)', () => {
     for (const at of ['pre', 'post']) expect((await boot(folder({ 'package.json': { scripts: { [name]: 'orval', [`${at}${name}`]: 'prisma db push' } } }))).ran, at).toEqual([]);
   });
 
+  it.each([
+    ['yarn.lock', []],
+    ['bun.lock', []],
+    ['package-lock.json', ['npx --no prisma generate']],
+    ['pnpm-lock.yaml', ['pnpm --config.verify-deps-before-run=false exec prisma generate']],
+  ])('%s: a script named as the tool is never run in its place', async (lock, ran) => {
+    for (const name of ['prisma', 'preprisma', 'postprisma']) {
+      const r = await boot(folder({ 'package.json': { ...PRISMA, scripts: { [name]: 'prisma db push' } }, [lock]: '' }));
+      expect(r.ran, name).toEqual(ran);
+      if (!ran.length) expect(r.note).toBe('bootstrap-codegen: not run: prisma generate (package.json has a script of that name, which would run too)');
+    }
+  });
+
   it('a failed step has its last error line in the note', async () => {
     const { lastError } = await import(`${EX}/bootstrap-codegen.mjs`);
     const error = lastError('\u001b[31mError: P1012\u001b[39m\nurl postgres://me:pw-1@db/x?key=k1 is wrong\n\nnpm error code 1\n', 'other');
     expect(error).toBe('url postgres://db/x is wrong');
+    for (const s of ['a.example/b?email=x@y.example&token=z-1', 'me:z-1/q@db/x', 'me:z-1?q@db/x']) expect(lastError(`url postgres://${s} is wrong`), s).toBe('url postgres://[hidden] is wrong');
     const r = await boot(folder({ 'package.json': PRISMA }), () => ({ code: 1, error }));
     expect(r).toMatchObject({ code: 1, note: `bootstrap-codegen: failed: prisma generate (exit 1: ${error})` });
   });

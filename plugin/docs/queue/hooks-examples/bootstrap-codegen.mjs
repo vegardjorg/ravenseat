@@ -54,7 +54,8 @@ const PLAIN = /^[\w@.:/=,+-]+$/;
 /** A path that leaves the project, or goes in the node_modules other worktrees use. */
 const OUTSIDE = /(^|[=/:])(\.\.|node_modules)(\/|$)|(^|=)(\/|\w:)/i;
 const UNKNOWN = "not only known generators: see GENERATORS in this hook's file";
-const SHARED = 'Prisma would write its client in the node_modules that worktrees share: give each schema generator an output folder';
+const SAME_NAME = 'package.json has a script of that name, which would run too';
+const SHARED ='Prisma would write its client in the node_modules that worktrees share: give each schema generator an output folder';
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** True when the lockfile text names the package (npm: "node_modules/<pkg>"; pnpm, yarn, bun: <pkg>@). */
@@ -114,9 +115,14 @@ export function planFor(pkg, lockText = '', { manager = NPM, shared = false } = 
     return { name, holds, skip };
   });
   const running = found.filter((s) => !s.skip);
+  // yarn run and bun run take a script before a tool of the same name, and run those before and after it too.
+  const isHidden = (tool) => manager.tool.includes('run') && [tool, `pre${tool}`, `post${tool}`].some((n) => Object.hasOwn(scripts, n));
   const own = tools
     .filter((t) => !running.some((s) => s.holds.tools.includes(t.label)))
-    .map((t) => ({ label: t.label, cmd: [...manager.tool, ...t.args], ...(shared && t.pkg === 'prisma' ? { skip: SHARED } : {}) }));
+    .map((t) => {
+      const skip = shared && t.pkg === 'prisma' ? SHARED : isHidden(t.args[0]) ? SAME_NAME : null;
+      return { label: t.label, cmd: [...manager.tool, ...t.args], ...(skip ? { skip } : {}) };
+    });
   const steps = found
     // One that another of them runs is not run twice.
     .filter((s) => !running.some((other) => other !== s && other.holds.scripts.includes(s.name)))
@@ -207,7 +213,15 @@ export function lastError(...outputs) {
       .map((l) => l.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim())
       .filter((l) => /\p{L}/u.test(l));
     const last = lines.filter((l) => !noise.test(l)).at(-1) ?? lines.at(-1);
-    if (last) return last.slice(0, 2000).replace(/([\w+.-]+:\/\/)\S*@/g, '$1').replace(/\?\S+/g, '').slice(0, 200);
+    if (last) {
+      return last
+        .slice(0, 2000)
+        .replace(/([\w+.-]+:\/\/)[^\s/?#]*@/g, '$1')
+        // An @ that is left is in the query, or ends a password with a / or ? in it: which one cannot be told.
+        .replace(/([\w+.-]+:\/\/)\S*@\S*/g, '$1[hidden]')
+        .replace(/\?\S+/g, '')
+        .slice(0, 200);
+    }
   }
   return '';
 }
