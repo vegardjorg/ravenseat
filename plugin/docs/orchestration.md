@@ -558,7 +558,7 @@ started them. A new session adopts them without that notification:
   the `RESULT status=DONE|PARTIAL …` line as its first line. `queue-takeover.mjs` classifies the task DELIVERED on it;
   without it a running task is WORKING (a live run of its own) or UNCERTAIN, never DELIVERED. The line carries `head=<sha>`, the branch tip the
   track delivered (`mission-template.md`, written by `ravenseat draft-result`); with `autonomy.transitions` safe or full,
-  `pulse-check` receives a DONE delivery by itself only when that head is the branch tip now. The track agent
+  `pulse-check` receives a DONE or PARTIAL delivery by itself only when that head is the branch tip now. The track agent
   definitions (`agents/track.md`, `agents/track-d.md`) name the RESULT line without the field list: the mission and
   draft-result are the one place that teaches it, so an old line without `head=` keeps its `RECEIVE` line.
 - **`ravenseat orchestrator pulse`** also applies [auto-accept](queue.md#auto-accept-of-proposals) to older proposals when

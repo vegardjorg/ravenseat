@@ -20,7 +20,7 @@ const DONE = 'RESULT status=DONE branch=queue/T1 head=abc1234 commits=1 migr=- g
 type Over = { mode?: string; report?: string | null; lockHeld?: boolean; receiving?: string[]; held?: boolean; status?: string };
 
 function deps(o: Over = {}) {
-  const calls = { start: [] as unknown[], queue: 0 };
+  const calls = { start: [] as unknown[], skip: [] as unknown[], queue: 0 };
   const d = {
     mode: () => o.mode ?? 'safe',
     queue: () => {
@@ -32,6 +32,7 @@ function deps(o: Over = {}) {
     receiving: () => o.receiving ?? [],
     held: () => o.held ?? false,
     start: (x: unknown) => calls.start.push(x),
+    skip: (x: unknown) => calls.skip.push(x),
   };
   return { d, calls };
 }
@@ -88,21 +89,57 @@ describe('autoReceiveFromStop (RECEIVE-STOP-1)', () => {
   });
 
   it.each([
-    ['PARTIAL', DONE.replace('status=DONE', 'status=PARTIAL'), 'status=PARTIAL'],
+    ['PARTIAL', DONE.replace('status=DONE', 'status=PARTIAL')],
+    ['owner question', DONE.replace('ownerQuestions=0', 'ownerQuestions=1')],
+  ])('a %s report starts one receive too', (_n, report) => {
+    const { d, calls } = deps({ report });
+    expect(autoReceiveFromStop(track, { trackId: 'T1', deps: d }).started).toBe(true);
+    expect(calls.start).toHaveLength(1);
+    expect(calls.skip).toEqual([]);
+  });
+
+  it.each([
     ['RED status', DONE.replace('status=DONE', 'status=RED'), 'status=RED'],
     ['RED gates', DONE.replace('gates=TARGETED', 'gates=RED'), 'gates=RED'],
+    ['PARTIAL, RED gates', DONE.replace('status=DONE', 'status=PARTIAL').replace('gates=TARGETED', 'gates=RED'), 'gates=RED'],
     ['no RESULT line', 'nothing here', 'no RESULT line in track-result.md'],
-  ])('a %s report is refused and starts no receive', (_n, report, reason) => {
+  ])('a %s report is refused, starts no receive and leaves the reason', (_n, report, reason) => {
     const { d, calls } = deps({ report });
     expect(autoReceiveFromStop(track, { trackId: 'T1', deps: d })).toMatchObject({ started: false, reason });
     expect(calls.start).toHaveLength(0);
+    expect(calls.skip).toEqual([{ id: 'T1', reason }]);
   });
 
-  it('autonomy off is refused, starts no receive and reads no queue', () => {
+  it('a head that is not the branch tip is refused at once, with the reason; a tip git cannot give is left to the child', () => {
+    const moved = deps();
+    const r = autoReceiveFromStop(track, { trackId: 'T1', deps: { ...moved.d, tip: () => 'b'.repeat(40) } });
+    expect(r).toMatchObject({ started: false, reason: expect.stringMatching(/^head=abc1234 is not the branch tip b{12}/) });
+    expect(moved.calls.skip).toEqual([{ id: 'T1', reason: r.reason }]);
+    for (const tip of [() => null, () => `abc1234${'0'.repeat(33)}`]) {
+      const { d, calls } = deps();
+      expect(autoReceiveFromStop(track, { trackId: 'T1', deps: { ...d, tip } }).started).toBe(true);
+      expect(calls.skip).toEqual([]);
+    }
+  });
+
+  it('autonomy off is refused, starts no receive, reads no queue and leaves no reason; nor does another agent', () => {
     const { d, calls } = deps({ mode: 'off' });
     expect(autoReceiveFromStop(track, { trackId: 'T1', deps: d })).toMatchObject({ started: false, reason: 'autonomy.transitions off' });
     expect(calls.start).toHaveLength(0);
     expect(calls.queue).toBe(0);
+    const other = deps();
+    autoReceiveFromStop({ agent: { type: 'reviewer' }, cwd: '/main' }, { trackId: 'T1', deps: other.d });
+    autoReceiveFromStop(track, { trackId: 'NOPE', deps: other.d });
+    expect([...calls.skip, ...other.calls.skip]).toEqual([]);
+  });
+
+  it('what the child decided becomes the same reason: none for a start, else its decision or its own line', () => {
+    const why = AR.childSkipReason;
+    expect(why({ decision: { kind: 'receive', outcome: 'started' } })).toBeNull();
+    expect(why({ decision: { kind: 'receive', outcome: 'failed: x' } })).toBe('failed: x');
+    expect(why({ decision: { kind: 'skip', reason: 'gates=RED' } })).toBe('gates=RED');
+    expect(why({ lines: ['(auto receive: another pulse holds auto-transitions.lock; the RECEIVE lines stay)'] })).toBe('another pulse holds auto-transitions.lock');
+    expect(why({})).toBe('no new report was found');
   });
 
   it('a held receive lock (a pulse) or a running hand receive starts no second receive', () => {
@@ -170,13 +207,21 @@ describe('autoReceiveFromRun: the end of a run by client-runner.mjs', () => {
     expect(calls.start).toEqual([{ id: 'T1', scratchpad: path.dirname(path.join('/s', 'T1')), cwd: '/repo' }]);
   });
 
-  it('every other outcome (stopped, crashed, partial and the rest) starts none and reads no queue, also with a DONE report', () => {
-    const others = Object.keys(CR.OUTCOMES).filter((o) => o !== 'done');
-    expect(others).toEqual(expect.arrayContaining(['stopped', 'crashed', 'partial']));
+  it('a run that ended with a PARTIAL report starts one too; with any other report not DONE it starts none', () => {
+    const partial = deps({ report: DONE.replace('status=DONE', 'status=PARTIAL') });
+    expect(AR.autoReceiveFromRun(run('partial'), { deps: partial.d }).started).toBe(true);
+    const red = deps({ report: DONE.replace('status=DONE', 'status=RED') });
+    expect(AR.autoReceiveFromRun(run('partial'), { deps: red.d })).toMatchObject({ started: false, reason: 'status=RED' });
+    expect(red.calls.start).toEqual([]);
+  });
+
+  it('every other outcome (stopped, crashed and the rest) starts none and reads no queue, also with a DONE report', () => {
+    const others = Object.keys(CR.OUTCOMES).filter((o) => o !== 'done' && o !== 'partial');
+    expect(others).toEqual(expect.arrayContaining(['stopped', 'crashed']));
     for (const o of others) {
       const { d, calls } = deps();
       expect(AR.autoReceiveFromRun(run(o), { deps: d }), o).toMatchObject({ started: false, reason: `the run is not done (${o})` });
-      expect(calls).toEqual({ start: [], queue: 0 });
+      expect(calls).toEqual({ start: [], skip: [], queue: 0 });
     }
     expect(AR.autoReceiveFromRun(null).started).toBe(false);
   });
@@ -336,7 +381,13 @@ describe('WAKE-ONCE-1: agent messages while a receive runs', () => {
     expect(report).toContain('The receive of T1 runs already: do not start your own.');
     const others = [await answer('VERDICT: APPROVED, no findings'), await answer(DONE.replace('status=DONE', 'status=RED'))];
     for (const out of others) expect(out).not.toContain('runs already');
-    for (const out of [report, ...others]) expect(out).not.toMatch(/"decision"|"continue":false|"deny"/);
+    // RECEIVE-ALL-1: the stop hook refused it, and wrote why (through the real entry of both hooks' code).
+    fs.rmSync(path.join(dir, 'runs'), { recursive: true, force: true });
+    AR.noteSkip({ id: 'T1', reason: 'gates=RED' }, { runs: path.join(dir, 'runs') });
+    const red = await answer(DONE.replace('gates=TARGETED', 'gates=RED'));
+    expect(red.split('The receive of T1 did not start by itself: gates=RED. Next: ')).toHaveLength(2);
+    expect(red).toMatch(/ receive T1\b/);
+    for (const out of [report, red, ...others]) expect(out).not.toMatch(/"decision"|"continue":false|"deny"/);
   });
 });
 

@@ -178,14 +178,15 @@ function awayLoopAdvice({ prompt, orchestrator }) {
 }
 
 /**
- * WAKE-ONCE-1: a track's report (an agent message or task notification with its RESULT line) while the receive the stop
- * hook started runs: one context line says so, so the session starts no second one (lib/pulseWake.js receiveNote). Only
- * added to the message: it never holds one back. Main session only; null otherwise or on any error.
+ * WAKE-ONCE-1: a track's report (an agent message or task notification with its RESULT line) gets one context line about
+ * the receive the stop hook starts: it runs, so the session starts no second one, or it did not start, why and the command
+ * (lib/pulseWake.js receiveNote). Only added to the message: it never holds one back. Main session only; null otherwise,
+ * when the stop hook left nothing (autonomy off, another agent) or on any error.
  */
 export function receiveRunsAdvice(input, queueJson, { folder = QUEUE_FOLDER, now = Date.now() } = {}) {
   try {
     const prompt = String(input?.prompt || '');
-    if (!/RESULT\s+status=DONE/.test(prompt) || !KV.isSystemMessage(prompt)) return null;
+    if (!/RESULT\s+status=\w/.test(prompt) || !KV.isSystemMessage(prompt)) return null;
     if (require('./lib/ownerWait.js').inTrackSession(input)) return null;
     const runs = require('./lib/waitMode.js').runsFolder(folder);
     const starts = [];

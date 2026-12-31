@@ -1,0 +1,1 @@
+Fixed: with `autonomy.transitions` on, a partial delivery and one with an owner question are received automatically too, a receive that does not start says why and what to run, and neither delivery merges automatically before the rest or the answer is in

@@ -12,8 +12,8 @@
 //   - Merge only when --auto-merge is passed.
 //   - Never uses --force, --allow-partial or --by owner. merge.autoAgreed (lib/autoAgreed.js) changes nothing here:
 //     its partial-auto merge is for an attended merge only.
-//   - Never merges tasks with delivered_partial, open blockers, unresolved waiting_on / merge_waiting_on, or an answer
-//     that is no clear yes to the merge (logic/conflicts.js mergeWaits).
+//   - Never merges tasks with delivered_partial, open blockers, an owner question with no answer (unansweredQuestions),
+//     or an answer that is no clear yes to the merge (logic/conflicts.js mergeWaits).
 //   - Single-tick lock uses lib/queueLock.js (token with pid + nonce, created with wx; pidIdentity.holderAlive), so dead
 //     holders are taken over by exactly one tick, and a release never removes another tick's lock (RACE-2).
 //   - Every step runs through lib/treeRun.js runBounded with a limit derived from the gate budget, so a step over its
@@ -39,9 +39,22 @@ const EXIT_WAITING_OWNER = 14;
 
 const LOCK_FILE = '.lockRunOnce';
 
-/** Tasks in review that are safe for --auto-merge (no hold or park, no partial delivery, no open blocker, no unresolved owner wait). */
+/**
+ * The owner questions of a task that have no answer: the ones it waits on (`waiting_on`, `merge_waiting_on`) and the ones
+ * its own track registered. Every automatic merge asks here (`run --once`, and the pulse in cli/pulse/act.mjs); a merge by
+ * hand is less strict (logic/conflicts.js mergeWaits). A question the owner cannot see yet is left out: a checkpoint after
+ * this very task would wait for its merge. Pure.
+ * @returns {string[]}
+ */
+function unansweredQuestions(o, queue) {
+  const { registeredQuestions, questionHidden } = require('./logic/questions.js');
+  const resolved = new Set(queue?.resolved ?? []);
+  const own = registeredQuestions(queue, o?.id, 0).registered.filter((q) => !questionHidden(queue, q));
+  return [...new Set([...(o?.waiting_on ?? []), ...(o?.merge_waiting_on ?? []), ...own])].filter((q) => !resolved.has(q));
+}
+
+/** Tasks in review that are safe for --auto-merge (no hold or park, no partial delivery, no open blocker, no unanswered owner question). */
 function findReadyToMerge(queue) {
-  const resolved = queue?.resolved ?? [];
   return (queue?.tasks ?? [])
     .filter((o) => {
       if (o?.status !== 'review') return false;
@@ -51,8 +64,7 @@ function findReadyToMerge(queue) {
       if (openBlockOf(o)) return false;
       if (mergeWaits(o, queue).length > 0) return false;
       // An unattended merge is stricter than a manual one: any unanswered owner question on the task holds it.
-      if ((o.waiting_on ?? []).some((q) => !resolved.includes(q))) return false;
-      return true;
+      return unansweredQuestions(o, queue).length === 0;
     })
     .map((o) => o.id);
 }
@@ -258,6 +270,7 @@ module.exports = {
   EXIT_IDLE,
   EXIT_WAITING_OWNER,
   LOCK_FILE,
+  unansweredQuestions,
   findReadyToMerge,
   findOwnerWaiting,
   decideTickExit,
