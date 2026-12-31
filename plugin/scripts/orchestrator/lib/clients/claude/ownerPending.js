@@ -313,7 +313,7 @@ const ACK_RECEIPT_LINE =
   `line saying it was received. ${QUICK_REPLY}`;
 
 /** The context line of ack receipt for an owner message that got no receipt (an idle session). */
-const ACK_IDLE_LINE = `OWNER MESSAGE: ${QUICK_REPLY}`;
+const ACK_IDLE_LINE = `QUICK REPLY (only when this message is from the owner): ${QUICK_REPLY}`;
 
 /** The receipt the owner sees, the same in every language: a check mark, two words and the local time (HH:MM). */
 function receiptLine(now = Date.now()) {
