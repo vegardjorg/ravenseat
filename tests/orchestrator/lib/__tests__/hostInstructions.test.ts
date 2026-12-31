@@ -91,8 +91,8 @@ describe('no Claude-only tool in what another client reads (acceptance 1)', () =
     expect(files['skills/ask/SKILL.md']).toContain('`TypeName: ask`');
     expect(files['skills/ask/SKILL.md']).toContain('send_message to it');
     expect(files['skills/board/SKILL.md']).toContain('`WaitMsBeforeAsync: 500`');
-    expect(files['skills/queue/SKILL.md']).toContain('no ask_question');
-    expect(files['agents/reviewer.md']).toContain('(send_message, a question to the orchestrator)');
+    expect(files['skills/review/SKILL.md']).toContain('a popup with ask_question');
+    expect(files['agents/track.md']).toContain('(send_message, a question to the orchestrator)');
   });
 
   it('a skill that names a swapped tool, an owner approval or the board says first what differs; another one and an agent do not', () => {

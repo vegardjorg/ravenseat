@@ -340,12 +340,6 @@ describe('many failures: the total limits', () => {
     expect(r.text).toContain(' FAIL  tests/f3.test.ts > suite > case 39b\n FAIL  tests/f4.test.ts > suite > case 40\n');
     expect(r.text).toContain('⎯⎯⎯ Unhandled Errors ⎯⎯⎯\n\nError: late and unhandled');
   });
-
-  it.each(['track.md', 'track-d.md'])('%s: a track without tests.runFiles runs its targeted tests through heavy --now, with the runners it takes', (agent) => {
-    const text = fs.readFileSync(path.resolve(__dirname, '../../../../plugin/agents', agent), 'utf8').replace(/\s+/g, ' ');
-    const line = 'otherwise `ravenseat heavy --now -- <command>` (only a targeted run of vitest, jest, pytest, go test, cargo test or dotnet test; any other command runs as it is)';
-    expect(text.includes(line), line).toBe(true);
-  });
 });
 
 describe('generic fallback for an unknown runner', () => {

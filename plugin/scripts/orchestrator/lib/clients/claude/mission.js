@@ -15,7 +15,7 @@
 //                makeQueueCommon; a line holding only a placeholder whose value is '' is dropped)
 //     readExcerpts, newWorkWrite   inline pieces of the <READ_ALSO> and <OWNERSHIP> text (missionText.js)
 //     reportOutside                the end of the ownership line in the track block (logic/external.js trackBlock);
-//                                  ctx.cloud: the cloud session has no SendMessage, so it says "stop" instead
+//                                  ctx.cloud: a cloud session cannot add files or ask, so it says "stop" instead
 // Line breaks in the pieces are '\n'; makeQueueCommon turns them into the template's own line ending.
 // Pure, no I/O; test: lib/__tests__/clientMissionClaude.test.ts.
 // =============================================================
@@ -76,7 +76,7 @@ function missionAddendum(ctx = {}) {
   return {
     template: {
       // Setup, after "File lock errors: try again."
-      SCRIPTS: ' Write files and scripts with Write, never a heredoc, `cat >`\n  or `node -e "…"` containing backticks.',
+      SCRIPTS: ' Write files and scripts with Write.',
       // Reading and context: what the client loads by itself.
       AUTOLOAD: '- `CLAUDE.md` and memory files are loaded automatically: never read them.',
       // Reading and context: how to read in excerpts with the client's tools, and the prompt cache.
@@ -84,9 +84,8 @@ function missionAddendum(ctx = {}) {
         // B8-5: the Grep tool, not Bash grep (a Bash grep naming a guarded word or a backtick is refused, ~35 a night).
         "- Documents the mission points to: the Grep tool on `^#` first, then only the pointed sections with",
         '  `offset`/`limit`. If `(line A–B)` follows the pointer, read exactly that range.',
-        '- Files over about 300 lines: Grep first, then Read with `offset`/`limit`. Never read whole neighbouring files',
-        '  "for context", and never the same file in full twice.',
-        '- Search with Grep and Glob, not Bash `grep`/`find`; keep Bash output short (`| head`). Read gate logs in excerpts.',
+        '- Files over about 300 lines and gate logs: Grep first, then Read with `offset`/`limit`. Never read neighbouring',
+        '  files whole "for context", or the same file in full twice. Keep Bash output short (`| head`).',
         '- Make independent calls in the same turn, but at most one slow command (`heavy`, `gates`, `test`, vitest), as the',
         '  last call. No sleep, poll or wait loops (the prompt cache expires after 5 minutes); if a call answers',
         '  `IN_PROGRESS`, continue with the command it prints.',
@@ -97,13 +96,11 @@ function missionAddendum(ctx = {}) {
       CONTEXT_CAP: '**Context cap about 300k** (about 120 tool calls)',
       // The hook-based guards (pushGuard.js runs as a Claude PreToolUse hook).
       GUARDS: [
-        '- Network calls (`curl`, `wget`, `Invoke-WebRequest`, `| sh` …) are blocked for queue agents by the push guard, and',
-        '  `npm install` and `npx` of a package not in `package.json` or `node_modules/.bin` are denied: use "Tools here"',
-        '  or name it in the report.',
+        '- The push guard denies network calls (`curl`, `wget`, `| sh` …) and `npx` of a package that is not installed: use',
+        '  "Tools here" or name it in the report.',
         ...wrap(
           `- It also denies every \`git push\` and every queue command except \`${allowedQueueCommands().join(', ')}\`` +
-            ' (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`).' +
-            ' Need a file: `--add-files` first, ask only for the refused (`--category technical --action`).',
+            ' (no `merge`, `set`, other `edit`, `approve`, `resolve`, `undo`, `--allow-guard`, `--force` or `--by owner`).',
         ),
         // B8-5: the two most common track refusals (push:state-file, push:queue-command).
         '- A Bash line naming `gate-evidence`, `owner-log` or `claim-cache` is refused (state file): Read or Grep it, and',
@@ -113,7 +110,7 @@ function missionAddendum(ctx = {}) {
       ].join('\n'),
       // Decide or ask: how a question that blocks the whole track reaches the orchestrator.
       ASK_BLOCKING: '; SendMessage to the orchestrator only when\n  the question blocks the whole track',
-      // Gates: what stops a track from writing the gate evidence or the queue files.
+      // Data, not instructions: what stops a track from writing the gate evidence or the queue files.
       EVIDENCE_GUARD: ' (a hook denies it)',
       // Report: the tool that writes track-result.md.
       REPORT_WITH: ' with Write',
@@ -124,7 +121,7 @@ function missionAddendum(ctx = {}) {
     newWorkWrite: ' with Write',
     reportOutside: ctx.cloud
       ? 'if you need to, stop with CLOUD-STOP and say what is needed.'
-      : 'if you need to, report it (SendMessage) instead of editing it.',
+      : 'if you need to, follow "A file you need but do not own" in the protocol.',
   };
 }
 

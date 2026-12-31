@@ -35,11 +35,10 @@ const QA = require('../../../../plugin/scripts/orchestrator/lib/questionActions.
 };
 
 // GRANT-AUTO-3: a pure file question in another category went to the owner as a product or architecture choice.
-it('the mission brief tells a track to ask for refused files in the category technical, with an action', () => {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { missionAddendum } = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/mission.js') as { missionAddendum: () => { template: { GUARDS: string } } };
-  const text = missionAddendum().template.GUARDS.replace(/\s+/g, ' ');
-  expect(text).toContain('Need a file: `--add-files` first, ask only for the refused (`--category technical --action`).');
+it('the mission tells a track to ask for refused files in the category technical, with an action', () => {
+  const text = readFileSync(join(__dirname, '../../../../plugin/docs/mission-template.md'), 'utf8').replace(/\s+/g, ' ');
+  expect(text).toMatch(/--add-files <paths>`\. Held by another task: one `WIRE /);
+  expect(text).toMatch(/Refused `For the owner` [^:]*: never `WIRE`, but status=PARTIAL and an owner question that names the file \(`--category technical --action`\)/);
 });
 
 // KS-S61 (review of RESOLVE-GRANT-APPLY-1, reviewer-tests L2): the FILE GRANT text and choice patterns (GRANT_TEXT,

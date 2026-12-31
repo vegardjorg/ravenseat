@@ -52,16 +52,9 @@ describe('the agent files', () => {
   });
 
   // C1 (NAV-1 step 2, owner 23.11): the agents that read the repo batch independent calls in one turn (the official
-  // parallel tool calls). The tracks have had the line since NAV-1; the reviewers and the researcher get the same one.
-  it.each(['track.md', 'track-d.md', 'researcher.md', ...reviewers])('%s puts independent calls in the same turn', (f) => {
+  // parallel tool calls). A track has the line in its mission.
+  it.each(['researcher.md', ...reviewers])('%s puts independent calls in the same turn', (f) => {
     expect(read(f).replace(/\r?\n\s*/g, ' ')).toContain('Independent calls go in the same turn.');
-  });
-
-  // ONE-SLOW-CALL-1: slow commands in one turn add up past the 5 minute prompt cache, so a track starts at most one.
-  const ONE_SLOW = 'at most one slow command (`heavy`, `gates`, `test`, vitest) per turn, as the last call';
-  it.each(['agents/track.md', 'agents/track-d.md', 'docs/mission-template.md'])('%s says at most one slow command per turn, last', (f) => {
-    const s = fs.readFileSync(path.resolve(DIR, '..', f), 'utf8').replace(/\r?\n\s*/g, ' ');
-    expect(s.replace(/At most one slow/g, 'at most one slow').split(ONE_SLOW)).toHaveLength(2);
   });
 
   it('the one-slow-command rule is text only: the rule inventory names no guard for it', () => {
@@ -71,10 +64,8 @@ describe('the agent files', () => {
 
   // QUIET-TOOLS-1 (owner 22.12): nobody reads the text between tool calls, and every later turn pays for it again. The
   // list comes from the folder, so a new reviewer or track file without the line fails here.
-  const QUIET =
-    '- **Quiet between tool calls:** do not narrate between tool calls; write prose only in the final report. A message a rule asks for (SendMessage, a question to the orchestrator) is not narration.';
   it.each(files.filter((f) => /^(track|reviewer)/.test(f)))('%s has the shared no-narration line once', (f) => {
-    expect(read(f).split(/\r?\n/).filter((l) => l === QUIET)).toHaveLength(1);
+    expect(read(f).match(/^- \*\*Quiet between tool calls:\*\* do not narrate between tool calls; write prose only in the final report\./gm)).toHaveLength(1);
   });
 
   // QUIET-TOOLS-1: the owner chose to keep the model and effort levels; changing one is an owner decision.
@@ -107,20 +98,12 @@ describe('the agent files', () => {
     expect(read(f)).not.toMatch(/Use PowerShell only when/);
   });
 
-  // B8-5: track-d had drifted from track: both carry the machine-applicable WIRE forms, the GATE line, the 10-file
-  // rule, the redirect ban and the Grep tool (not Bash grep), and point to the mission for Decide or ask.
-  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms, the GATE line and the shared shell and gate rules', (f) => {
+  // B8-5: track-d had drifted from track: both carry the three WIRE forms the merge applies by itself.
+  it.each(['track.md', 'track-d.md'])('%s has the WIRE forms', (f) => {
     const s = read(f).replace(/\r?\n\s*/g, ' ');
     expect(s).toContain('``WIRE src/routes.ts | after `export const routes = [`: `{ path: "/a", view: A },` ``');
     expect(s).toContain('``WIRE src/app.ts | before `export default app;`: `app.use(a);` ``');
     expect(s).toContain('``WIRE src/registry.ts | replace `const registry = [];` with `const registry = [A];` ``');
-    expect(s).toContain('`GATE <failure class> @ <file:line>`');
-    expect(s).toContain('at most 10 files per call');
-    expect(s).toContain('`>` or `>>` redirects');
-    expect(s).toContain('the Grep tool, not Bash `grep`');
-    expect(s).not.toContain('(`grep -n`,');
-    expect(s).toContain('`ravenseat edit <id> --add-files` runs, alone in the call, with no `cd`');
-    expect(s).toContain('as the mission\'s "Decide or ask" says');
   });
 
   // B8-5: the audit-mode text loads only when the prompt says "audit" (a reference file), not on every review.
@@ -194,9 +177,8 @@ describe('the agent files', () => {
     '%s has the validity rule: discard only when disproved, Unverified otherwise',
     (f) => {
       const flat = read(f).replace(/\r?\n\s*/g, ' ');
-      expect(flat).toContain('Discard a hypothesis only when evidence disproves it.');
-      expect(flat).toContain('keep the separate `Unverified: <what>, because <why>.` line.');
-      expect(flat).toContain('Missing evidence alone does not change severity.');
+      expect(flat).toContain('Drop a finding only when evidence disproves it; missing evidence alone does not change severity.');
+      expect(flat.split('`Unverified: <what>, because <why>.`')).toHaveLength(2);
     },
   );
 
