@@ -13,7 +13,7 @@ Do this in each project:
    ravenseat plugins enable fair-share
    ```
 
-2. Let it decide the number of tracks. Add this to the project's `queue.config.json`:
+2. Let it decide the number of tracks: say yes when enable asks in your terminal, or add this to the project's `queue.config.json`:
 
    ```json
    "pluginDecides": { "slots": "fair-share" }
@@ -63,5 +63,5 @@ the session or turn the plugin off, the project stops counting after 30 minutes.
 One small file per project in `~/.ravenseat/fair-share/`: the project's name and folder, a few counts and times. No task titles. Nothing is
 sent anywhere, and a project only writes its own file and the shared number.
 
-To stop, run `ravenseat plugins disable fair-share` and take the `pluginDecides` line out again. You can delete the folder when no
+To stop, run `ravenseat plugins disable fair-share` and take the `pluginDecides` line out again if disable did not. You can delete the folder when no
 project uses it.

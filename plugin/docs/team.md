@@ -35,7 +35,7 @@ name stops with "you are ola in ... already". Alone, you can join and use the li
    ravenseat plugins enable team
    ```
 
-2. **Both: let it act in your own queue.** In your `queue.config.json`, add `"may": ["queue"]` to the plugin's entries under `hooks` (the ones
+2. **Both: let it act in your own queue.** Say yes to the power queue when enable asks in your terminal. Or, in your `queue.config.json`, add `"may": ["queue"]` to the plugin's entries under `hooks` (the ones
    with `team` in them):
 
    ```json
@@ -59,7 +59,7 @@ name stops with "you are ola in ... already". Alone, you can join and use the li
 
 5. **Both: show the page.** On the board, open Plugins and tick **Show the page Team in the menu**.
 
-6. **Both, if you like: let tasks that would be stopped wait their turn.** Add this to your `queue.config.json`:
+6. **Both, if you like: let tasks that would be stopped wait their turn.** Say yes when enable asks about the task order, or add this to your `queue.config.json`:
 
    ```json
    "pluginDecides": { "order": "team" }
