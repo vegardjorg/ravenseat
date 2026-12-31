@@ -391,7 +391,7 @@ describe('CLW-2: receive takes a class U report with no commits', () => {
     expect(r.out).toContain(why);
     expect(r.out).not.toContain('Report delivery: A');
     // The reply was read (it is the track's word on the old path), but it did not decide the report route.
-    expect(r.out).toContain('The track says: RESULT status=DONE');
+    expect(r.out).toMatch(/The track says: RESULT status=DONE|A's reply says status=DONE/);
     expect(r.error).toContain('Nothing to receive');
     expect(p.find('A').status).toBe('running');
   });

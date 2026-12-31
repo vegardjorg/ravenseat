@@ -63,7 +63,8 @@ const ROWS = Object.freeze([
     'comes with a reminder to start the answer with one line saying it was received and what happens with it; no ' +
     'tool call is denied. strict: the first tool call after your message is denied once until that line is written ' +
     '(OWNER-ACK), one extra model round per message. true in an old config means strict. receipt: when a message you ' +
-    'sent while the session was working comes in, code shows you a check mark and the time; no tool call is denied.',
+    'sent while the session was working comes in, code shows you a check mark and the time. The session then gives one ' +
+    'short reply and ends its turn, while agents and merges go on. No tool call is denied.',
     {
       choices: ['off', 'remind', 'strict', 'receipt'],
       choiceLabels: { off: 'No receipt rule', remind: 'A reminder with each message', strict: 'Deny the first tool call once', receipt: 'A check mark and the time' },

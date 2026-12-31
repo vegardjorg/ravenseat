@@ -274,7 +274,8 @@ describe('acceptance 4: one plain reason', () => {
 
   it('not installed: how to install it; an npm install without its program: that it cannot be started', () => {
     const dir = temp();
-    const at = (platform: string) => ({ platform, env: { PATH: dir } });
+    // PATHEXT in lower case: the look-up is case-sensitive when this runs on Linux.
+    const at = (platform: string) => ({ platform, env: { PATH: dir, PATHEXT: '.exe;.cmd' } });
     expect(opencode.notFound(at('win32'))).toBe('opencode is not installed (no opencode to start on PATH); install it with npm install -g @opencode/cli');
     fs.writeFileSync(path.join(dir, 'opencode.cmd'), '');
     expect(opencode.notFound(at('win32'))).toBe('opencode is on PATH, but Ravenseat cannot start it: there is no opencode.exe beside it, and the file it runs (node_modules/@opencode/cli/bin/opencode.exe) was not found');

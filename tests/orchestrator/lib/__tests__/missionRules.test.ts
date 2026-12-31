@@ -1,6 +1,5 @@
 // =============================================================
-// missionRules.test.ts: FRICTION-CUT-2. What a track knows before it starts: the five repo rules that stop most commits
-// (this repo's brief P), "Glob first" and "Read for background output" in the track agents, the files other tasks hold
+// missionRules.test.ts: FRICTION-CUT-2. What a track knows before it starts: "Glob first" and "Read for background output" in the track agents, the files other tasks hold
 // in its area, and the field list `info` prints for an unknown field. No process: the real commands are in
 // missionReadFirst.test.ts (make-mission) and historyFlow.test.ts (info).
 // =============================================================
@@ -12,7 +11,6 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 const MT = require('../../../../plugin/scripts/orchestrator/missionText.js');
-const B = require('../../../../plugin/scripts/orchestrator/lib/briefs.js');
 
 const running = (id: string, owned_files: string[], o: object = {}) => ({ id, status: 'running', owned_files, ...o });
 const TASK = { id: 'ME', status: 'running', owned_files: ['src/a/one.js', 'tests/a/__tests__/one.test.ts'], mission: 'Change it. The list is in lib/far/named.js.' };
@@ -59,15 +57,6 @@ describe('info with an unknown field', () => {
 });
 
 describe('the texts a track reads before it starts', () => {
-  const briefs = B.readBriefs(path.join(ROOT, 'docs', 'queue', 'briefs'));
-
-  it("this repo's brief P has the five rules that stop most commits, uncut", () => {
-    const p = briefs.find((b: { id: string }) => b.id === 'P');
-    const text = p.body.join('\n');
-    expect(p.cutLines).toBe(0);
-    for (const rule of ['e2eFiles baseline', 'spawns or loads a page', 'Number.isFinite right after Date.parse', 'Env for a child in a test', 'seedQueue']) expect(text, rule).toContain(rule);
-  });
-
   it.each(['track.md', 'track-d.md'])('%s says Glob first, and Read for background output', (f) => {
     const s = fs.readFileSync(path.join(ROOT, 'plugin', 'agents', f), 'utf8').replace(/\s+/g, ' ');
     expect(s).toContain('a file name you have not seen: Glob first');

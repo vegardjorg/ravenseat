@@ -149,8 +149,8 @@ yourself<CLIENT_EVIDENCE_GUARD>.
   CHANGELOG.md: merge folds it in. Only for a user-visible change: user effect first, no task id;
   internal work (own tests, CI, red team, refactors) writes none.
 <!-- /when -->
-- NEVER push, merge your branch into the base branch, deploy, run migration commands, run a dev server, open a preview
-  or post on GitHub.
+- NEVER push, merge your branch into the base branch, deploy, run migration commands, run a dev server or open a preview,
+  and never post on GitHub.
 - End a program by its stop command or time limit; still running: leave it, report its pid. Never
   `taskkill`, `Stop-Process`, `pkill`: other tracks run the same scripts.
 
@@ -253,7 +253,7 @@ whole flows per client; a row before a new test, a new test before a new file.
 <!-- when: fix -->
 **Report:** after the last commit and green precheck, Write `<folder>/judgement.json` and run `ravenseat draft-result
 <TRACK> --scratchpad "<scratchpad-root>" --judgement "<folder>/judgement.json"` (no `--force`): it writes
-`track-result.md`. The answer STARTS with its RESULT line, no spaces in values:
+`track-result.md` (long version there<CLIENT_REPORT_WITH>). The answer STARTS with its RESULT line, no spaces in values:
 `RESULT status=DONE|PARTIAL branch=<branch> head=<sha> commits=<n> migr=<first-last|-> gates=TARGETED|OK|RED probe=<before→after|-> ownerQuestions=<n> edge=<functions|->`
 The answer is at most 1,500 characters: the RESULT line, at most 5 lines, then the path to `track-result.md`.
 `judgement.json` holds `status`, `summary` (each finding fixed, with file:line, or why not), `ownerQuestions`,

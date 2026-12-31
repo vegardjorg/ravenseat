@@ -284,6 +284,7 @@ export const PRODUCT_TEMP = [
   'ravenseat-base-slot-',
   'ravenseat-no-global-gitignore-',
   'ravenseat-issues-',
+  'ravenseat-issue-check-', // lib/issueCheck.js: the copy an issue check reads
   'ravenseat-kickstart-',
   'ravenseat-review-rest-',
   'ravenseat-setup-merge-',

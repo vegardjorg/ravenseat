@@ -114,7 +114,7 @@ describe('acceptance 1: a made-up client in the table is known in every place th
     const dir = path.join(home, 'acme');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'acme.cmd'), '');
-    expect(CP.presence('acme', { env: { APPDATA: home, PATH: '', PATHEXT: '.CMD' }, platform: 'win32', savedPath: () => null })).toEqual({ bin: 'acme', where: 'folder', dir });
+    expect(CP.presence('acme', { env: { APPDATA: home, PATH: '', PATHEXT: '.cmd' }, platform: 'win32', savedPath: () => null })).toEqual({ bin: 'acme', where: 'folder', dir });
     const tasks = [{ id: 'A-1', status: 'waiting', client: 'acme' }];
     const rows = CP.clientRows({ tasks, config: {}, projectRoot: home, home, env: {}, cli: 'ravenseat', configFile: 'c' });
     expect(rows.map((r: any) => r.id)).toEqual(['codex', 'antigravity', 'opencode', 'grok', 'acme']);

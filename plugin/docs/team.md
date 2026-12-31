@@ -83,7 +83,7 @@ name stops with "you are ola in ... already". Alone, you can join and use the li
 | You want to | Command |
 |---|---|
 | see the newest list | `ravenseat team status`. The page Team, and `--json`, show the list from the last exchange |
-| add a task | `ravenseat team add "Login form" --description "With a reset link" --link https://github.com/example/app/issues/7` |
+| add a task | `ravenseat team add "Login form" --description "With a reset link" --link https://example.com/tasks/7` |
 | set who is responsible, or nobody | `ravenseat team assign t-1a2b3c4d kari`, or `none` as the name |
 | take a task off the list | `ravenseat team drop t-1a2b3c4d`: one that nobody has started, your own, or one whose person [is away](#when-someone-is-away) |
 | start a task of yours that was stopped | `ravenseat team allow LOGIN-2`, with the task's id in your own queue |

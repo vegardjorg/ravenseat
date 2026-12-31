@@ -30,22 +30,22 @@ const T0 = Date.parse('2026-12-16T10:00:00Z');
 const skip = (o: Record<string, unknown> = {}) => ({ step: 'receive', task: 'T-1', head: TIP, kind: 'skip', reason: 'status=PARTIAL', ...o });
 
 describe('a skip: one log line with its reason, AUTO SKIP once', () => {
-  it('the decide skip of a PARTIAL delivery is written and printed once; the next pulse is quiet', () => {
+  it('the decide skip of a RED delivery is written and printed once; the next pulse is quiet', () => {
     const folder = tmp();
-    const line = `RESULT status=PARTIAL branch=queue/T-1 head=${TIP.slice(0, 12)} commits=1 migr=- gates=TARGETED probe=- ownerQuestions=0 edge=-`;
+    const line = `RESULT status=DONE branch=queue/T-1 head=${TIP.slice(0, 12)} commits=1 migr=- gates=RED probe=- ownerQuestions=0 edge=-`;
     const actions = AU.decide(
       { tasks: [{ id: 'T-1', status: 'running', branch: 'queue/T-1' }] },
-      { mode: 'safe', deliveries: [{ id: 'T-1', status: 'PARTIAL', line, branch: 'queue/T-1', tip: TIP }], memory: [], receiving: [] },
+      { mode: 'safe', deliveries: [{ id: 'T-1', status: 'DONE', line, branch: 'queue/T-1', tip: TIP }], memory: [], receiving: [] },
     );
     expect(actions[0].kind).toBe('skip');
     const decisions = actions.map((x: { taskId: string; kind: string; reason: string }) => ({ step: 'receive', task: x.taskId, head: TIP, kind: x.kind, reason: x.reason }));
 
     const first = AL.recordDecisions(folder, decisions, { now: T0, session: 'orch', mode: 'safe' });
     expect(first.error).toBeNull();
-    expect(first.lines).toEqual(['AUTO SKIP T-1 (receive): status=PARTIAL']);
+    expect(first.lines).toEqual(['AUTO SKIP T-1 (receive): gates=RED']);
     const rows = AL.readRows(folder);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ step: 'receive', task: 'T-1', head: TIP, kind: 'skip', reason: 'status=PARTIAL', session: 'orch', mode: 'safe', time: '2026-12-16T10:00:00.000Z' });
+    expect(rows[0]).toMatchObject({ step: 'receive', task: 'T-1', head: TIP, kind: 'skip', reason: 'gates=RED', session: 'orch', mode: 'safe', time: '2026-12-16T10:00:00.000Z' });
 
     const second = AL.recordDecisions(folder, decisions, { now: T0 + 300_000, session: 'orch', mode: 'safe' });
     expect(second.lines).toEqual([]);

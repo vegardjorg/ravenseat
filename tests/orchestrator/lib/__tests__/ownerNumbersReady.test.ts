@@ -231,7 +231,7 @@ describe('OWNER-NUMBERS-READY-1: a numbered owner answer gets a ready next step'
       const withReading = PG.assess(`${MERGE} --owner-said "${line}" --reading "T-1: ${READY_YES} '${line}'"`, ctx);
       for (const f of [plain, withReading]) {
         expect(f?.decision, agentType).toBe('deny');
-        expect(f.reason, agentType).toContain('a queue agent never passes it');
+        expect(f.reason, agentType).toContain('A queue agent never speaks for the owner');
       }
       expect(plain.reason, agentType).not.toContain('--reading');
     }
