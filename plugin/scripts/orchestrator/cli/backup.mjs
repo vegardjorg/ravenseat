@@ -12,7 +12,8 @@
 //       The git-ignored folders and files of the project that go in too (lib/backupFolders.js). None from the start.
 //
 // on, off, now and folders add and remove are refused in a track worktree, a hook, a helper run and a builder. The push guard denies `backup` to
-// queue agents (it is not in lib/pushGuard.js AGENT_QUEUE_COMMANDS), and lib/writeGuard.js closes backup.json to them.
+// queue agents (it is not in lib/pushGuard.js AGENT_QUEUE_COMMANDS), and lib/writeGuard.js closes backup.json to them. A plugin,
+// and an agent under another client, may not run on or folders at all, the list too (lib/pluginActions.js OWNER_ONLY, OWNER_HARM).
 //
 // Used by: queue.mjs. Tested in: __tests__/backupFlow.test.ts.
 // =============================================================
@@ -222,10 +223,10 @@ async function folderAdd() {
   if (row.why) die(`backup folders: ${row.path} cannot be chosen: ${row.why}. ${NOTHING}`);
   // Read again: counting a large folder takes a while, and another choice can have been saved meanwhile.
   B.changeChoice(FOLDER, { folders: BF.withFolder(B.readChoice(FOLDER).choice, row.path, all) });
-  logBackup('backup-folders', { path: row.path, all });
+  logBackup('backup-folders', { path: row.path, all, by: 'owner' });
   console.log(`backup: ${chosenText({ path: row.path, all })} goes in from the next backup on. ${sizeLines(row).join('. ')}.`);
   if (all) console.log('Files that are no text cannot be checked for keys: they are copied as they are.');
-  else if (row.other.files) console.log(`The other files stay out; with --all they go in too, unchecked for keys.`);
+  else if (row.other.files || row.more) console.log(`The other files stay out; with --all they go in too, unchecked for keys.`);
   const size = (B.status({ folder: FOLDER }).sizeBytes ?? 0) + row.text.bytes + (all ? row.other.bytes : 0);
   if (size > B.LARGE_BYTES) console.log(`WARNING: the backup repo can then be about ${B.sizeText(size)}, which is large for a repo.`);
 }
@@ -237,7 +238,7 @@ function folderRemove() {
   const { list, bad } = BF.chosen(choice);
   if (!list.some((f) => BF.form(f.path) === BF.form(p)) && !bad.some((x) => x.file === word)) die(`backup folders: ${p} is not chosen. ${NOTHING}`);
   B.changeChoice(FOLDER, { folders: BF.withFolder(choice, p, null) });
-  logBackup('backup-folders', { path: p, removed: true });
+  logBackup('backup-folders', { path: p, removed: true, by: 'owner' });
   console.log(`backup: ${p} stays out from the next backup on. Older copies stay in the backup repo's history.`);
 }
 

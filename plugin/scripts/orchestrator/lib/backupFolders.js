@@ -68,9 +68,10 @@ function withFolder(choice, p, all) {
 // ---- What never goes in ---------------------------------------------------------------------------------------------------
 
 /**
- * The rule for one project: { base, whyNot(rel, dir), headWhy({ rel, dir }) }. whyNot says why a name is never copied, or null;
- * headWhy asks it of an entry itself and looks at the disk too. The folders that can be made again are the ones catalog.js
- * passes over and the config's sharedLinks.
+ * The rule for one project: { base, whyNot(rel, dir), headWhy({ rel, dir, inside }) }. whyNot says why a name is never copied, or
+ * null; headWhy asks it of an entry itself and looks at the disk too. An entry that can be made again is one catalog.js passes
+ * over or one of the config's sharedLinks. Inside a folder the owner ticked, a build/ or vendor/ is theirs: only node_modules
+ * and caches stay out there. `inside`: git names the entry by itself, but it lies in a ticked folder.
  */
 function rulesOf({ root, folder = null, cfg = {}, configFile = null }) {
   const base = fs.realpathSync.native(root);
@@ -90,12 +91,13 @@ function rulesOf({ root, folder = null, cfg = {}, configFile = null }) {
     if (p === config) return 'the backup has it already';
     if (fileRule(name)) return 'a key file';
     if (!dir) return isTmp(name) || TEMP.test(name) ? 'a temporary file' : null;
-    return MADE_AGAIN.test(`${p}/`) || CACHE.test(name) || links.includes(p) ? 'can be made again' : null;
+    return /^node_modules$/i.test(name) || CACHE.test(name) ? 'can be made again' : null;
   };
-  const headWhy = ({ rel, dir }) => {
+  const headWhy = ({ rel, dir, inside = false }) => {
     // The choice is kept as projectPath() writes it, so a name it changes (a space at the end) could never be found again.
     const why = PP.projectPath(rel) === rel ? whyNot(rel, dir) : 'a name a backup cannot store';
     if (why) return why;
+    if (dir && !inside && (MADE_AGAIN.test(`${plain(rel)}/`) || links.includes(plain(rel)))) return 'can be made again';
     const at = path.join(base, rel);
     if (fs.lstatSync(at).isSymbolicLink() || plain(path.relative(base, fs.realpathSync.native(at)).replace(/\\/g, '/')) !== plain(rel)) return 'a link to another place';
     if (!dir) return null;
@@ -205,7 +207,7 @@ function sourcesOf(items, p, base) {
   const same = items.find((x) => form(x.rel) === f);
   if (same) return [same];
   const below = items.filter((x) => under(form(x.rel), f));
-  if (below.length) return below;
+  if (below.length) return below.map((x) => ({ ...x, inside: true }));
   let st;
   try {
     st = fs.lstatSync(path.join(base, p));
@@ -281,8 +283,9 @@ function changed({ root, folder, configFile, choice }, newer) {
 
 // ---- The list the owner chooses from ------------------------------------------------------------------------------------------
 
-/** How many files these are and how large, in words: "12 text files, 3.4 MB". */
+/** How many files these are and how large, in words: "12 text files, 3.4 MB". None found before the count stopped is no number. */
 function words({ files, bytes }, kind, more) {
+  if (more && !files) return `${kind} files not counted`;
   return `${more ? 'more than ' : ''}${files} ${kind} file${files === 1 ? '' : 's'}${files ? `, ${require('./backup.js').sizeText(bytes)}` : ''}`;
 }
 
@@ -330,15 +333,15 @@ function measure(rules, from, left) {
 /**
  * The folders and files the owner can choose from, the chosen ones among them: [{ path, dir, chosen, all, why, ... }], the
  * ones with `why` last. why: it cannot be chosen, or it is chosen and not in the next backup. The others carry measure().
- * `only`: this path alone.
+ * `only`: this path alone. `countMax`: the most files counted in all.
  */
-async function rows({ at, root, folder, cfg, configFile, choice, only = null }) {
+async function rows({ at, root, folder, cfg, configFile, choice, only = null, countMax = COUNT_ALL_MAX }) {
   const { list } = chosen(choice);
   const rules = rulesOf({ root, folder, cfg, configFile });
   const items = await ignored(at, root);
   const wanted = (p) => only === null || form(p) === form(only);
   const mine = (p) => list.find((x) => form(x.path) === form(p));
-  const left = { files: COUNT_ALL_MAX };
+  const left = { files: countMax };
   const row = (p, dir, from) => {
     const c = mine(p);
     const head = { path: p, dir, chosen: !!c, all: c?.all === true };

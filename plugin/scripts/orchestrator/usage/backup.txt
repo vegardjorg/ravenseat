@@ -16,8 +16,9 @@ node scripts/orchestrator/queue.mjs backup folders [--json] | add <path> [--all]
                                                                the project git leaves out, with their size; none goes in
                                                                until you add it. Text files only; --all takes pictures and
                                                                other files too, unchecked for keys. Key files, private
-                                                               paths, links and other git repos never go in. remove leaves
-                                                               the older copies in the repo's history.
+                                                               paths, links, other git repos, node_modules and caches
+                                                               never go in. remove leaves the older copies in the repo's
+                                                               history. Refused to a plugin, as backup on is.
                                                                lib/backupFolders.js)
 node scripts/orchestrator/queue.mjs backup restore <repo or path> [--project <name>] [--machine <name>] [--yes]   (brings
                                                                a backup back into this project, also before init. Shows

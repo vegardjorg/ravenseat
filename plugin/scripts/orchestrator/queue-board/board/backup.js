@@ -194,7 +194,7 @@ function backupFolderRow(r, i) {
     );
   const more = [
     r.why ? `Not in the next backup: ${r.why}.` : null,
-    !r.why && r.other.files && !chosen ? `${r.other.words}: a second tick takes them too.` : null,
+    !r.why && (r.other.files || r.more) && !chosen ? `${r.other.words}: a second tick takes them too.` : null,
     r.big?.length ? `Over 95 MB, so left out: ${r.big.join(', ')}.` : null,
     r.inside?.length ? `Never goes in: ${r.inside.map((x) => `${x.path} (${x.why})`).join(', ')}${r.insideMore ? ` and ${r.insideMore} more` : ''}.` : null,
   ].filter(Boolean);
@@ -202,7 +202,7 @@ function backupFolderRow(r, i) {
     'div',
     { class: 'backup-folder' },
     box(`backup-folder-${i}`, chosen, `${r.path}${r.dir ? '/' : ''}${r.why ? '' : `: ${r.text.words}`}`, (on) => ({ chosen: on, all: false })),
-    chosen && !r.why && (r.other.files || all)
+    chosen && !r.why && (r.other.files || r.more || all)
       ? box(`backup-folder-${i}-all`, all, `Also pictures and other files: ${r.other.words}. They cannot be checked for keys.`, (on) => ({ chosen: true, all: on }))
       : null,
     el('p', { id: `backup-folder-${i}-more`, class: 'setting-explanation', text: more.join(' ') }),

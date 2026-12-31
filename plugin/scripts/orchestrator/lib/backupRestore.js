@@ -290,7 +290,8 @@ async function notIgnored(c, root, chosen) {
 /**
  * Takes out what is no plan document and in no chosen folder (`folderOf`), and of both what is under a private path of either
  * config, in the data folder (`folders`), or protected by the merge guard, such as CLAUDE.md or a skill: both lists come from
- * the repo too, and those files steer the agents here. Only the config of this project may loosen that list.
+ * the repo too, and those files steer the agents here. Only the config of this project may loosen that list. Of a chosen folder
+ * also what lies behind a link here.
  */
 function keepNamedDocs(files, plans, { root, cfg, config, folders, folderOf }, skipped) {
   const { sourcePathError } = require('./queuePlan.js');
@@ -308,6 +309,11 @@ function keepNamedDocs(files, plans, { root, cfg, config, folders, folderOf }, s
     else if (forms.some(isHidden)) why = 'it is under a private path';
     else if (folders.some((f) => PK.inside(at, f))) why = 'it is in the data folder, not a plan document';
     else if (forms.some(steers)) why = 'it is a protected file, such as agent instructions, not a plan document';
+    else if (folderOf(rel)) {
+      // A chosen folder can be linked to a cloud drive here: it is left out, and must not stop the queue from coming back.
+      const link = linkAt(root, at);
+      if (link) why = `${link} here is a link to another place`;
+    }
     if (!why) continue;
     files.delete(rel);
     skipped.push({ file: rel, why });
@@ -337,7 +343,7 @@ function taken(root, rel) {
     const st = fs.lstatSync(path.join(root, ...parts.slice(0, i)), { throwIfNoEntry: false });
     if (!st) return null;
     if (i === parts.length) return st.isFile() ? 'file' : 'other';
-    // A link on the way is not judged here: mustLieIn() stops at it.
+    // A link on the way is not judged here: look() left the file out, and mustLieIn() stops at one made since.
     if (st.isFile()) return 'other';
   }
   return null;
@@ -457,20 +463,28 @@ function namesOther({ found, folder, root, env = process.env }) {
   return typeof named !== 'string' || !require('./projectRoot.js').samePath(path.join(root, named), folder);
 }
 
-/** Stops unless `file` lies in `base` when every link on the way is followed, and is itself no link. */
-function mustLieIn(base, file) {
+/** The first link from `file` up to `base`, `file` itself among them, as a path in `base`; null when there is none. */
+function linkAt(base, file) {
   const linked = (p) => {
     try {
       return fs.lstatSync(p).isSymbolicLink();
     } catch (e) {
-      if (e.code === 'ENOENT') return false;
+      // ENOTDIR: a file lies where one of its folders would be. That file is looked at further up.
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return false;
       throw e;
     }
   };
   for (let p = file; path.relative(base, p) !== ''; p = path.dirname(p)) {
     if (path.dirname(p) === p) stop('path', `${file} is not in ${base}`);
-    if (linked(p)) stop('path', `${path.relative(base, p).replace(/\\/g, '/')} here is a link to another place, so nothing is written through it`);
+    if (linked(p)) return path.relative(base, p).replace(/\\/g, '/');
   }
+  return null;
+}
+
+/** Stops unless `file` lies in `base` when every link on the way is followed, and is itself no link. */
+function mustLieIn(base, file) {
+  const link = linkAt(base, file);
+  if (link) stop('path', `${link} here is a link to another place, so nothing is written through it`);
 }
 
 const sha = (bytes) => require('node:crypto').createHash('sha256').update(bytes).digest('hex');

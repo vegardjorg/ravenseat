@@ -101,6 +101,17 @@ describe('what can be chosen', () => {
     const [r] = await p.rows();
     expect(r.more).toBe(true);
     expect(r.text.words).toContain(`more than ${BF.COUNT_MAX} text files`);
+    expect(r.other.words).toBe('other files not counted');
+  });
+
+  it('failure path: with the count for the whole list used up, a later folder says not counted, never more than 0', async () => {
+    const p = place({ 'big/a': '', 'big/b': '', 'later/c.md': '', 'none/.env': '' }, ['big/', 'later/', 'none/']);
+    const rows = await p.rows([], { countMax: 2 });
+    expect(rows.map((r) => [r.path, r.more, r.text.words, r.other.words])).toEqual([
+      ['big', false, '2 text files, 0.1 MB', '0 other files'],
+      ['later', true, 'text files not counted', 'other files not counted'],
+      ['none', false, '0 text files', '0 other files'],
+    ]);
   });
 
   it('failure path: git that is missing or too slow is an error, never an empty list', async () => {
@@ -122,6 +133,21 @@ describe('acceptance 3: what never goes in, whatever is ticked', () => {
     fs.symlinkSync(path.join(p.root, 'outside'), path.join(p.root, 'notes', 'link'), 'junction');
     const r = await p.take([{ path: 'notes', all: true }], { cfg: { privatePaths: ['notes/private/'] } });
     expect(r.names).toEqual(['notes/a.md', 'notes/deep/b.md']);
+  });
+
+  it('a build, dist or vendor folder inside a ticked one is the owner\'s own and goes in; node_modules and caches stay out', async () => {
+    const p = place(
+      { 'plans/build/a.md': '', 'plans/vendor/deep/dist/b.md': '', 'plans/linked/c.md': '', 'plans/deep/node_modules/x/build/d.md': '', 'plans/.my-cache/e.md': '', 'plans/build/tagged/CACHEDIR.TAG': '', 'build/f.md': '' },
+      ['plans/', 'build/'],
+    );
+    const mine = ['plans/build/a.md', 'plans/linked/c.md', 'plans/vendor/deep/dist/b.md'];
+    const cfg = { sharedLinks: ['plans/linked'] };
+    expect((await p.take([{ path: 'plans' }, { path: 'build' }], { cfg })).names).toEqual(mine);
+    const [row] = await p.rows([], { cfg });
+    expect([row.text.files, row.inside.map((x: Any) => x.path).sort()]).toEqual([3, ['plans/.my-cache', 'plans/build/tagged', 'plans/deep/node_modules']]);
+    // Once git tracks a part of it, git names what is left one by one: it is still inside the folder that was ticked.
+    const at = async () => ({ code: 0, stdout: 'plans/build/\0plans/deep/node_modules/\0', stderr: '' });
+    expect((await p.take([{ path: 'plans' }], { at })).names).toEqual(['plans/build/a.md']);
   });
 
   it('an entry that is itself private, a key or a link is not taken though backup.json names it, and is said', async () => {

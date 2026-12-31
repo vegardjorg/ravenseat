@@ -478,6 +478,17 @@ describe('the page: the section Backup', () => {
       expect(page.activeElement.id).toBe('backup-folders-show');
     });
 
+    it('a folder that was not counted says so, and still has its second tick', async () => {
+      open({ choice: { ...ON, folders: [{ path: 'later', all: false }] }, state: SAVED });
+      const row = { ...ROWS[1], path: 'later', dir: true, more: true, text: size('text files not counted', 0), other: size('other files not counted', 0) };
+      answers = [() => ({ ok: true, folders: [{ ...row, chosen: true }, { ...row, path: 'next' }] })];
+      byId('backup-folders-show').click();
+      await flush();
+      expect(label('backup-folder-0')).toBe('later/: text files not counted');
+      expect(label('backup-folder-0-all')).toBe('Also pictures and other files: other files not counted. They cannot be checked for keys.');
+      expect(byId('backup-folder-1-more').textContent).toBe('other files not counted: a second tick takes them too.');
+    });
+
     it('acceptance 5: ticks are saved with the keyboard alone, and the focus stays on the box', async () => {
       await shown();
       posts.length = 0;

@@ -410,6 +410,28 @@ describe('what changes nothing', () => {
     for (const f of never) expect(fs.existsSync(path.join(p.repo, f)), f).toBe(false);
   });
 
+  it('a chosen folder that is a link here is left out and named, nothing is written through it, and the queue and the rest come back', () => {
+    const old = oldComputer();
+    const linked = ['notes/a.md', 'notes/deep/b.md', 'drafts/sub/c.md'];
+    putAll(old.bare, old.own, [...linked, 'drafts/d.md'].map((f) => `project/${f}`), 'from the backup\n');
+    manifest(old.bare, old.own, { folders: [{ path: 'notes' }, { path: 'drafts' }] });
+    const p = newComputer();
+    const drive = tmp('br-drive-');
+    fs.mkdirSync(path.join(p.repo, 'drafts'));
+    for (const at of ['notes', 'drafts/sub']) fs.symlinkSync(drive, path.join(p.repo, at), 'junction');
+    for (const more of [[], ['--yes']]) {
+      const r = p.run('backup', 'restore', old.bare, ...more);
+      expect(r.code, r.out).toBe(more.length ? 0 : 1);
+      expect(r.out).toContain('project/notes/a.md (notes here is a link to another place)');
+      expect(r.out).toContain('project/notes/deep/b.md (notes here is a link to another place)');
+      expect(r.out).toContain('project/drafts/sub/c.md (drafts/sub here is a link to another place)');
+      expect(r.out).toMatch(/chosen folders written into the project: drafts \(1 file\)\./);
+    }
+    expect(p.queue().tasks.map((t: Any) => t.id)).toEqual(OLD_TASKS().map((t) => t.id));
+    expect(fs.readFileSync(path.join(p.repo, 'drafts', 'd.md'), 'utf8')).toBe('from the backup\n');
+    expect(fs.readdirSync(drive)).toEqual([]);
+  });
+
   it('the time in the manifest is printed as a time, never as the text the repo holds', () => {
     const one = oldComputer();
     const two = oldComputer({ bare: one.bare, tasks: [task('NEWEST')] });

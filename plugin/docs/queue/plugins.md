@@ -1151,6 +1151,7 @@ Some commands stay refused with any power, because what they write would say tha
 | --- | --- |
 | `decide`, `relay`, `apply`, `away apply`, `unlock --force`, `catalog accept`, `owner-log accept`, `surface accept`, and accepting, declining or merging a plan proposal | They record your own yes or your own words, so they need `--by owner` (a plan: `--set-by owner`). A plugin's is always replaced. |
 | `share on` and `off`, `checks turn-on` | They write you as the one who changed what is shared. `settings set` changes another check's setting as the plugin. |
+| `backup on`, `off`, `restore` and `folders` | They decide what leaves this computer or replace the queue, and are always yours. `backup status` and `backup now` work. |
 | `private add` and `remove`, `secrets clean` and `scan` | Their row in the time log always names you. |
 | `qa deviation`, `plan capture`, `issues import` | The task or plan they make is always yours. A plugin can use `add` or `plan new`. |
 | `resume --answer` | The mission would say "The owner's answer". A plugin can use `resolve`, or `edit --bonus`. |
