@@ -607,7 +607,6 @@ const V = require('../../../../plugin/scripts/orchestrator/lib/queueBoard') as {
     option?: { migrations?: boolean; mode?: string },
   ) => { name: string; val: string; standard: string; saverMode: string | null }[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  settingsGroups: (queue: Queue2, option: { config: unknown; migrations?: boolean }) => any;
   SKILL_RULES: { text: string }[];
   QUEUE_HOOKS: { file: string; events: string[]; allMatchers?: boolean }[];
   hooksCoverage: (settings: unknown) => {
@@ -980,11 +979,13 @@ describe('settings and setup', () => {
     expect(V.settings(queue, { mode: 'full' }).map((f) => f.name)).toEqual(L2.LIMIT_NAME);
   });
 
-  it('settingsGroups: the registry rows by category, the lite filter, the storage place and the weakened guards', () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+  it('settingsView: the registry rows by category, the lite filter, the storage place and the weakened guards', () => {
+    /* eslint-disable @typescript-eslint/no-require-imports */
     const KK = require('../../../../plugin/scripts/orchestrator/lib/queueConfig.js');
+    const { settingsView } = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js');
+    /* eslint-enable @typescript-eslint/no-require-imports */
     const queue = { tasks: [], limits: {} };
-    const lite = V.settingsGroups(queue, { config: KK.merge(KK.STANDARD, { mode: 'lite' }), migrations: false });
+    const lite = settingsView({ queue, config: KK.merge(KK.STANDARD, { mode: 'lite' }), migrations: false });
     expect(lite.mode).toBe('lite');
     const limits = lite.categories.find((c: { id: string }) => c.id === 'limits');
     expect(limits.title).toBe('Limits and cost');
@@ -995,7 +996,7 @@ describe('settings and setup', () => {
     expect(limits.rows.find((r: { key: string }) => r.key === 'limits.maxDPlus')).toMatchObject({ hidden: true, fullOnly: true });
     expect(limits.rows[0].storeText).toBe('Saved only for you (queue.json)');
     expect(lite.weakened).toEqual([]);
-    const full = V.settingsGroups(queue, { config: KK.merge(KK.STANDARD, { secretScan: { enabled: false } }) });
+    const full = settingsView({ queue, config: KK.merge(KK.STANDARD, { secretScan: { enabled: false } }), migrations: true });
     expect(full.mode).toBe('full');
     expect(full.weakened.map((w: { key: string }) => w.key)).toEqual(['secretScan.enabled']);
     const guards = full.categories.find((c: { id: string }) => c.id === 'guards');

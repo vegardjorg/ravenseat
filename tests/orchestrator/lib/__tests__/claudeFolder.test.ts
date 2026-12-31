@@ -88,14 +88,13 @@ describe('the Claude folder (issue #6)', () => {
       const dir = path.join(${JSON.stringify(cfg)}, 'projects', slug, 'sx', 'subagents');
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'agent-q9.jsonl'), '{}\\n');
-      const root = ACT.transcriptsRoot(c.MAIN_TREE);
       console.log(JSON.stringify({
         events: e.TRANSCRIPTS,
         expected: path.join(${JSON.stringify(cfg)}, 'projects', slug),
         found: t.findTranscript('q9'),
         file: path.join(dir, 'agent-q9.jsonl'),
         agents: [...(e.agentsBySession(['sx']).get('sx'))],
-        review: ACT.findTranscript(root, 'q9'),
+        review: ACT.findTranscript(e.TRANSCRIPTS, 'q9'),
       }));`;
     const r = child(code, home, { CLAUDE_CONFIG_DIR: cfg });
     expect(r.events).toBe(r.expected);

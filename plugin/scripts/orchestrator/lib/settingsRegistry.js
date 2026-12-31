@@ -466,7 +466,7 @@ function isTunable(key) {
 
 /**
  * The rows `settings advise` (and doctor's advice row) may propose: the public rows, the tunable ones, and every row
- * with advise() (lib/settingsAdvise.js ADVISED_KEYS), in registry order. B7-SETTINGS-PRUNE-PERMS (audit 2.7): an
+ * with advise() (lib/settingsAdvise.js), in registry order. B7-SETTINGS-PRUNE-PERMS (audit 2.7): an
  * internal row with advice (limits.maxDb, review.packs, push.controlsWarning) was left out, so its advice never showed.
  */
 const ADVISED_SETTINGS = Object.freeze(SETTINGS.filter((r) => isPublic(r.key) || isTunable(r.key) || typeof r.advise === 'function'));

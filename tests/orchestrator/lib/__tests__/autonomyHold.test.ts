@@ -126,7 +126,7 @@ describe('rule 1: resume an idle merged partial', () => {
 describe('PARK-MERGE-1B: no park, continue, lift or expire here', () => {
   it('decides nothing for an owner wait over 30 min that blocks a waiting task, nor for an old keyed autonomy park', () => {
     expect(AH.decideHold(queueWith([asking('A1', 45), waiter()]), facts())).toEqual([]);
-    const legacy = review('A1', { parked: { by: AH.AUTONOMY_BY, at: ago(90), key: 'auto-park:A1:q1', wait_on: ['q1'], to: ago(-5) } });
+    const legacy = review('A1', { parked: { by: 'autonomy', at: ago(90), key: 'auto-park:A1:q1', wait_on: ['q1'], to: ago(-5) } });
     expect(AH.decideHold(queueWith([legacy, running('R1')], { resolved: ['q1'] }), facts())).toEqual([]);
     expect(AH.applyHold).toBeUndefined();
     expect(AH.holdLine({ kind: 'park', taskId: 'A1' })).toBeNull();

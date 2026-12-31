@@ -308,19 +308,6 @@ function addCounts(tokens, n) {
   tokens.cache_written_1h += hour ?? 0;
 }
 
-/**
- * The kind of an API error row in a transcript, or null when the row is not one. Claude Code wrote a failed API call
- * as an assistant entry (isApiErrorMessage, the HTTP status, a short code, model "<synthetic>" and "API Error: 529
- * Overloaded ..." as text), and since 2.1.317 also as a system api_error row (F1). Both forms are read by the client
- * host's adapter (its entries, lib/clients/claude/entries.js, 0w W2b1): 429, rate limit or the usage limit code
- * (usage_limit_reached, in both forms since W2b2) -> rate_limit, 529 or overloaded -> overloaded, anything else -> other.
- * A host without a reader gives null.
- * @returns {'rate_limit'|'overloaded'|'other'|null}
- */
-function apiErrorKind(r) {
-  return E()?.entry(r).apiError?.kind ?? null;
-}
-
 // ---- Output split (COST-ORCH-1): thinking, text and tool call arguments ------------------------------------------
 
 /** The characters of one turn, kept per message id (a streamed message spans several rows). */
@@ -376,7 +363,7 @@ function splitOutput(split, output, thinking, chars) {
  *   byModel     { <model>: { turns, tokens, cost_usd } } per real model; cost_usd (the total) is their sum, each model
  *               at its own price. `model` is the most used one (kept for older readers).
  *   tools       { <tool name>: { calls, errors } }; errors = tool_result blocks with is_error for a call of that tool.
- *   api_errors  { rate_limit, overloaded, other } from the API error entries (apiErrorKind); they are not model turns.
+ *   api_errors  { rate_limit, overloaded, other } from the API error entries (the client's entries reader); they are not model turns.
  *   active_s    duration_s minus the gaps longer than `idleGapMin` minutes between two consecutive timestamped
  *               entries; idle_gaps = the number of such gaps.
  *   thinking_tokens  the sum of usage.output_tokens_details.thinking_tokens over the turns that report it, and
@@ -1296,7 +1283,6 @@ module.exports = {
   costByKind,
   costOf,
   costAssumed,
-  apiErrorKind,
   emptyTokens,
   addUsage,
   entriesFor,

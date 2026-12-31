@@ -55,9 +55,6 @@ const EVENT_SCHEMA_VERSION = 1;
  */
 const LAYER_IDS = Object.freeze(['fastLane', 'deferral', 'reuseTip', 'reuseReceive', 'flakyRerunFiles', 'quarantine', 'dynamicBudget', 'delta', 'ciProof']);
 
-/** The gate kinds gates.mjs runs. */
-const GATE_KINDS = new Set(['quick', 'full', 'precheck']);
-
 /** The task id in a queue branch (<prefix><id>), or null for any other branch. */
 function trackFromBranch(branch, prefix = 'queue/') {
   const b = String(branch ?? '');
@@ -302,7 +299,6 @@ function killedDoneRow({ start, stat, time }) {
 module.exports = {
   EVENT_SCHEMA_VERSION,
   LAYER_IDS,
-  GATE_KINDS,
   trackFromBranch,
   gateAttempt,
   gateRow,

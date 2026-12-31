@@ -77,7 +77,7 @@ const queueWith = (tasks: any[], { timed = true, ...extra }: Record<string, any>
 // AUTO-UNBLOCK-2: the branch diff reader is a fact; by default the branch changes no contested file.
 const noDiff = () => [];
 const stepF = (q: any, facts: Record<string, unknown> = {}) => AU.step(q, { unmerged: noDiff, ...facts });
-const planF = (q: any, facts: Record<string, unknown> = {}) => AU.parkPlan(q, { unmerged: noDiff, ...facts });
+const planF = (q: any, facts: Record<string, unknown> = {}) => AU.planParks(q, { unmerged: noDiff, ...facts }).park;
 
 const byId = (q: any, id: string) => q.tasks.find((o: any) => o.id === id);
 
@@ -792,7 +792,7 @@ describe('AUTO-PARK-2 item 2: soft overlap instead of a block', () => {
     soft();
     readers();
     const q = queueWith([review('P', { merge_waiting_on: ['h1'] }), waiter()]);
-    const plan = AU.parkPlan(q, { now: NOW, unmerged: () => ['lib/shared.ts'] });
+    const plan = AU.planParks(q, { now: NOW, unmerged: () => ['lib/shared.ts'] }).park;
     expect(plan.map((p: any) => p.id)).toEqual(['P']);
     AU.applyPark(q, plan);
     C.setClaimDiffReader(() => ({ key: 'k', files: ['lib/shared.ts'] }));

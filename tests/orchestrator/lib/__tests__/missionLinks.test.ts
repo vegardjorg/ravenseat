@@ -102,9 +102,9 @@ describe('taskLinks.missionLines: the track block header lines (pure)', () => {
 describe('missionText.readFirstList: links first, then the mission paths, one cap (pure)', () => {
   const exists = (p: string) => !p.startsWith('missing/');
 
-  it('without links and with the default placing it is exactly readFirstPaths', () => {
+  it('without links and with the default placing it is exactly the entries of readFirstItems', () => {
     const text = 'Read docs/a.md § 2 and src/x.js, then missing/y.md and src/x.js:3-9.';
-    expect(O.readFirstList(text, exists)).toEqual({ read: O.readFirstPaths(text, exists), private: [] });
+    expect(O.readFirstList(text, exists)).toEqual({ read: O.readFirstItems(text, exists).map((x: { entry: string }) => x.entry), private: [] });
   });
 
   it('the links come first and the cap of 12 is shared with the mission paths', () => {

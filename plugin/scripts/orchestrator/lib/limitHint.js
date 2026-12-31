@@ -12,8 +12,6 @@
 //
 // The one message helper for all of them (pure, tested in lib/__tests__/limitHint.test.ts):
 //   - ceilingLines(kind): the exact commands for one ceiling, printed once per round.
-//   - limitedLines({ reason, kind }): "limited: <reason>." plus the commands. The gate queue's memory check (LH-T2)
-//     and the gate queue's wait line call this too.
 //   - overTimeHint(rows): when a ceiling held work back in at least K of the last N rounds within the window (the time
 //     log: `load` rows from fill and pulse, `gate` rows' wait_sec), or the hard stop stopped a round: one hint per
 //     ceiling with the share of rounds and the same commands, with a neutral note on the trade-off. Fill and pulse print
@@ -26,8 +24,6 @@
 /** The project setting for the memory ceiling, and the queue's own override of it (`ravenseat limit`). */
 const SETTING = 'loadGuard.allSlotsFreeMemoryPct';
 const QUEUE_SETTING = 'allSlotsFreeMemoryPct';
-/** The shipped all-slots line (owner 07.12: 40 was too strict on a normal dev machine; off on macOS). */
-const DEFAULT_ALL_SLOTS_PCT = 15;
 /** K of the last N rounds within the window (minutes) before the over-time hint shows. */
 const DEFAULTS = Object.freeze({ k: 3, n: 6, windowMin: 60 });
 /** The commands whose load rows count as a round (start is one task, a sample is the board's own reading). */
@@ -77,16 +73,6 @@ const changeLines = (o = {}) => ceilingLines('memory', o);
 
 /** Does this text already carry commands (so a second message in the same round leaves them out)? */
 const hasChangeLines = (text) => typeof text === 'string' && text.includes(CHANGE_MARK);
-
-/**
- * The message for a place a ceiling holds something back: "limited: <reason>." and the commands.
- * @param {{ reason: string, kind?: string, cli?: string, queueOwn?: boolean }} x reason e.g. "2 of 4 slots: free
- *   memory 12 % (all slots from 15 %)" (lib/loadSlots.js loadSlots().reason) or the gate queue's own wording
- * @returns {string[]}
- */
-function limitedLines({ reason, kind = 'memory', cli = 'ravenseat', queueOwn = false }) {
-  return [`limited: ${String(reason ?? '').replace(/\.$/, '')}.`, ...ceilingLines(kind, { cli, queueOwn })];
-}
 
 /** The middle value (the mean of the two middle ones for an even count), or null for an empty list. */
 function median(list) {
@@ -272,7 +258,6 @@ function doctorRows({ config, queue } = {}) {
 
 module.exports = {
   SETTING,
-  DEFAULT_ALL_SLOTS_PCT,
   DEFAULTS,
   ROUND_COMMANDS,
   GATE_WAIT_S,
@@ -281,7 +266,6 @@ module.exports = {
   ceilingLines,
   changeLines,
   hasChangeLines,
-  limitedLines,
   recentRounds,
   overTimeHint,
   slotsFull,

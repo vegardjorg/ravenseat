@@ -21,7 +21,6 @@ const hooks = require('../../../../plugin/scripts/orchestrator/lib/clients/antig
 const { createHost, BUDGET_MS } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/policyAntigravity.js');
 const { STATE_FILE, TEXT } = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/takeoverReminder.js');
 const bridge = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/bridge.cjs');
-const facts = require('../../../../plugin/scripts/orchestrator/lib/clients/antigravity/facts.js');
 const FAM = require('../../../../plugin/scripts/orchestrator/lib/store/families.js');
 const PE = require('../../../../plugin/scripts/orchestrator/lib/prepushEvidence.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
@@ -629,7 +628,6 @@ describe('the orchestrator keeps its own work, and a subagent is never the orche
     for (const rootConversationId of [7, {}, ' ']) await expect(context({ conversationId: SUB, rootConversationId })).rejects.toThrow('rootConversationId');
     expect((await call({ conversationId: SUB, rootConversationId: TOP }, 'invoke_subagent', { Role: 'x' })).decision).toBe('deny');
     expect((await shell({ conversationId: SUB, rootConversationId: TOP }, 'ravenseat merge A-1')).decision).toBe('deny');
-    expect(facts.HOOK_RULES.subagentField).toBe('rootConversationId');
   });
 
   it('guards.secretReads log lets the read go on with one row, and off says nothing', async () => {

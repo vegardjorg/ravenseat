@@ -33,30 +33,31 @@ const advise = (key: string, facts: object, now: unknown, cfg = config()) => {
   return row.advise(facts, { now, config: cfg });
 };
 
+/** The rows with advise(), sorted. */
+const ADVISED = [
+  'gateQueue.enabled',
+  'gateQueue.slots',
+  'gates.timeoutSec',
+  'limits.dailyBudget',
+  'limits.maxConcurrent',
+  'limits.maxDb',
+  'loadGuard.minFreeMemoryPct',
+  'migrations.folder',
+  'productionBranch',
+  'push.controlsWarning',
+  'review.packs',
+];
+
 describe('the eleven rows with advise()', () => {
   it('names exactly the eleven rows (ST-1 ten, TUNE-OFFER gateQueue.slots)', () => {
-    expect([...A.ADVISED_KEYS].sort()).toEqual(
-      [
-        'gateQueue.enabled',
-        'gateQueue.slots',
-        'gates.timeoutSec',
-        'limits.dailyBudget',
-        'limits.maxConcurrent',
-        'limits.maxDb',
-        'loadGuard.minFreeMemoryPct',
-        'migrations.folder',
-        'productionBranch',
-        'push.controlsWarning',
-        'review.packs',
-      ].sort(),
-    );
-    for (const key of A.ADVISED_KEYS) expect(typeof R.rowFor(key)?.advise, key).toBe('function');
+    const rows = R.SETTINGS.filter((r: { advise?: unknown }) => typeof r.advise === 'function');
+    expect(rows.map((r: { key: string }) => r.key).sort()).toEqual(ADVISED);
   });
 
   // B7-SETTINGS-PRUNE-PERMS (audit 2.7): advise and doctor read ADVISED_SETTINGS, which lost 3 of the 10 rows.
   it('settings advise lists every ADVISED_SETTINGS row: each row with advise() is in it', () => {
     const advised = R.ADVISED_SETTINGS.map((r: { key: string }) => r.key);
-    for (const key of A.ADVISED_KEYS) expect(advised, key).toContain(key);
+    for (const key of ADVISED) expect(advised, key).toContain(key);
     // limits.maxDb is an internal row: its advice now reaches `settings advise`.
     const diffs = A.differences({
       facts: base({ migrationsDir: 'supabase/migrations' }),
@@ -415,7 +416,7 @@ describe('coverage: a basic or weakening row needs advise() or a reason for none
   it('every reason is a sentence and names no row that has advise()', () => {
     for (const [key, why] of Object.entries(A.NO_ADVICE as Record<string, string>)) {
       expect(String(why).length, key).toBeGreaterThan(15);
-      expect(A.ADVISED_KEYS, key).not.toContain(key);
+      expect(ADVISED, key).not.toContain(key);
     }
   });
 });

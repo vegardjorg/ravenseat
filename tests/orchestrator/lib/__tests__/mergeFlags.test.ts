@@ -4,7 +4,7 @@
 // =============================================================
 import { describe, expect, it } from 'vitest';
 
-import { BATCH_ONLY_FLAGS, dryPlanLines, MERGE_SWITCHES, parseMergeArgs, unknownFlagLine, unknownFlags } from '../../../../plugin/scripts/orchestrator/cli/merge/mergeFlags.mjs';
+import { dryPlanLines, MERGE_SWITCHES, parseMergeArgs, unknownFlagLine, unknownFlags } from '../../../../plugin/scripts/orchestrator/cli/merge/mergeFlags.mjs';
 
 describe('unknownFlags', () => {
   it('names a flag merge does not know (17.12: --dry merged for real), each once and in order', () => {
@@ -64,7 +64,7 @@ describe('parseMergeArgs (KS-S38: the hold and the route come from the parsed fl
 
   // Fix round 1 (security M2): cli/merge.mjs lets --plan past the merge hold, so a solo `merge T --plan` merged for real.
   it('refuses the batch-only flags on a solo merge', () => {
-    for (const f of BATCH_ONLY_FLAGS) expect(unknownFlags(['T', f])).toEqual([f]);
+    for (const f of ['--batch', '--plan', '--json', '--auto-batch-run', '--batch-stop', '--skip', '--max']) expect(unknownFlags(['T', f])).toEqual([f]);
     expect(unknownFlags(['T', '--plan', '--json'])).toEqual(['--plan', '--json']);
   });
 

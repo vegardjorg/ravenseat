@@ -28,8 +28,6 @@ const B = require('./logic/base.js');
 const RH = require('./logic/reviewHold.js');
 const { keyOf, MODES } = require('./autonomy.js');
 
-/** The legacy `parked.by` of a park the old rule 2 made (conflicts.js isAutoPark reads it with its key). */
-const AUTONOMY_BY = 'autonomy';
 /** How long the owner wait must be before autoUnblock.js parks the task (a constant, not a setting). */
 const OWNER_WAIT_MIN = 30;
 /** Open block codes that mean the review task waits on the owner (ownerWaits). */
@@ -157,7 +155,6 @@ function holdLine(act, { cli = 'ravenseat' } = {}) {
 }
 
 module.exports = {
-  AUTONOMY_BY,
   OWNER_WAIT_MIN,
   ownerWaits,
   decideHold,

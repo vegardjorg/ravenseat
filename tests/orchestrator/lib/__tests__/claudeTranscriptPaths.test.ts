@@ -24,6 +24,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const ORCH = path.resolve(__dirname, '..', '..', '..', '..', 'plugin', 'scripts', 'orchestrator');
 const TA = require('../../../../plugin/scripts/orchestrator/lib/trackActivity.js');
+const TR = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/transcript.js');
 const ES = require('../../../../plugin/scripts/orchestrator/lib/eventStatistics.js');
 const FR = require('../../../../plugin/scripts/orchestrator/lib/fixRound.js');
 
@@ -73,14 +74,14 @@ describe('transcript paths (characterization)', () => {
     delete process.env.RAVENSEAT_CLAUDE_DIR;
     try {
       delete process.env.QUEUE_TRANSCRIPTS;
-      expect(TA.transcriptsRoot('/srv/my repo/x.y_z')).toBe(
+      expect(TR.transcriptsDir('/srv/my repo/x.y_z')).toBe(
         path.join(os.homedir(), '.claude', 'projects', '-srv-my-repo-x-y-z'),
       );
-      expect(TA.transcriptsRoot('C:\\work\\Æ1')).toBe(path.join(os.homedir(), '.claude', 'projects', 'C--work--1'));
+      expect(TR.transcriptsDir('C:\\work\\Æ1')).toBe(path.join(os.homedir(), '.claude', 'projects', 'C--work--1'));
       process.env.QUEUE_TRANSCRIPTS = '/elsewhere';
-      expect(TA.transcriptsRoot('/srv/repo')).toBe('/elsewhere');
+      expect(TR.transcriptsDir('/srv/repo')).toBe('/elsewhere');
       process.env.QUEUE_TRANSCRIPTS = '';
-      expect(TA.transcriptsRoot('/srv/repo')).toBe('');
+      expect(TR.transcriptsDir('/srv/repo')).toBe('');
     } finally {
       if (before === undefined) delete process.env.QUEUE_TRANSCRIPTS;
       else process.env.QUEUE_TRANSCRIPTS = before;

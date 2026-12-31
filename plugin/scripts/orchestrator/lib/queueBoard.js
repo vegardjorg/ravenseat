@@ -2519,14 +2519,6 @@ function settings(queue, { migrations = true, mode = 'full' } = {}) {
 }
 
 /**
- * The grouped settings for the gear (lib/settingsView.js settingsView): every registry row with its value, default,
- * storage place and marks, by category, plus the mode and the weakened guards (the banner).
- */
-function settingsGroups(queue, { config, migrations = true } = {}) {
-  return require('./settingsView.js').settingsView({ config, queue, migrations });
-}
-
-/**
  * The "Helper agents" tab writes a switch: the body { name, enabled } becomes `ravenseat helpers on|off <name>` (queue.mjs does
  * the write under the lock, never the board). `names` are the helpers in the setup; anything else is refused here.
  * `setup` (helperSetup with the files checked) refuses to switch on a custom helper that is not approved for its file
@@ -3090,7 +3082,6 @@ module.exports = {
   get SETTINGS() {
     return settingsList();
   },
-  settingsGroups,
   settings,
   helperSwitchArgs,
   helperAddArgs,

@@ -663,9 +663,8 @@ describe('M13: sync checks the checkout again under the merge lock, after the ba
 });
 
 // H5 (review 18.12) fix round 1: the resume's merge commit comes from resumeMergeCommit in mergeChecks.mjs (with the
-// commit the fast-forward retry landed first) and mergeCommitFor in lock.mjs delegates to mergeCommitOf. Restoring the
-// old inline logic in either file must go red here.
-describe('H5: merge --resume is wired to resumeMergeCommit and mergeCommitOf', () => {
+// commit the fast-forward retry landed first). Restoring the old inline logic must go red here.
+describe('H5: merge --resume is wired to resumeMergeCommit', () => {
   const ORCH = path.resolve(__dirname, '../../../../plugin/scripts/orchestrator/cli/merge');
   const src = (f: string) => fs.readFileSync(path.join(ORCH, f), 'utf8').replace(/\r\n/g, '\n');
   it('mergeChecks.mjs sets resumeCommit from resumeMergeCommit with the landed sha, the recorded commit, the tip and the base', () => {
@@ -678,18 +677,9 @@ describe('H5: merge --resume is wired to resumeMergeCommit and mergeCommitOf', (
     expect(stmt).toMatch(/recorded[,\s]/);
     expect(stmt).toMatch(/tip: trackTip/);
     expect(stmt).toMatch(/base: BASE/);
-    // The old fallback to mergeCommitFor (which gave the unmerged tip for a squash) is gone from the resume.
-    expect(stmt).not.toMatch(/mergeCommitFor/);
     // The retry's landed commit is set before the resume commit is chosen.
     expect(s.indexOf("resumedGate = { kind: 'green', sha: ff.sha }")).toBeGreaterThan(-1);
     expect(s.indexOf("resumedGate = { kind: 'green', sha: ff.sha }")).toBeLessThan(at);
-  });
-  it('lock.mjs mergeCommitFor delegates to batchMerge mergeCommitOf (the squash lookup)', () => {
-    const s = src('lock.mjs');
-    const body = s.slice(s.indexOf('export function mergeCommitFor'));
-    const fn = body.slice(0, body.indexOf('\n}') + 2);
-    expect(fn).toMatch(/require\('\.\/lib\/batchMerge\.js'\)\.mergeCommitOf\(git, tip, base\)/);
-    expect(fn).not.toMatch(/return first \?\? tip/);
   });
 });
 
@@ -1178,9 +1168,6 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     expect(BM.mergeReady(o, {}).reason).toBe(reason);
     expect(BM.soloLine({ id: 'A', reason }, 'rs')).toBe(`SOLO A: ${reason}`);
     expect(BM.soloLine({ id: 'F', reason: 'a migration (3600-3609) merges solo' }, 'rs')).toBe('SOLO F: a migration (3600-3609) merges solo (rs merge F)');
-    // parsePlan reads both forms.
-    const plan = BM.parsePlan([BM.soloLine({ id: 'A', reason }, 'rs'), BM.soloLine({ id: 'F', reason: 'class D+ always merges solo' }, 'rs')].join('\n'));
-    expect(plan.solo).toEqual([{ id: 'A', reason }, { id: 'F', reason: 'class D+ always merges solo' }]);
   });
 
   it('r1: a stale lock is moved aside atomically; one that turned live meanwhile is put back and stays held', async () => {
@@ -1232,30 +1219,23 @@ describe('AUTO-BATCH: the pure rules (threshold, 0 = off, once, the PARTIAL that
     expect(BM.autoInline(undefined)).toBe(false);
   });
 
-  it('parsePlan and autoSteps: the batch, then the cost-solo merges in delivery order; other SOLO reasons are left', async () => {
-    const plan = [
-      'SOLO E: its test pick is 10 % of the test files, under 20 %: a solo quick gate is cheaper (ravenseat merge E)',
-      'SOLO F: a migration (3600-3609) merges solo (node x/queue.mjs merge F)',
-      BM.planLine({ ids: ['A', 'B', 'C'], base: 'main', head: '0123456789ab' }),
-      'NEXT BATCH D: a conflict with the batch so far in x.txt',
-      'BATCH A: pick 50 % of the test files',
-      'COST: no quick or full run times in test-runs.jsonl: the cost rule was not checked (run times from x)',
-      'VERDICT: BATCH A B C (one gate run for 3; the cost rule was not checked)',
-    ].join('\n');
-    const p = BM.parsePlan(plan);
-    expect(p.verdict).toBe('BATCH');
-    expect(p.chain).toEqual(['A', 'B', 'C']);
-    expect(p.solo.map((s: { id: string }) => s.id)).toEqual(['E', 'F']);
-    expect(p.solo[1].reason).toBe('a migration (3600-3609) merges solo');
-    expect(p.next).toEqual([{ id: 'D', reason: 'a conflict with the batch so far in x.txt' }]);
-    const s = BM.autoSteps(p, ['E', 'A', 'B', 'C', 'D', 'F']);
+  it('autoSteps: the batch, then the cost-solo merges in delivery order; other SOLO reasons are left', async () => {
+    const p = {
+      verdict: 'BATCH',
+      chain: ['A', 'B', 'C'],
+      solo: [
+        { id: 'E', reason: 'its test pick is 10 % of the test files, under 20 %: a solo quick gate is cheaper' },
+        { id: 'F', reason: 'a migration (3600-3609) merges solo' },
+      ],
+      next: [{ id: 'D', reason: 'a conflict with the batch so far in x.txt' }],
+    };
+    const s =BM.autoSteps(p, ['E', 'A', 'B', 'C', 'D', 'F']);
     expect(s.steps.map((x: { args: string[] }) => x.args.join(' '))).toEqual(['merge --batch A B C', 'merge E --without-fill']);
     expect(s.left.map((x: { id: string }) => x.id)).toEqual(['F', 'D']);
     // A SOLO verdict: the chain merges one by one, in delivery order.
-    const solo = BM.parsePlan('VERDICT: SOLO B A (picks 0.60 x quick 10.0 min = 6.0 min < 1.5 x full 10.0 min = 15.0 min: solo quick gates are cheaper)');
+    const solo = { verdict: 'SOLO', chain: ['B', 'A'], solo: [], next: [] };
     expect(BM.autoSteps(solo, ['A', 'B']).steps.map((x: { args: string[] }) => x.args.join(' '))).toEqual(['merge A --without-fill', 'merge B --without-fill']);
-    expect(BM.parsePlan('VERDICT: SOLO (none) (a batch needs 2 in the chain)')).toMatchObject({ verdict: 'SOLO', chain: [] });
-    expect(BM.autoSteps(BM.parsePlan(''), []).steps).toEqual([]);
+    expect(BM.autoSteps({ verdict: null, chain: [], solo: [], next: [] }, []).steps).toEqual([]);
   });
 });
 
@@ -1275,7 +1255,7 @@ describe('AUTO-MERGE-ONE-1: the pure rules of the auto merge of one', () => {
     expect(d).toMatchObject({ start: true, id: 'A', tip: TIP, key: BM.autoKey(['A'], BASE), state: 'start' });
     expect(d.skips).toEqual([]);
     // The run's plan for one eligible task is a SOLO verdict; autoSteps makes it the solo merge without fill.
-    const plan = BM.parsePlan('VERDICT: SOLO A (a batch needs 2 in the chain)');
+    const plan = { verdict: 'SOLO', chain: ['A'], solo: [], next: [] };
     expect(BM.autoSteps(plan, ['A']).steps.map((s: { args: string[] }) => s.args.join(' '))).toEqual(['merge A --without-fill']);
     // Evidence green on the tip counts as the proof too; full mode works as safe does.
     expect(one([cand(clean('A'), { gate: 'green' })], { mode: 'full' }).start).toBe(true);

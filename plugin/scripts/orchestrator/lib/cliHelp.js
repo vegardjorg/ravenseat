@@ -190,14 +190,6 @@ function fullHelp(source, scripts, ravenseat = 'ravenseat', { plugins = [] } = {
   ];
 }
 
-/** The lines of one queue command, or null when queue.mjs has no usage line for it. */
-function commandHelp(source, command, ravenseat = 'ravenseat') {
-  const lines = usageBlocks(source, ravenseat)
-    .filter((b) => b.command === command)
-    .flatMap((b) => b.lines);
-  return lines.length ? lines : null;
-}
-
 /** Optimal string alignment distance (Levenshtein plus swapping two neighbors, so "shwo" -> "show" is 1). */
 function editDistance(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
@@ -338,7 +330,6 @@ module.exports = {
   usageBlocks,
   scriptHeader,
   fullHelp,
-  commandHelp,
   editDistance,
   suggest,
   unknownCommandMessage,

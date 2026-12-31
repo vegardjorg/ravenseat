@@ -234,10 +234,10 @@ describe('lib/awayMode.js', () => {
     temporary.push(folder);
     expect(AW.summary({}, folder).text).toBe('approvals.mode ask, at home, 0 queued ask(s) open');
     AW.writeState(folder, { on: true, by: 'owner' });
-    AW.writeAsks(folder, { 'ask-1': { status: 'queued', question: true }, 'ask-2': { status: 'applied' } });
+    AW.updateAsks(folder, () => ({ 'ask-1': { status: 'queued', question: true }, 'ask-2': { status: 'applied' } }));
     expect(AW.summary({}, folder)).toMatchObject({ on: true, open: 1, text: 'approvals.mode ask, away (ravenseat away on), 1 queued ask(s) open' });
     // A line whose owner question was not registered (the detached child failed) is named.
-    AW.writeAsks(folder, { ...AW.readAsks(folder), 'ask-3': { status: 'queued', question: false } });
+    AW.updateAsks(folder, () => ({ ...AW.readAsks(folder), 'ask-3': { status: 'queued', question: false } }));
     expect(AW.summary({}, folder).text).toBe('approvals.mode ask, away (ravenseat away on), 2 queued ask(s) open, 1 without an owner question yet');
     AW.writeState(folder, { on: false });
     expect(AW.summary({ approvals: { mode: 'queue' } }, folder).text).toContain('away (approvals.mode queue)');
@@ -440,8 +440,8 @@ describe('red first r3: the answer binds the exact line, ids are never reused, a
   it('H1: an applied record never goes back to queued (no replay)', () => {
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'queue-away-r-'));
     temporary.push(folder);
-    AW.writeAsks(folder, { 'ask-1': { command: 'x', status: 'applied' } });
-    AW.writeAsks(folder, { 'ask-1': { command: 'x', status: 'queued' } });
+    AW.updateAsks(folder, () => ({ 'ask-1': { command: 'x', status: 'applied' } }));
+    AW.updateAsks(folder, () => ({ 'ask-1': { command: 'x', status: 'queued' } }));
     expect(AW.readAsks(folder)['ask-1'].status).toBe('applied');
   });
 
@@ -586,7 +586,7 @@ describe('red first r4: claim re-checks, secrets never queued, the bind covers r
     const p = project();
     const file = path.join(p.folder, 'queued-asks.json');
     fs.writeFileSync(file, '{"ask-1": {"status": "applied"');
-    expect(() => AW.writeAsks(p.folder, { 'ask-2': { status: 'queued' } })).toThrow(/not overwritten/);
+    expect(() => AW.updateAsks(p.folder, () => ({ 'ask-2': { status: 'queued' } }))).toThrow(/not overwritten/);
     expect(AW.queueAsk({ folder: p.folder, command: LINE, tool: 'Bash', cwd: p.folder, register: () => true }).id).toBeNull();
     expect(fs.readFileSync(file, 'utf8')).toBe('{"ask-1": {"status": "applied"');
     expect(AW.readAsks(p.folder)).toEqual({});
@@ -974,7 +974,7 @@ describe('AUD-B3-4: away nights give no dialog, a busy switch file is not "at ho
     expect(AW.queueAsk({ folder, command: line, rule: 'override-flag', cwd: folder, register })).toMatchObject({ id: 'ask-2', reused: false });
     // a record whose id clashed (question 'conflict') is not reused either
     const asks = AW.readAsks(folder);
-    AW.writeAsks(folder, { ...asks, 'ask-2': { ...asks['ask-2'], question: 'conflict' } });
+    AW.updateAsks(folder, () => ({ ...asks, 'ask-2': { ...asks['ask-2'], question: 'conflict' } }));
     expect(AW.queueAsk({ folder, command: line, rule: 'override-flag', cwd: folder, register }).id).toBe('ask-3');
   });
 });

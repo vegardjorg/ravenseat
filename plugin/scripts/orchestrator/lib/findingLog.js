@@ -43,8 +43,8 @@
 // left gets a newline first. The highest id comes from a sidecar index (findings.jsonl.lastid.idx), so append parses
 // only the rows since its last call; a missing or stale index is rebuilt from the file and its archives.
 //
-// FOLLOW-UPS (setFixedBy): old lines are never rewritten. A later fact (the commit that fixed a deferred finding) is a
-// follow-up row { update: 'fixed_by', item, fixed_by, time }, and read merges the latest follow-up per item (the review
+// FOLLOW-UPS: old lines are never rewritten. A later fact is a follow-up row; the commit that fixed a deferred finding
+// is { update: 'fixed_by', item, fixed_by, time } in older files, and read merges the latest follow-up per item (the review
 // item key, or the row id for sources without one) into the row.
 //
 // The stage of an old row (GF-1 import, setStages) is a follow-up too: { update: 'stage', item: <row id>, stage, time },
@@ -613,26 +613,6 @@ function append(root, input, o = {}) {
 }
 
 /**
- * Records the commit that fixed a finding as a follow-up row (old lines are never rewritten; read merges it).
- * @param {string} [root]
- * @param {string} item  the review item key (reviewer-security#2:M1), or the row id (F-118) for a source without one
- * @param {string} commit  the sha
- * @param {{ now?: number, waitMs?: number }} [o]
- */
-function setFixedBy(root, item, commit, o = {}) {
-  const key = String(item ?? '').trim();
-  if (!key || !TOKEN.test(key)) throw fail('item', 'is required (an item key or a row id)');
-  const fixedBy = sha('sha', commit);
-  if (!fixedBy) throw fail('sha', 'is required');
-  const task = o.task != null ? String(o.task).trim() : '';
-  if (o.task != null && (!task || !TOKEN.test(task))) throw fail('task', 'must be a valid task id');
-  const file = fileOf(root);
-  const row = { update: 'fixed_by', item: key, ...(task ? { task } : {}), fixed_by: fixedBy, time: utc(o.now ?? Date.now()) };
-  withLock(file, () => require('./store/logBackend.js').append(file, row, { rotate: 'monthly', now: o.now ?? Date.now() }), o.waitMs);
-  return row;
-}
-
-/**
  * Records the stage of old rows (the GF-1 import, lib/findingSources.js stagePlan) as follow-up rows
  * { update: 'stage', item: <row id>, stage, time }, all under one lock. Old lines are never rewritten; read merges a
  * follow-up only into a row without a stage. Throws on an invalid id or stage before anything is written.
@@ -726,8 +706,6 @@ function groupBy(rows, keyOf) {
 
 /** The rows per class. */
 const byClass = (rows) => groupBy(rows, (r) => r?.class ?? 'other');
-/** The rows per area ('-' for rows without files). */
-const byArea = (rows) => groupBy(rows, (r) => r?.where?.area ?? '-');
 
 module.exports = {
   FILE_NAME,
@@ -749,10 +727,8 @@ module.exports = {
   fileOf,
   read,
   append,
-  setFixedBy,
   setStages,
   setVerdict,
   setOutcome,
   byClass,
-  byArea,
 };

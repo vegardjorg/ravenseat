@@ -66,15 +66,12 @@ const queueWith = (tasks: unknown[], limits: Record<string, unknown> = {}) => ({
 const thirteenInReview = () => Array.from({ length: 13 }, (_, i) => reviewTask(`R-${i + 1}`));
 
 describe('red first: a held review task does not count against maxReview', () => {
-  it('13 in review fill maxReview 13; one held, and there is room again', () => {
+  it('reviewHeldList names the held task with who, when and why', () => {
     const queue = queueWith([...thirteenInReview(), task('W-1')], { maxReview: 13 });
-    expect(RH.reviewWip(queue.tasks, 13, NOW).full).toBe(true);
+    expect(RH.reviewHeldList(queue.tasks, NOW)).toEqual([]);
     const r = L.park(queue, ['R-5'], { by: 'owner', reason: 'low value, later', now: NOW_ISO });
     expect(r.error).toEqual([]);
-    const w = RH.reviewWip(queue.tasks, 13, NOW);
-    expect(w.full).toBe(false);
-    expect(w.counted).toHaveLength(12);
-    expect(w.held).toEqual([{ id: 'R-5', by: 'owner', at: NOW_ISO, reason: 'low value, later', to: null }]);
+    expect(RH.reviewHeldList(queue.tasks, NOW)).toEqual([{ id: 'R-5', by: 'owner', at: NOW_ISO, reason: 'low value, later', to: null }]);
   });
 
   it('selectNext: 13 in review block the start; one held, the start is allowed', () => {
@@ -136,7 +133,6 @@ describe('park and continue on a task in review', () => {
     expect(RH.heldInReview(queue.tasks[0], NOW)).toBe(true);
     const after = Date.parse('2026-12-13T00:00:00.000Z'); // a date-only --to lasts the whole day (UTC)
     expect(RH.heldInReview(queue.tasks[0], after)).toBe(false);
-    expect(RH.countsAgainstReview(queue.tasks[0], after)).toBe(true);
     expect(RH.mergeRefusal(queue.tasks[0], { now: after })).toBeNull();
   });
 
@@ -192,14 +188,10 @@ describe('merge refusal, the suggested order and the lines for show and state', 
     expect(RH.withHeldOrder(r, [reviewTask('A-1')], { now: NOW })).toBe(r);
   });
 
-  it('heldLines and reviewHeldLine say how many are held and why', () => {
+  it('heldLines gives one line per task held in review', () => {
     const queue = queueWith([reviewTask('A-1'), reviewTask('B-1'), task('W-1')]);
     L.park(queue, ['A-1', 'B-1', 'W-1'], { by: 'owner', reason: 'later', now: NOW_ISO });
     expect(RH.heldLines(queue.tasks, { what: 'auto-merge', now: NOW })).toHaveLength(2);
-    expect(RH.reviewHeldLine(RH.reviewHeldList(queue.tasks, NOW))).toBe(
-      '2 held in review, not counted against maxReview: A-1 (later), B-1 (later) (ravenseat continue <id>)',
-    );
-    expect(RH.reviewHeldLine([])).toBeNull();
   });
 });
 

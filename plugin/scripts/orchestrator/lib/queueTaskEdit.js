@@ -5,7 +5,7 @@
 // calls queue.mjs, so the lock, the atomic write, the changelog and "Undo" are the same as for the bulk actions.
 //   - Cancel and decline: only a task that is waiting (also on hold or in the batch queue) or proposed. A running,
 //     picked or review task is never cancelled from the board (an agent or a person may be working on it); the board
-//     shows the CLI command instead (cliCancelHint). Declining a proposal is cancelling it with the reason as a remark.
+//     shows the CLI command instead (board/edit.js). Declining a proposal is cancelling it with the reason as a remark.
 //   - Edit: the fields in EDIT_FIELDS (the description is the short human summary, lib/taskDescription.js), only for
 //     waiting and proposed tasks. The result is checked with queueLogic.validate, the same check `queue.mjs add` and
 //     `edit` run.
@@ -137,18 +137,6 @@ function cancelTask(o, { remark = null, now = new Date().toISOString() } = {}) {
 
 /** The CLI command that cancels a task the board will not cancel itself. */
 const cliCancelCommand = (id) => `ravenseat set ${id} cancelled --remark "<why>"`;
-
-/**
- * The one-line hint the detail panel shows for a running, picked or review task, or null for other statuses.
- * @returns {string|null}
- */
-function cliCancelHint(o) {
-  if (!o || !['running', 'picked', 'review'].includes(o.status)) return null;
-  return (
-    'An agent or a person may be working on this task, so it is not cancelled from the board. ' +
-    `To cancel it: ${cliCancelCommand(o.id)}`
-  );
-}
 
 /**
  * The value of --model or --effort on `add` and `edit`, trimmed. "" means no choice: an empty value, no value (PowerShell
@@ -336,7 +324,6 @@ module.exports = {
   cancelError,
   cancelTask,
   cliCancelCommand,
-  cliCancelHint,
   flagText,
   editFields,
   editPlan,

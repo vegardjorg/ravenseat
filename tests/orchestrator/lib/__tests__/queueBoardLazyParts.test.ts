@@ -30,7 +30,7 @@ const textOf = (n: any): string => (typeof n === 'string' ? n : `${n.attr?.text 
 function client(still = false) {
   const win = { matchMedia: () => ({ matches: still }) };
   // eslint-disable-next-line no-new-func
-  return new Function('el', 'window', `${source}\nreturn { lazyParts, lazyPending, lazyBusy, stateAnswer };`)(stubEl, win) as any;
+  return new Function('el', 'window', `${source}\nreturn { lazyParts, lazyPending, stateAnswer };`)(stubEl, win) as any;
 }
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -163,8 +163,6 @@ describe('lazyParts: one view in parts (board/lazyParts.js)', () => {
     expect(p.attr).toEqual({ role: 'status', class: 'lazy-pending stat-state' });
     expect(textOf(p)).toBe('Working …');
     expect(textOf(client(true).lazyPending('Working …'))).toBe('Loading: Working …');
-    const node = { attr: {} };
-    expect(client().lazyBusy(node, false)).toBe(node);
   });
 });
 

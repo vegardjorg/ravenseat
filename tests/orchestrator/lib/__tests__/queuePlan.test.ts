@@ -932,7 +932,7 @@ type CheckAnswer = {
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const P2 = require('../../../../plugin/scripts/orchestrator/lib/queuePlan') as {
   MODULES: { oid: string; title: string }[];
-  PROJECT_MODULE_SUGGESTION: Record<string, string>;
+  projectModuleSuggestion: () => Record<string, string>;
   modulePlan: (
     queue: object,
     o?: { link?: boolean },
@@ -1024,8 +1024,8 @@ describe('queuePlan: modules from the configuration', () => {
       'Example',
       'No fixed module',
     ]);
-    expect(P2.PROJECT_MODULE_SUGGESTION.notes).toBe('without-module');
-    expect(P2.PROJECT_MODULE_SUGGESTION.setup).toBe('example');
+    expect(P2.projectModuleSuggestion().notes).toBe('without-module');
+    expect(P2.projectModuleSuggestion().setup).toBe('example');
     const queue = {
       areas: { alpha: { title: 'Alpha-area' } },
       projects: {

@@ -3,7 +3,6 @@
 // Claude Code and stay as they are; a build for another client swaps Claude's tool words here and checks the size.
 //
 //   replaceWords      pure: Claude's words in a text become the client's own (HOST_WORDS, plus pairs the caller passes)
-//   claudeOnlyLines   pure: where a built set of files still names a Claude-only word, as "file:line: word"
 //   needsHostNote, HOST_NOTE   the paragraph a ported skill gets when it names a swapped tool, an owner's yes or the board
 //   checkSize         throws with the file and its size when a rule text is not under its client's limit
 //   codexInstructions the Codex text (codex/ORCHESTRATOR.md), size checked. Codex has no package build: the installer
@@ -14,9 +13,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-
-/** Words only Claude Code knows: a tool name or a tool parameter. No instruction for another client may name one. */
-const CLAUDE_ONLY = Object.freeze(['SendMessage', 'subagent_type', 'run_in_background', 'AskUserQuestion']);
 
 /**
  * The tool parameters per client, in order (the longest form first). Tool names come from the client's own map
@@ -69,21 +65,6 @@ function replaceWords(text, words) {
   return { text: out, replaced };
 }
 
-/**
- * Every place a file still names a Claude-only word.
- * @param {Record<string, string>} files relative path to text
- * @returns {string[]} "file:line: word"
- */
-function claudeOnlyLines(files) {
-  const found = [];
-  for (const [file, text] of Object.entries(files)) {
-    text.split(/\r?\n/).forEach((line, i) => {
-      for (const word of CLAUDE_ONLY) if (wordRe(word).test(line)) found.push(`${file}:${i + 1}: ${word}`);
-    });
-  }
-  return found;
-}
-
 /** Does a ported skill text need HOST_NOTE: a word was swapped, or OWNER_STEP matches. */
 const needsHostNote = (text, replaced) => replaced.length > 0 || OWNER_STEP.test(text);
 
@@ -114,5 +95,5 @@ function codexInstructions({ source = CODEX_SOURCE, otherBytes = 0 } = {}) {
 }
 
 module.exports = {
-  CLAUDE_ONLY, HOST_WORDS, HOST_NOTE, CODEX_MAX_BYTES, replaceWords, claudeOnlyLines, needsHostNote, checkSize, codexInstructions,
+  HOST_WORDS, HOST_NOTE, CODEX_MAX_BYTES, replaceWords, needsHostNote, checkSize, codexInstructions,
 };

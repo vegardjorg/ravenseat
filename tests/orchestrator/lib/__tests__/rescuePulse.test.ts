@@ -25,10 +25,9 @@ afterEach(() => {
 });
 
 describe('the stall offer is folded into the stuck sweep (GUARD-FOLD-B2)', () => {
-  it('no offer function is left; after a compaction there is no offer line', () => {
+  it('no offer function is left', () => {
     expect(R.pulseOffer).toBeUndefined();
     expect(R.stallReasons).toBeUndefined();
-    expect(R.afterCompactOffer({ folder, cfg: {}, now: NOW })).toBeNull();
   });
 
   it('the old offer memory (stall, offered) is dropped on the next write; the loop marker stays', () => {

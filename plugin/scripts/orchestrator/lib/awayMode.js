@@ -31,7 +31,7 @@
 //   - the four files (with the spent record below) are closed to Write/Edit and to shell writes for every session (guardsFile, shellWritesFile, used
 //     by the write guard and the push guard); `ravenseat away` is the only writer; a shell line that names the key file
 //     is denied even when it only reads it;
-//   - a record that left "queued" never returns to it (writeAsks keeps the final status), and apply claims each record
+//   - a record that left "queued" never returns to it (updateAsks keeps the final status), and apply claims each record
 //     (status running) under the lock before it runs, so no line runs twice;
 //   - the asks file is not what says a line ran (AUTO-2d): claim writes each id it hands out into the spent record
 //     (<dataFolder>/away-bind.spent, sealed with the bind key, no .prev copy, closed like the key) before the claim,
@@ -354,11 +354,6 @@ function keepFinal(disk, next) {
     else if (d?.status && d.status !== 'queued' && out[id]?.status === 'queued') out[id] = d;
   }
   return out;
-}
-
-/** Writes the asks under the store lock, merged with the disk by keepFinal. Returns what was written. */
-function writeAsks(folder, asks) {
-  return updateAsks(folder, () => asks);
 }
 
 /** Read, change and write the asks under the store lock (fn gets the disk version and returns the new one). */
@@ -1037,7 +1032,6 @@ module.exports = {
   asksTrouble,
   holdsSecret,
   keepFinal,
-  writeAsks,
   updateAsks,
   queueIds,
   nextId,

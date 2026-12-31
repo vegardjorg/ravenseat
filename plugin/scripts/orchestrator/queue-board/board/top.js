@@ -65,41 +65,6 @@ for (const id of ['show-flat', 'show-lanes', 'show-plan', 'show-graph', 'show-ti
   copy();
 }
 
-/** The help lives in the gear. The button switches the panel's content to "How to use the board". */
-function helpSection() {
-  return el(
-    'section',
-    { class: 'setting', 'aria-labelledby': 'setting-help' },
-    el('h3', { id: 'setting-help', class: 'setting-title', text: 'Help' }),
-    // The two buttons sit in a row with a gap (owner 23.11: they were flush against each other).
-    el(
-      'div',
-      { class: 'setting-buttons' },
-      // The id is where "Back to menu" in the help puts focus (B9).
-      el('button', {
-        id: 'settings-open-help',
-        type: 'button',
-        class: 'button button-outline',
-        text: 'How to use the board',
-        onclick: () => {
-          openHelp({ fromSettings: true });
-        },
-      }),
-      // J3: the shortcut overview (board/keys.js), also when the shortcuts are off, so they can be turned on there.
-      el('button', {
-        type: 'button',
-        class: 'button button-outline',
-        text: 'Keyboard shortcuts',
-        'aria-keyshortcuts': 'Shift+?',
-        onclick: () => {
-          closePanel();
-          window.QueueKeys?.open();
-        },
-      }),
-    ),
-  );
-}
-
 /** Theme in the settings: System, Light and Dark as a radio group. */
 function themeSection() {
   const now = themeSelected();
@@ -121,54 +86,6 @@ function themeSection() {
         val === 'system' ? `${text} (follows the operating system)` : text,
       ),
     ),
-  );
-}
-
-/**
- * The picture in the top corner and how much it says. A switch picks the Ravenseat logo (the default, which never
- * talks) or the mascot. The speech choice, Chatty, Events only or Off (stored in localStorage by mascot.js), applies
- * to the mascot only. When the server has turned the mascot off (board.mascot "off" in queue.config.json, or
- * --mascot off), the speech choice is locked.
- */
-function mascotSection() {
-  const m = window.QueueMascotView;
-  if (!m) return el('div', { hidden: true });
-  const now = m.mode();
-  // Hidden completely: the speech choice has no effect until the mascot is shown again.
-  const locked = m.locked() || m.isHidden();
-  return el(
-    'fieldset',
-    { class: 'setting theme-option' },
-    el('legend', { class: 'setting-title', text: 'Logo and mascot' }),
-    figureSwitch(),
-    el('p', {
-      class: 'setting-explanation',
-      text:
-        'Speech bubbles show only with the mascot; the logo never talks. How often the mascot talks: ' +
-        'Off keeps the picture and turns the bubbles off.',
-    }),
-    m.MODE_OPTIONS.map(({ val, text }) =>
-      el(
-        'label',
-        { class: 'theme-row' },
-        el('input', {
-          type: 'radio',
-          name: 'mascot-option',
-          value: val,
-          checked: val === now,
-          disabled: locked,
-          onchange: () => m.setMode(val),
-        }),
-        text,
-      ),
-    ),
-    m.locked()
-      ? el('p', {
-          class: 'empty',
-          text: 'Turned off for this board (board.mascot in queue.config.json or --mascot off).',
-        })
-      : null,
-    hideMascotField(m),
   );
 }
 

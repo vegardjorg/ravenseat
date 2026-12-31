@@ -78,12 +78,10 @@ describe('no Claude-only tool in what another client reads (acceptance 1)', () =
       'antigravity/ORCHESTRATOR.md': read(CLIENTS, 'antigravity', 'ORCHESTRATOR.md'),
     };
     expect(Object.keys(files).length).toBeGreaterThan(30);
-    expect(HI.claudeOnlyLines(files)).toEqual([]);
-  });
-
-  it('a word that is left is reported with its file and line', () => {
-    const files = { 'skills/a/SKILL.md': 'ok\nuse AskUserQuestion\r\n`run_in_background: true`', 'b.md': 'my_subagent_type and SendMessages are other words' };
-    expect(HI.claudeOnlyLines(files)).toEqual(['skills/a/SKILL.md:2: AskUserQuestion', 'skills/a/SKILL.md:3: run_in_background']);
+    const left = Object.entries(files).flatMap(([file, text]) =>
+      text.split(/\r?\n/).flatMap((line, i) => (/\b(?:SendMessage|subagent_type|run_in_background|AskUserQuestion)\b/.test(line) ? [`${file}:${i + 1}: ${line}`] : [])),
+    );
+    expect(left).toEqual([]);
   });
 
   it('the skill keeps its meaning: the Antigravity tool and parameter stand where the Claude ones stood', () => {

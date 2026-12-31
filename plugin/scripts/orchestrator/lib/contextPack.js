@@ -15,7 +15,7 @@
 //     by the language's file names (test_x.py, x_test.py, x_test.go, tests/x.rs).
 //   - importers: one `git grep -l -F` for the owned files' base names (tracked) gives the candidates; each
 //     candidate's import specifiers come from scripts/test-changed.mjs's scanCode (the same lexer the test pick builds
-//     its import graph with; loaded read-only by loadScanner, only from the plugin's own repo copy) or, without it, a
+//     its import graph with; prepare-track loads it, only from the plugin's own repo copy) or, without it, a
 //     regex. A relative specifier is resolved from the file's folder and each folder above it, with the usual
 //     extensions (the cli/context.mjs rule test-changed.mjs uses).
 //   - tests: importers that are test files, test files that name the file (spawned scripts), and a test named after it
@@ -34,7 +34,7 @@
 // (DEFAULT_TIME_LIMIT_MS) stops the importer scan early and says so. The pack is a help, never a gate: prepare-track
 // writes it best effort and a track works the same without it.
 //
-// Pure (buildPack and the scans) except writeContextPack and loadScanner. Tested in lib/__tests__/contextPack.test.ts.
+// Pure (buildPack and the scans) except writeContextPack. Tested in lib/__tests__/contextPack.test.ts.
 // =============================================================
 'use strict';
 
@@ -510,13 +510,7 @@ function probeJoined(joined, exists, extHint = null) {
 /**
  * The repo files a relative (or tsconfig alias / Python module) specifier can mean, tried from the file's folder and
  * each folder above it (the cli/context rule in scripts/test-changed.mjs), with the usual extensions.
- */
-function resolveSpec(from, spec, exists, tsPaths = null) {
-  return resolveRanked(from, spec, exists, tsPaths).map((r) => r.path);
-}
-
-/**
- * CTX-MAP-FIX-1 + BYO-MULTILANG-1: resolveSpec with the rank of each match (pure): the plain relative resolution from
+ * CTX-MAP-FIX-1 + BYO-MULTILANG-1: with the rank of each match (pure): the plain relative resolution from
  * the file's own folder first (`parent: false`), then Python root/src modules or tsconfig `paths`/`baseUrl` aliases
  * (`parent: false`), then parent folders (`parent: true`, candidate only).
  * @returns {{ path: string, parent: boolean }[]}
@@ -1290,24 +1284,6 @@ function shareStartBudget(out, tag, note) {
 }
 
 /**
- * The test-changed.mjs scanCode, loaded read-only from the given file when it is the Ravenseat test pick (its head and
- * export are checked first, so a project's own script with the same name is never run). Null otherwise.
- * @param {string} file
- */
-async function loadScanner(file) {
-  try {
-    const text = fs.readFileSync(file, 'utf8');
-    if (!/scripts\/test-changed\.mjs: runs only the test files/.test(text) || !/export function scanCode\(/.test(text))
-      return null;
-    const { pathToFileURL } = require('node:url');
-    const mod = await import(pathToFileURL(file).href);
-    return typeof mod.scanCode === 'function' ? mod.scanCode : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * The project's pytest command as setup finds it (lib/fixTests.js suggestCommand, then lib/kickstart.js, which also
  * takes a tests folder), with its uv or poetry prefix, or null.
  */
@@ -1531,7 +1507,6 @@ module.exports = {
   exportNames,
   parseTsconfigPaths,
   importSpecs,
-  resolveSpec,
   resolveRanked,
   searchStems,
   testNamePatterns,
@@ -1552,7 +1527,6 @@ module.exports = {
   runCommand,
   parseLog,
   buildPack,
-  loadScanner,
   detectRunner,
   writeContextPack,
   writeContextPackSync,

@@ -95,9 +95,8 @@ const path = require('node:path');
 const FAM = require('./store/families.js');
 
 const FILE_NAME = 'queue-archive.json';
-/** The folder of the month files, and the file a split keeps the old archive in (see THE FILES and THE SPLIT). */
+/** The folder of the month files (see THE FILES). */
 const MONTHS_DIR = 'queue-archive';
-const OLD_NAME = 'queue-archive-before-months.json';
 /** The version of queue-archive.json that says the tasks are in the month files (lib/formatVersion.js knows it). */
 const MONTHS_VERSION = 2;
 const UNDATED = 'undated';
@@ -217,15 +216,11 @@ function archivedQuestionIds(queue) {
 }
 
 /**
- * The resolved questions that move now (see RESOLVED QUESTIONS in the header), as ids. Pure.
+ * The resolved questions that move now (see RESOLVED QUESTIONS in the header), with the time each became due, in ms:
+ * { id, due }[]. Pure.
  * @param {{ tasks?: object[], question?: object, resolutions?: object, resolved?: string[] }} queue
  * @param {{ days: number|null, now?: number }} o
  */
-function questionCandidates(queue, o) {
-  return dueQuestions(queue, o).map((d) => d.id);
-}
-
-/** questionCandidates with the time each became due, in ms: { id, due }[]. Pure. */
 function dueQuestions(queue, { days, now = Date.now() }) {
   if (!Number.isInteger(days) || days < 0) return [];
   const q = isObject(queue?.question) ? queue.question : {};
@@ -816,13 +811,12 @@ function stats(folder) {
 module.exports = {
   FILE_NAME,
   MONTHS_DIR,
-  OLD_NAME,
   archiveFile,
   cacheStamp,
   daysOf,
   archivedIds,
   candidates,
-  questionCandidates,
+  dueQuestions,
   namedQuestions,
   archivedQuestionIds,
   withArchivedQuestions,

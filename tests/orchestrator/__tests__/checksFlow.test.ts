@@ -233,7 +233,7 @@ describe('ravenseat checks: the card lifecycle', () => {
     expect(p.config().baseBranch).toBe('main');
     // A no to a setup tip runs the tip's own "No:" command, which sets the card aside for good.
     for (const key of OPT_IN) {
-      const tip = OI.tipLine(OI.bySuggestion(key));
+      const tip = OI.tipLine(OI.OPT_IN.find((c: { suggestion?: string }) => c.suggestion === key));
       const no = /No: ravenseat (.+)$/.exec(tip)?.[1].split(' ') ?? [];
       expect(no, tip).toEqual(['checks', 'dismiss', key]);
       if (key !== 'secret-scan-receive') expect(p.run(...no).code).toBe(0);

@@ -2201,65 +2201,8 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---- The "Next step" bar (GitHub #3), removed in UX-1 ----
-// UX-1 (owner 17.12): the row is no longer drawn; it repeated the Decisions count and Next up. nextStepPick (the rules
-// below) stays as pure reading, and drawNextStep stays as the draw path's reset of the Decisions room.
-//
-// One row under the top bar on every tab but Decisions that says what to do next, first match wins:
-//   1. a decision waits on the owner: the top item in the Decisions room's own order (QueueDecisions.walkOrder), with
-//      its recommendation and "Open in Decisions". No count: the Decisions tab keeps the board's only counter.
-//   2. the queue's next step from state.next (lib/queueBoard.js nextUp): "Next: <id> <title>", "When a slot frees
-//      up: ..." when no slot is free (the strip's words), with "Open task"; or the stop text with how to resume.
-//   3. nothing applies: no bar (never an empty row). The tab hints (board.nextStepHints, off by default) are gone
-//      since SETTINGS-CUT-A.
-// It reads and links only; it never answers, writes or posts. Decisions stays the only place to answer.
-// Friction: one row of height on every tab while something applies, and nothing else: no tokens, no writes, never
-// stops work. Both steps repeat what the Decisions count and Next up already say.
-// The bar is rebuilt only when what it says changes, so the 15-second poll never takes the focus from its button,
-// and it is not a live region (a poll must not talk).
-
-/** The task button's target: leaves Plans for the queue first, then opens the task's panel. */
-function nextStepOpenTask(id) {
-  window.QueuePlans?.showQueue?.();
-  openPanel(id);
-}
-
-/** The bar's content by the rules above, or null for no bar. Pure reading: no writes. */
-function nextStepPick() {
-  if (!t.data) return null;
-  const plans = document.body.classList.contains('room-plans');
-  if (!plans && t.view === 'decisions') return null;
-  // 1. The Decisions room's first card, in the room's order.
-  const D = DV();
-  const top = D ? D.walkOrder(decisionItems())[0] : null;
-  if (top) {
-    const rec = top.recommendation || top.options.find((o) => o.recommended)?.label || null;
-    return {
-      key: `decide:${top.key}`,
-      text: `A decision waits on you: ${top.title}`,
-      note: rec ? `Recommended: ${rec}` : null,
-      label: 'Open in Decisions',
-      go: () => openDecisions(top.key),
-    };
-  }
-  // 2. The queue's next step (the same list as "Next up").
-  const n = t.data.next;
-  // The stop text, with how to resume (nextUp's message, the same as the Next up badge's title) as the note.
-  if (n?.stop && n.text)
-    return { key: `stop:${n.stop}`, text: n.text, note: n.message && n.message !== n.text ? n.message : null, label: null, go: null };
-  const now = n?.startable?.[0];
-  const later = now ? null : n?.whenAvailable?.[0];
-  const v = now ?? later;
-  if (v)
-    return {
-      key: `task:${now ? 'now' : 'later'}:${v.id}`,
-      // The same words as the Next up strip (board/draw.js): "When a slot frees up" when no slot is free.
-      text: `${now ? 'Next' : 'When a slot frees up'}: ${v.id} ${v.title}`.trim(),
-      note: null,
-      label: 'Open task',
-      go: () => nextStepOpenTask(v.id),
-    };
-  return null;
-}
+// UX-1 (owner 17.12): the row is no longer drawn; it repeated the Decisions count and Next up. drawNextStep stays as
+// the draw path's reset of the Decisions room.
 
 /** Called from draw, the room tabs and a new plan register: resets the Decisions room's kept section (no bar any more). */
 function drawNextStep() {
@@ -2278,8 +2221,8 @@ function drawNextStep() {
     t.decide.notice = null;
   }
   // UX-1 (owner 17.12): the bar is gone. The Decisions tab has the red count and Next up shows the next task, so the
-  // row only repeated them. The draw path stays (draw, the room tabs and the plans register still call it), and so
-  // does nextStepPick for anything that reads it, but nothing is drawn: a bar left from before is removed.
+  // row only repeated them. The draw path stays (draw, the room tabs and the plans register still call it), but
+  // nothing is drawn: a bar left from before is removed.
   t.decide.nextStep = null;
   document.getElementById('next-step')?.remove();
 }

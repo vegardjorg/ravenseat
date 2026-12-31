@@ -1465,7 +1465,7 @@ describe('The Statistics chart cards', () => {
         statSource,
       ].join('\n');
       (0, eval)(
-        `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, lowerSections, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, stepsTable, stopsCard, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, autonomyCard, canRunCell, fixesLinked, stageName, reviewerChart, t, main };`,
+        `${src}\n;globalThis.__stcTabs = { HELP_TEXTS, statTabList, topRow, openStatTab, chooseStatTab, refocusTab, qualitySectionOf, machineSectionOf, efficiencySectionOf, waitsBlock, deliveryCard, stepsTable, stopsCard, drawStatistics, attentionStrip, statFocusLine, costSectionOf, flowSectionOf, autonomyCard, canRunCell, fixesLinked, stageName, reviewerChart, t, main };`,
       );
       T =(globalThis as any).__stcTabs;
     });
@@ -1596,10 +1596,12 @@ describe('The Statistics chart cards', () => {
       ...over,
     });
 
+    /** The four tab panels, in tab order. */
+    const lowerPanels = (d: unknown) => [T.costSectionOf(d), T.flowSectionOf(d), T.qualitySectionOf(d), T.machineSectionOf(d)].filter(Boolean);
     /** The page as drawStatistics puts it together: tiles, the tablist, the four panels. */
     const page = (d = data()) => {
       const root = document.createElement('main');
-      root.append(T.topRow(d), T.statTabList(), ...T.lowerSections(d));
+      root.append(T.topRow(d), T.statTabList(), ...lowerPanels(d));
       document.body.append(root);
       return root;
     };
@@ -1996,7 +1998,7 @@ describe('The Statistics chart cards', () => {
       it('never: a figure goes missing; each panel and the summary show from their part what they show from the whole answer', () => {
         const d = data();
         d.sections.top.quota.warn = true;
-        const whole = T.lowerSections(d);
+        const whole = lowerPanels(d);
         for (const [i, tab] of ['cost', 'flow', 'quality', 'machine'].entries()) {
           const fromPart = draw({ parts: { [tab]: part(tab, d) } });
           expect(panel(fromPart, tab).textContent, tab).toBe(whole[i].textContent);

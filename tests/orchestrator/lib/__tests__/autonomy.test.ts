@@ -748,7 +748,6 @@ describe('AUTONOMY-FINISH-1 (b): an automatic receive ends in a clear state', ()
     expect(finish({ lost: true }).patch.status).toBe('lost');
     expect(finish({ missing: true }).patch.status).toBe('lost');
     expect(AU.receiveFinish(entry({ run: null }), { done: true, exit: 0 }, { text: OUT, task: review() }).patch.status).toBe('lost');
-    for (const s of AU.RECEIVE_FINAL) expect(['completed', 'failed', 'lost']).toContain(s);
   });
   it('still running, an entry already final, or another kind: null (nothing changes)', () => {
     expect(finish({ running: true })).toBeNull();

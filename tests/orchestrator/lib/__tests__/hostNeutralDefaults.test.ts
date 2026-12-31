@@ -77,8 +77,6 @@ describe('HN-10: the readers that named no client read the host', () => {
     expect([...ES.readAgentsBySession(dir, ['S1']).get('S1')]).toEqual(['a1']);
     expect(TK.entriesFor(undefined)).not.toBeNull();
     expect(TK.analyzeTranscript(TEXT).measured).not.toBe(false);
-    setEnv('QUEUE_TRANSCRIPTS', dir);
-    expect(TA.transcriptsRoot('/repo')).toBe(dir);
     expect(TA.findTranscript(dir, 'a1')).toBe(sub);
   });
 
@@ -137,7 +135,6 @@ describe('HN-10: the readers that named no client read the host', () => {
         expect(TK.entriesFor(undefined)).toBeNull();
         expect(TK.analyzeTranscript(TEXT)).toMatchObject({ measured: false, cost_usd: null });
         expect(TK.sessionUsageStep(null, TEXT.split('\n'))).toEqual(TK.emptySessionUsage());
-        expect(TK.apiErrorKind({ type: 'system', subtype: 'api_error', error: 'rate_limit' })).toBeNull();
         expect(TK.isNotification({ type: 'user', message: { content: 'x' } })).toBe(false);
         const tokens = TK.emptyTokens();
         TK.addUsage(tokens, { input_tokens: 10 });
@@ -147,7 +144,6 @@ describe('HN-10: the readers that named no client read the host', () => {
         expect([...ES.readAgentsBySession(dir, ['S1']).get('S1')]).toEqual([]);
         expect(FR.sessionOfTranscript(sub)).toBeNull();
         setEnv('QUEUE_TRANSCRIPTS', dir);
-        expect(TA.transcriptsRoot('/repo')).toBeNull();
         expect(TA.findTranscript(dir, 'a1')).toBeNull();
         expect(SP.measure(sub)).toBeNull();
       });

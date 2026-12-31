@@ -18,6 +18,7 @@ import path from 'node:path';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const T = require('../../../../plugin/scripts/orchestrator/lib/timeCost.js');
+const E = require('../../../../plugin/scripts/orchestrator/lib/clients/claude/entries.js');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 const DIR = path.join(__dirname, '..', '..', '..', 'fixtures', 'clients', 'claude', 'formats');
@@ -178,8 +179,8 @@ describe('timeCost.analyzeTranscript on the format fixtures', () => {
     }
   });
 
-  it.each([PRE, NOW])('%s: apiErrorKind per row, in the form the version writes', (f) => {
-    const kinds = Object.fromEntries(rows(f).map((r) => [r.uuid, T.apiErrorKind(r)]).filter(([, k]) => k));
+  it.each([PRE, NOW])('%s: the kind of an API error per row, in the form the version writes', (f) => {
+    const kinds = Object.fromEntries(rows(f).map((r) => [r.uuid, E.entry(r).apiError?.kind]).filter(([, k]) => k));
     expect(kinds, f).toEqual(
       f === PRE
         ? {

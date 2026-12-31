@@ -107,12 +107,7 @@ const transcripts = () => {
   return typeof tr?.transcriptsDir === 'function' && typeof tr.findAgentTranscript === 'function' ? tr : null;
 };
 
-/** The transcripts folder (as in queue.mjs; QUEUE_TRANSCRIPTS overrides), or null for a host without transcripts. */
-function transcriptsRoot(mainTree) {
-  return transcripts()?.transcriptsDir(mainTree) ?? null;
-}
-
-/** The path to an agent's transcript in that folder, or null (also for a host without a reader). */
+/** The path to an agent's transcript in the transcripts folder, or null (also for a host without a reader). */
 function findTranscript(root, agentId) {
   return transcripts()?.findAgentTranscript(root, agentId) ?? null;
 }
@@ -588,7 +583,6 @@ function goneReading({
 module.exports = {
   newestMtime,
   agentsByTask,
-  transcriptsRoot,
   findTranscript,
   transcriptFinder,
   lastActivity,

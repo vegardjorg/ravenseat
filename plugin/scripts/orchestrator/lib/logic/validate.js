@@ -209,23 +209,10 @@ function parkedVia(dep, tasks = [], { now = Date.now() } = {}) {
 }
 
 /**
- * PARK-DEP-CHECK-1: the errors for a task whose depends_on names a parked task, or a task whose own chain reaches one: it
- * could never start while that task is parked, and the fill diagnosis said nothing. `tasks` = the queue as it will be.
- * `earlier` (an edit): the depends_on entries the task had before; only the new ones are checked, so an old wait never
- * blocks an unrelated edit. `reason` (add/edit --reason): a deliberate wait, no error. A done or cancelled task: none.
- */
-function parkedDependencyError(o, tasks = [], { now = Date.now(), earlier = [], reason = null, cli = 'ravenseat' } = {}) {
-  if (reason != null && String(reason).trim()) return [];
-  return parkedDependencyHits(o, tasks, { now, earlier }).map(
-    ({ dep, p, chain, why }) =>
-      `depends_on ${dep} waits on the parked task ${p.id}${chain} (${why}); ${o.id ?? 'the task'} could never start while ` +
-      `it is parked. Drop the dependency, or ${cli} continue ${p.id}; a deliberate wait passes with --reason "<why>"`,
-  );
-}
-
-/**
  * FRICTION-SMALL-1: the new depends_on entries of `o` that lead to a parked task, each as { dep, p (the parked task),
- * chain (" through A -> B" or ""), why (its park reason) }. Shared by parkedDependencyError and the warning below.
+ * chain (" through A -> B" or ""), why (its park reason) }, for the warning below. `tasks` = the queue as it will be.
+ * `earlier` (an edit): the depends_on entries the task had before; only the new ones are checked. A done or cancelled
+ * task: none.
  */
 function parkedDependencyHits(o, tasks = [], { now = Date.now(), earlier = [] } = {}) {
   if (!o || o.status === 'done' || o.status === 'cancelled') return [];
@@ -314,7 +301,6 @@ module.exports = {
   dependencyCycles,
   cycleError,
   parkedVia,
-  parkedDependencyError,
   parkedDependencyHits,
   parkedDependencyWarnings,
   parkedDependents,

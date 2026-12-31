@@ -3384,10 +3384,6 @@ function efficiencySectionOf(d, error = null) {
   );
 }
 
-/** ST-C: the four tab panels under the tiles, in tab order (the Cost detail fold sits at the bottom of Cost and tokens). */
-function lowerSections(d) {
-  return [costSectionOf(d), flowSectionOf(d), qualitySectionOf(d), machineSectionOf(d)].filter(Boolean);
-}
 /** The Set of section ids (tabs) drawn: the targets the Needs attention links may open. */
 function sectionTargets(lower) {
   const out = new Set();

@@ -137,7 +137,7 @@ const {
   stateLine, summaryView,
 } = require('./logic/agents.js');
 const {
-  parseResult, parseFindings, reportFindings, batchFindings, lastAnswer, firstUserMessage, mentionsTask, missionNamesTask, taskAgentTypes,
+  parseResult, parseFindings, reportFindings, batchFindings, lastAnswer, firstUserMessage, mentionsTask, missionNamesTask,
   agentsForTask, sumCost, costStatistics, packageFiles, dbObjectsFromDiff, reviewPackageIndex, missionOverrides, reviewerPrompt,
   ownerQuestionSection,
   assumptionSection,
@@ -448,9 +448,6 @@ module.exports = {
   reviewerTypes,
   get REVIEWER_TYPES() {
     return reviewerTypes();
-  },
-  get TASK_AGENT_TYPES() {
-    return taskAgentTypes();
   },
   agentsForTask,
   sumCost,

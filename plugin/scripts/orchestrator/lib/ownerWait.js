@@ -204,7 +204,6 @@ function heartbeatState(folder, now = Date.now()) {
  * orchestrator repeats in the chat, a rule in CLAUDE.queue.md), off gives null. Friction: none; one line, no tokens
  * beyond it, and it never stops work, so the default is on.
  */
-const REMINDERS = ['ladder', 'full', 'off'];
 const RECOMMEND_MAX = 80;
 const TITLE_MAX = 60;
 /**
@@ -797,7 +796,6 @@ module.exports = {
   HELPER_RUN_ENV,
   isHelperRun,
   inTrackSession,
-  REMINDERS,
   OWNER_BY,
   HEARTBEAT_FILE,
   LISTENING_MAX_AGE_MS,

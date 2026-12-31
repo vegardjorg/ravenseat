@@ -181,10 +181,11 @@ describe('AUTO-PARK-3: an approved file grant resumes the parked task with no ha
     for (const id of ['ask-3', 'Q-T-1-FILES', 'Q-9']) expect(L.resolve(queue, [id], { answer: 'yes', by: 'owner', now: old }).error).toEqual([]);
     expect(['ask-3', 'Q-T-1-FILES', 'Q-9'].map((id) => queue.resolutions[id].logged)).toEqual([true, true, false]);
     // Only resolutions here (no question text), so a candidate is a resolution that moves.
-    expect(QAR.questionCandidates(queue, { days: 7, now: NOW }).sort()).toEqual(['Q-T-1-FILES', 'ask-3']);
+    const due = () => QAR.dueQuestions(queue, { days: 7, now: NOW }).map((d: any) => d.id).sort();
+    expect(due()).toEqual(['Q-T-1-FILES', 'ask-3']);
     // The control: once the product answer is logged, it moves too.
     queue.resolutions['Q-9'].logged = true;
-    expect(QAR.questionCandidates(queue, { days: 7, now: NOW }).sort()).toEqual(['Q-9', 'Q-T-1-FILES', 'ask-3']);
+    expect(due()).toEqual(['Q-9', 'Q-T-1-FILES', 'ask-3']);
   });
 
   it('grantInfoLine names the files, why and the recommendation; null without a grant', () => {
@@ -206,7 +207,7 @@ describe('AUTO-PARK-3 (AUTO-PARK-2 review L2): only a merge run keeps an idle ta
   const plan = (facts: Record<string, unknown>) => {
     C.setClaimDiffReader(() => null);
     C.setMergedReader(() => null);
-    return AU.parkPlan(q(), { now: NOW, unmerged: () => [], ...facts }).map((p: any) => p.id);
+    return AU.planParks(q(), { now: NOW, unmerged: () => [], ...facts }).park.map((p: any) => p.id);
   };
 
   it('a receive run (busy, not merging) no longer keeps it; a merge run does; without merging busy still does', () => {

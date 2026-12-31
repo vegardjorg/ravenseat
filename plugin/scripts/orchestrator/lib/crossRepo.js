@@ -192,21 +192,6 @@ function repoDepBlocker(dep, { root, repos = {}, fs: f = fs, now } = {}) {
 }
 
 /**
- * The lookup a pure caller (logic/conflicts.js blockerParts) takes instead of reading files itself: every `<repo>:<id>`
- * entry in the tasks' depends_on -> its blocker, or null when met. Read once per call (and cached across calls).
- * @param {{ depends_on?: unknown }[]} tasks
- * @param {{ root?: string, repos?: Record<string,string>, fs?: typeof fs, now?: number }} o as repoDepBlocker
- * @returns {Map<string, object|null>}
- */
-function repoDepLookup(tasks, o = {}) {
-  const out = new Map();
-  for (const t of Array.isArray(tasks) ? tasks : [])
-    for (const dep of Array.isArray(t?.depends_on) ? t.depends_on : [])
-      if (isRepoDep(dep) && !out.has(dep)) out.set(dep, repoDepBlocker(dep, o));
-  return out;
-}
-
-/**
  * The blocker for one `<repo>:<id>` entry with the repos and root taken from a config (queueConfig.config(), whose
  * `root` is the main tree): the one call logic/conflicts.js blockerParts makes. null when met.
  */
@@ -230,7 +215,6 @@ module.exports = {
   readOtherQueue,
   repoFolder,
   repoDepBlocker,
-  repoDepLookup,
   clearCache,
   CACHE_MS,
 };

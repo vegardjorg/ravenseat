@@ -10,7 +10,7 @@
 // QUEUE_TRANSCRIPTS overrides the folder (tests).
 //
 // slug, transcriptsDir, agentFileName, agentOfFile, agentTranscriptPath, subagentsDirOf and sessionOfTranscript are pure; findAgentTranscript,
-// readAgentTranscript, listSubagents, listTranscripts, newestTranscript, readSlice, readTail and readLines read the disk and never
+// listSubagents, listTranscripts, newestTranscript, readSlice, readTail and readLines read the disk and never
 // throw (a read error gives null or an empty list, as the callers did before the move; readLines with strict: true is the
 // one opt-in exception, OPT-11). readLines is the streaming reader
 // (TM-1): a transcript is read in chunks, never whole (the guard is in lib/__tests__/transcriptMetrics.test.ts).
@@ -82,22 +82,6 @@ function findAgentTranscript(dir, agentId) {
     if (fs.existsSync(p)) return p;
   }
   return null;
-}
-
-/**
- * The text of an agent's transcript, or null when it is missing, unreadable or larger than maxBytes. It holds the whole
- * file, so product code does not call it (TM-STREAM-2: cost readers stream with findAgentTranscript +
- * readLines); it stays for the client contract and reads only below maxBytes, through readSlice.
- */
-function readAgentTranscript(dir, agentId, { maxBytes = Infinity } = {}) {
-  try {
-    const p = findAgentTranscript(dir, agentId);
-    if (!p) return null;
-    const size = fs.statSync(p).size;
-    return size > maxBytes ? null : readSlice(p, 0, size);
-  } catch {
-    return null; // error-ignored: the caller falls back to the time log
-  }
 }
 
 /** The subagent transcripts of one session: [{ agent, file }] in readdir order, empty without a subagents folder. */
@@ -274,7 +258,6 @@ module.exports = {
   agentTranscriptPath,
   subagentsDirOf,
   findAgentTranscript,
-  readAgentTranscript,
   listSubagents,
   listTranscripts,
   sessionOfTranscript,

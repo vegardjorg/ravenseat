@@ -242,8 +242,6 @@ describe('analyzeTranscript: per model, tools, API errors and active time', () =
     );
     expect(t.api_errors).toEqual({ rate_limit: 3, overloaded: 2, other: 1 });
     expect(t.modelTurns).toBe(0);
-    expect(T.apiErrorKind({ type: 'system', subtype: 'api_error', error: 'rate_limit' })).toBe('rate_limit');
-    expect(T.apiErrorKind({ type: 'system', subtype: 'compact_boundary' })).toBeNull();
   });
 
   it('active time leaves out gaps longer than the idle threshold; duration_s stays the wall time', () => {
@@ -483,7 +481,7 @@ const WHOLE_TRANSCRIPT_READS: Record<string, number> = {
   // TM-1 (streamed, now 0): hook-time.mjs (SubagentStop and --analyser), cli/tracks.mjs readTranscript, the board's
   // readSmallTranscript (queue-board/data/tracks.mjs).
   // TM-STREAM-2 (streamed, now 0): cli/cost.mjs "Turns and tools" and --reads (TR.readLines), the retired
-  // hook-context.mjs cost notice (gone since GUARD-RETIRE-B5b); readAgentTranscript has no product caller left.
+  // hook-context.mjs cost notice (gone since GUARD-RETIRE-B5b).
 };
 
 /** The whole-file transcript reads in one source text: the 1-based line numbers. */

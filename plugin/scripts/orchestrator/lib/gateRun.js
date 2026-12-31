@@ -22,15 +22,6 @@ function failFastOn(gatesConfig, mode) {
   return mode === 'full' && gatesConfig?.failFast === true;
 }
 
-/**
- * The red command that stops the rest, or null when this command runs. `failed` is the list of red or timed-out
- * commands so far in this run (gates.mjs failedGates plus its timed-out ones), in run order.
- */
-function shouldSkip({ on, failed }) {
-  if (!on || !Array.isArray(failed) || failed.length === 0) return null;
-  return String(failed[0]);
-}
-
 /** The one line for a skipped command, on screen and in the log. One line, no control characters. */
 function skippedLine(command, redCommand) {
   const one = (s) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
@@ -43,4 +34,4 @@ function verdict({ failedCount, skipped }) {
   return { green: (failedCount ?? 0) === 0 && n === 0, skippedCount: n };
 }
 
-module.exports = { failFastOn, shouldSkip, skippedLine, verdict };
+module.exports = { failFastOn, skippedLine, verdict };

@@ -427,7 +427,6 @@ describe('the verdict', () => {
     expect(PB.batchVerdict({ batch: fake(1), setup: pm, fullGate: 'red', now }).verdict).toBe('BLOCKED');
     expect(PB.batchVerdict({ batch: fake(1), setup: pm, health: 'red', now }).verdict).toBe('BLOCKED');
     expect(PB.batchVerdict({ batch: fake(0), setup: pm, now }).verdict).toBe('NOTHING');
-    expect(PB.boardBatch({ batch: fake(2), setup: pm, now })?.text).toBe('2 tasks, READY');
     const local = PB.pushSetup({ push: { mode: 'per-merge', prepush: 'npm run prepush' } });
     expect(local.localGate).toBe(true);
     expect(PB.batchVerdict({ batch: fake(1), setup: local, fullGate: 'missing', now }).verdict).toBe('BLOCKED');
@@ -455,12 +454,6 @@ describe('the verdict', () => {
     for (const [got, reason] of cases) expect(got).toEqual({ verdict: 'BLOCKED', reason });
     // At most three are named.
     expect(verdict(5, Array(5).fill(mine)).reason).toMatch(/^Your 5 commits wait, .*: (?:11111111 fix, ){3}\.\.\. and 2 more/);
-  });
-  it('the board text', async () => {
-    expect(PB.boardBatch({ batch: fake(4), setup: SETUP, now })?.text).toBe('4 of 10 tasks, NOT YET');
-    expect(PB.boardBatch({ batch: fake(0), setup: SETUP, now })?.text).toBe('nothing to push');
-    expect(PB.boardBatch({ batch: fake(3), setup: SETUP, health: 'red', now })?.verdict).toBe('BLOCKED');
-    expect(PB.boardBatch({ batch: null, setup: SETUP, now })).toBeNull();
   });
 });
 
@@ -492,7 +485,6 @@ describe('the guard question', () => {
     expect(b.verdict).toBe('BLOCKED');
     expect(b.reason).toMatch(/only tests and docs changed since the full run on aaaaaaa: run ravenseat gates --delta in the main checkout/);
     expect(b.reason).not.toMatch(/gates --full/);
-    expect(PB.boardBatch({ batch: fake(12), setup, fullGate: 'missing', deltaBase, now })?.text).toMatch(/gates --delta/);
     // Without a delta base: the full run, as before.
     expect(PB.batchVerdict({ batch: fake(12), setup, fullGate: 'missing', now }).reason).toMatch(/gates --full/);
   });

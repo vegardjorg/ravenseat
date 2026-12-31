@@ -211,11 +211,12 @@ describe('MERGE-REUSE-1: the hard cap counts gate time, not time queued for the 
       // 6300 s of gate time plus the 10 min lost margin plus a minute: lost without the credit.
       const later = start + (6300 + 600 + 60) * 1000;
       expect(W.runState(folder, id, { now: later }).lost).toBe(true);
-      fs.writeFileSync(W.creditFileOf(folder, id), `${30 * 60 * 1000}\n`);
+      const creditFile = path.join(folder, `${id}.wait`);
+      fs.writeFileSync(creditFile,`${30 * 60 * 1000}\n`);
       const s = W.runState(folder, id, { now: later });
       expect(s.running).toBe(true);
       expect(s.meta.hardSec).toBe(6300 + 1800);
-      expect(GQ.creditSec(W.creditFileOf(folder, id))).toBe(1800);
+      expect(GQ.creditSec(creditFile)).toBe(1800);
       // Past the cap with the credit, plus the margin: lost again.
       expect(W.runState(folder, id, { now: start + (8100 + 600 + 60) * 1000 }).lost).toBe(true);
     } finally {

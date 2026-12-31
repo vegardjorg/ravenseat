@@ -189,14 +189,3 @@ function lazyLook(track, bar, still) {
   if (!still && typeof bar.animate === 'function')
     bar.animate([{ transform: 'translateX(-100%)' }, { transform: 'translateX(250%)' }], { duration: 1200, iterations: Infinity, easing: 'ease-in-out' });
 }
-
-/**
- * `node` (a part already drawn) marked as reloading: the placeholder bar on top and aria-busy, while a newer answer is
- * on its way (a window switch, a refresh). Returns the node.
- */
-function lazyBusy(node, busy, text = 'Updating …') {
-  if (!busy || !node || typeof node.prepend !== 'function') return node;
-  node.setAttribute('aria-busy', 'true');
-  node.prepend(lazyPending(text));
-  return node;
-}

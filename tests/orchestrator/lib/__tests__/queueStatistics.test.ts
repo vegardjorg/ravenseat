@@ -972,13 +972,18 @@ describe('STATS-28D-SPEED-1: the same figures as the old build', () => {
     expect(now.right).toBe(old.right);
   });
 
-  it('tracks running at a gate start: runningCounter gives what runningAt gave, for every point', () => {
+  it('tracks running at a gate start: runningCounter gives what the old count gave, for every point', () => {
+    const endOf = (o: any) => Date.parse(o.delivered ?? '') || Date.parse(o.done ?? '') || (QL.ACTIVE?.has?.(o.status) ? NOW : NaN);
+    const old = (t: number) => tasks.filter((o) => Date.parse(o.started ?? '') <= t && endOf(o) > t).length;
     const count = SX.runningCounter(tasks, NOW);
+    let most = 0;
     for (let h = -5; h <= 640; h += 1.5) {
       const t = NOW - h * 3_600_000;
-      expect(count(t), `at ${h} h ago`).toBe(SX.runningAt(tasks, t, NOW));
+      most = Math.max(most, old(t));
+      expect(count(t), `at ${h} h ago`).toBe(old(t));
     }
-    expect(count(NaN)).toBe(SX.runningAt(tasks, NaN, NOW));
+    expect(most).toBeGreaterThan(0);
+    expect(count(NaN)).toBe(0);
   });
 
   it('the night share: nightTest answers as inNightWindow for every minute across a change of daylight saving time', () => {

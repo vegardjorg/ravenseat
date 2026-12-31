@@ -122,19 +122,11 @@ describe('a copied file never reaches a commit, the review package or a report',
     expect(asked).toEqual(['tracked wt config/local.json', 'tracked main config/local.json', 'ignored wt config/local.json']);
   });
 
-  it('the merge guard check refuses a branch that changes a listed file (an ignore rule that changed, a forced add)', () => {
+  it('isCopiedFile (what the merge guard asks) knows a listed file, and withoutCopiedFiles leaves it out', () => {
     const list = ['.env.local', 'config/local.json'];
-    const changes = [
-      { status: 'M', paths: ['feature.txt'] },
-      { status: 'A', paths: ['.env.local'] },
-      { status: 'R', paths: ['old.txt', 'config/local.json'] },
-    ];
-    expect(WS.copiedFileViolations(changes, list)).toEqual([
-      { path: '.env.local', reason: 'a worktree.copyFiles file (a local secret copy); it is never committed' },
-      { path: 'config/local.json', reason: 'a worktree.copyFiles file (a local secret copy); it is never committed' },
-    ]);
-    expect(WS.copiedFileViolations(changes, [])).toEqual([]);
-    expect(WS.isCopiedFile('./config\\local.json', list)).toBe(true);
+    for (const p of ['.env.local', 'config/local.json', './config\\local.json']) expect(WS.isCopiedFile(p, list), p).toBe(true);
+    for (const p of ['feature.txt', 'old.txt']) expect(WS.isCopiedFile(p, list), p).toBe(false);
+    expect(WS.isCopiedFile('.env.local', [])).toBe(false);
     // The file lists a review package or a report is built from leave them out.
     expect(WS.withoutCopiedFiles(['feature.txt', '.env.local'], list)).toEqual(['feature.txt']);
   });

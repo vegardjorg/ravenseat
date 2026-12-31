@@ -8,7 +8,6 @@
 //   PRESETS       preset -> { about, values: [{ key, value }], next: [command or hint] }. `value` is the text
 //                 `settings set` takes; { key, add } instead adds one entry to a list and keeps the rest. `next` lines are printed, never run (the CI template and `share on` explain
 //                 and ask first on their own).
-//   missingKeys   the preset keys with no registry row (the test pins it empty, so a renamed key fails the test).
 //   planPreset    per key: old value, new value and the action: write, same (already so), weakens (skipped: it weakens
 //                 a guard and the owner confirm was not given) or error (the value does not parse).
 //   presetLines   the printed lines: one per key (key, old -> new), the skip line, the next commands.
@@ -62,13 +61,6 @@ const PRESETS = Object.freeze({
 
 /** The preset names, in the order the setup question offers them. */
 const NAMES = Object.freeze(Object.keys(PRESETS));
-
-/** The keys a preset table names that have no registry row (empty when all exist). */
-function missingKeys(presets = PRESETS, rowFor = R.rowFor) {
-  const out = [];
-  for (const [name, p] of Object.entries(presets)) for (const v of p.values) if (!rowFor(v.key)) out.push(`${name}: ${v.key}`);
-  return out;
-}
 
 /**
  * The plan for one preset. `config` is the resolved configuration, `queue` the queue.json object (limits live there).
@@ -224,4 +216,4 @@ function pushModeRefusal({ from, to, by = null, said = null, cli = 'ravenseat' }
   );
 }
 
-module.exports = { PRESETS, NAMES, missingKeys, planPreset, presetLines, applyPreset, PUSH_MODES, pushHistory, suggestPush, pushQuestion, pushModeNeedsLine, pushModeRefusal };
+module.exports = { PRESETS, NAMES, planPreset, presetLines, applyPreset, PUSH_MODES, pushHistory, suggestPush, pushQuestion, pushModeNeedsLine, pushModeRefusal };
