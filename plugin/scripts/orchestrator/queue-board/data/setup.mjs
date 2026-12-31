@@ -25,6 +25,7 @@ const require = createRequire(import.meta.url);
 const T = require('../../lib/queueBoard.js');
 const L = require('../../lib/queueLogic.js');
 const U = require('../../lib/queueUpdate.js');
+const { orNull } = require('../../lib/smallHelpers.js');
 
 /**
  * HOOKS-3B: the Setup row naming the project's own hooks (config.hooks) that may approve, from lib/userHookPowers.js
@@ -222,11 +223,7 @@ export function setupData(ctx) {
 
   /** A JSON file, or null when it is missing or broken. */
   function readJson(filePath) {
-    try {
-      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    } catch {
-      return null;
-    }
+    return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8')));
   }
 
   /**

@@ -1302,17 +1302,7 @@ export function cmdBase() {
         `run it again when that is done. Nothing was done.`,
     );
   }
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    try {
-      ML.release(FOLDER, got.lock);
-    } catch {
-      /* a lock that cannot be removed is taken over as stale by the next merge (the pid is gone) */
-    }
-  };
-  process.on('exit', release);
+  const release = require('./lib/smallHelpers.js').releaseAtExit(() => ML.release(FOLDER, got.lock));
   const before = readHealth();
   const was = BH.verdict(before, tip);
   console.log(`Rechecking ${BASE} at ${short(tip)} (recorded: ${was}).`);

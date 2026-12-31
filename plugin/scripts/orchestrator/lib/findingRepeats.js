@@ -62,7 +62,7 @@
 const G = require('./knownBugGate.js');
 const FC = require('./failureClasses.js');
 
-/** The settings' defaults (lib/queueConfig.js STANDARD.learning holds the same values). */
+/** The settings' defaults: lib/queueConfig.js STANDARD.learning, without packageSuggestAt (lib/guardLog.js reads that one). */
 // dbProbes: the database probe recipes for access-control and migration-schema (checks-catalog/recipes.json, db: true)
 // are shown only with it on and a local database found (0i section 3.8). Off by default: a probe gate is heavy, needs a
 // running database, and is the one kind of gate that can harm data elsewhere when it is pointed at the wrong host.
@@ -76,23 +76,8 @@ const FC = require('./failureClasses.js');
 // in a file still turns the line off (LEGACY below), and setupOf still gives idleGuardInfo for the code that reads it.
 // fixtureCheck (GF-4): one doctor INFO row for active gate guards with no red fixture on disk (cli/inspection.mjs
 // fixtureDoctorLine). On: it reads the registry and checks files exist, 0 tokens, never runs a fixture, never a stop.
-const DEFAULTS = Object.freeze({
-  repeats: true,
-  windowDays: 90,
-  areaRepeats: 2,
-  projectRepeats: 3,
-  guardFailedMarker: true,
-  proposals: false,
-  dbProbes: false,
-  recipeDamping: true,
-  recipeMinProposals: 5,
-  recipeMinProposalsDb: 10,
-  recipeMinAccepted: 30,
-  quickGateCard: true,
-  ciParityLift: true,
-  idleGuardDays: 7,
-  fixtureCheck: true,
-});
+const { packageSuggestAt: _unused, ...LEARNING } = require('./queueConfig.js').STANDARD.learning;
+const DEFAULTS = Object.freeze(LEARNING);
 const ONOFF = ['repeats', 'guardFailedMarker', 'proposals', 'dbProbes', 'recipeDamping', 'quickGateCard', 'ciParityLift', 'fixtureCheck'];
 const NUMBERS = ['windowDays', 'areaRepeats', 'projectRepeats', 'recipeMinProposals', 'recipeMinProposalsDb'];
 /** Whole numbers where 0 is off. */

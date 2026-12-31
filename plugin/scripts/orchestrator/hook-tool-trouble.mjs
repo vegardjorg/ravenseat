@@ -24,23 +24,8 @@ if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const guard = setTimeout(() => process.exit(0), 8000);
 guard.unref();
 
-function readStdin() {
-  return new Promise((resolve) => {
-    let data = '';
-    const done = () => resolve(data);
-    const t = setTimeout(done, 3000);
-    t.unref();
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (d) => (data += d));
-    process.stdin.on('end', () => {
-      clearTimeout(t);
-      done();
-    });
-    process.stdin.on('error', done);
-  });
-}
-
 async function main() {
+  const { readStdin } = require('./lib/smallHelpers.js');
   const input = JSON.parse((await readStdin()) || '{}');
   // The payload in the core's names (lib/clients/claude/hookInput.js); record takes it as sent and reads it the same way.
   const HK = require('./lib/clients/index.js').clientFor().hooks;

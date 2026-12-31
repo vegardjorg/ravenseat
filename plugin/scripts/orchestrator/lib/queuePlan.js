@@ -30,6 +30,8 @@
 const { config } = require('./queueConfig.js');
 // The choice equal to the recommendation (the same rule the board's inbox and ravenseat question use).
 const { isRecommendedChoice } = require('./logic/questions.js');
+// The register's changelog and undo compare and copy values as the queue's do.
+const { cloneJson, equalValue, lastUndoable } = require('./logic/edit.js');
 // The anchor lookup of the task links and the mission (anchorQuery + missionText sectionArea), for plan check's
 // "anchor without a heading" (roadmap 0p2 V3). The same lookup everywhere, so plan check and the add warning agree.
 const { anchorHits, READABLE_ROLES } = require('./taskLinks.js');
@@ -196,27 +198,6 @@ function priorityRules() {
 }
 
 // ---- Small helpers ----------------------------------------------------------------------------------------------
-
-/** Deep copy of a JSON value; undefined becomes null. */
-function cloneJson(x) {
-  return x === undefined ? null : JSON.parse(JSON.stringify(x));
-}
-
-/** JSON with sorted keys, so equal objects always compare equal. */
-function stableJson(x) {
-  if (Array.isArray(x)) return `[${x.map(stableJson).join(',')}]`;
-  if (x && typeof x === 'object')
-    return `{${Object.keys(x)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${stableJson(x[k])}`)
-      .join(',')}}`;
-  return JSON.stringify(x === undefined ? null : x);
-}
-
-/** Equal values? null and a missing field are the same. */
-function equalValue(a, b) {
-  return stableJson(a ?? null) === stableJson(b ?? null);
-}
 
 const text = (v) => (typeof v === 'string' ? v.trim() : '');
 const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v);
@@ -1261,13 +1242,6 @@ function logChange(reg, { by = null, action, changes, now = new Date().toISOStri
   log.push(entry);
   reg.changelog = log.slice(-CHANGELOG_MAX);
   return entry;
-}
-
-/** The last changelog entry that is not undone, or null. */
-function lastUndoable(reg) {
-  const log = Array.isArray(reg?.changelog) ? reg.changelog : [];
-  for (let i = log.length - 1; i >= 0; i -= 1) if (!log[i]?.undone) return log[i];
-  return null;
 }
 
 /**

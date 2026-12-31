@@ -97,6 +97,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+const { orNull, readIn } = require('./lib/smallHelpers.js');
 // CLEAR-WINDOW-1: stdin first, so a shell call without "push" (PostToolUse runs after every Bash and PowerShell call
 // whose hook `if` filter lets it through) returns before any config or client module loads. Unreadable input: {}.
 const RAW = await readIn().catch(() => ({}));
@@ -126,18 +127,8 @@ const QUEUE_FILE = path.join(QUEUE_FOLDER, 'queue.json');
 // Same override as queue.mjs (QUEUE_GIT) for the git root, so the tests never read the real repo.
 const GIT_ROOT = process.env.QUEUE_GIT ?? MAIN_TREE;
 
-async function readIn() {
-  let s = '';
-  for await (const chunk of process.stdin) s += chunk;
-  return JSON.parse(s || '{}');
-}
-
 function readJson(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
+  return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8')));
 }
 
 /** Output from `queue.mjs show` (short view is the default), or a short error text. */

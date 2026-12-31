@@ -188,14 +188,10 @@ document.addEventListener(
 const labelStep = () => (GW < 450 ? 4 : 2);
 
 /**
- * Stacked bars per day. `series`: [{ key, css }]; `stroke`: horizontal line (quota); `line` (optional): one more
- * series drawn as a solid line with points over the bars ({ key, css }), such as "Added" over the finished bars.
- * `mark` (optional): (row) => a short text drawn upright in a day's slot instead of a bar ("no merge"), or null.
+ * The empty chart per day (bars and lines share it): the svg with three gridlines and their labels, up to `top`, its
+ * measures (width B, height H, margins V left, HO right and TO top, plot height ph) and y(value).
  */
-function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empty, mark }) {
-  // No value above zero (a quota line alone is no data): the empty line, not three gridlines and 0/1/2 ticks.
-  if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0) || (line && (r[line.key] ?? 0) > 0) || (mark && mark(r))))
-    return emptyChart(empty);
+function dayFrame(top, format, summary) {
   const B = GW;
   const H = 200;
   const V = 52;
@@ -203,12 +199,6 @@ function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empt
   const TO = 10;
   const BU = 24;
   const ph = H - TO - BU;
-  const max = Math.max(
-    0,
-    ...rows.map((r) => series.reduce((sum, se) => sum + (r[se.key] ?? 0), 0)),
-    ...(line ? rows.map((r) => r[line.key] ?? 0) : []),
-  );
-  const top = axisTop(Math.max(max, stroke?.val ?? 0), format);
   const y = (v) => TO + ph - (v / top) * ph;
   const svg = s('svg', {
     viewBox: `0 0 ${B} ${H}`,
@@ -221,6 +211,24 @@ function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empt
       s('line', { x1: V, x2: B - HO, y1: y(v), y2: y(v), class: 'axis' }),
       s('text', { x: V - 6, y: y(v) + 4, 'text-anchor': 'end', text: format(v) }),
     );
+  return { B, H, V, HO, TO, ph, y, svg };
+}
+
+/**
+ * Stacked bars per day. `series`: [{ key, css }]; `stroke`: horizontal line (quota); `line` (optional): one more
+ * series drawn as a solid line with points over the bars ({ key, css }), such as "Added" over the finished bars.
+ * `mark` (optional): (row) => a short text drawn upright in a day's slot instead of a bar ("no merge"), or null.
+ */
+function barGraphAt({ rows, series, tipsFor, format, stroke, summary, line, empty, mark }) {
+  // No value above zero (a quota line alone is no data): the empty line, not three gridlines and 0/1/2 ticks.
+  if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0) || (line && (r[line.key] ?? 0) > 0) || (mark && mark(r))))
+    return emptyChart(empty);
+  const max = Math.max(
+    0,
+    ...rows.map((r) => series.reduce((sum, se) => sum + (r[se.key] ?? 0), 0)),
+    ...(line ? rows.map((r) => r[line.key] ?? 0) : []),
+  );
+  const { B, H, V, HO, TO, ph, y, svg } = dayFrame(axisTop(Math.max(max, stroke?.val ?? 0), format), format, summary);
   const step = (B - V - HO) / rows.length;
   const width = Math.max(4, step * 0.7);
   rows.forEach((r, i) => {
@@ -398,29 +406,10 @@ function horizontalGraphAt({ groups, max, axisEnd, strokes = [], summary, format
  */
 function lineGraphAt({ rows, series, tipsFor, format, summary, empty }) {
   if (!rows.some((r) => series.some((se) => (r[se.key] ?? 0) > 0))) return emptyChart(empty);
-  const B = GW;
-  const H = 200;
-  const V = 52;
-  const HO = 8;
-  const TO = 10;
-  const BU = 24;
-  const ph = H - TO - BU;
   const max = Math.max(0, ...rows.flatMap((r) => series.map((se) => r[se.key] ?? 0)));
-  const top = axisTop(max, format);
-  const y = (v) => TO + ph - (v / top) * ph;
+  const { B, H, V, HO, TO, ph, y, svg } = dayFrame(axisTop(max, format), format, summary);
   const step = (B - V - HO) / rows.length;
   const x = (i) => V + i * step + step / 2;
-  const svg = s('svg', {
-    viewBox: `0 0 ${B} ${H}`,
-    class: 'graph-svg',
-    role: 'img',
-    'aria-label': summary,
-  });
-  for (const v of [0, top / 2, top])
-    svg.append(
-      s('line', { x1: V, x2: B - HO, y1: y(v), y2: y(v), class: 'axis' }),
-      s('text', { x: V - 6, y: y(v) + 4, 'text-anchor': 'end', text: format(v) }),
-    );
   for (const se of series) {
     svg.append(
       s('polyline', {

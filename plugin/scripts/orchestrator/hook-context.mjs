@@ -90,6 +90,7 @@ const { lastContext, readTail, cachedCompactions } = require('./lib/trackGuard.j
 export { lastContext };
 const KV = require('./lib/contextGuard.js');
 const { config, dataFolder } = require('./lib/queueConfig.js');
+const { orNull, readIn } = require('./lib/smallHelpers.js');
 
 // Main tree (config().root is always mainTree, also from a worktree) and the data folder (QUEUE_FOLDER overrides).
 const MAIN_TREE = config().root;
@@ -100,13 +101,6 @@ const QUEUE_FILE = path.join(QUEUE_FOLDER, 'queue.json');
 const COMPACT_COUNT = path.join(QUEUE_FOLDER, 'compact-count.json');
 // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
 const HK = require('./lib/clients/index.js').clientFor().hooks;
-
-/** Read stdin (hook input as JSON). */
-async function readIn() {
-  let s = '';
-  for await (const chunk of process.stdin) s += chunk;
-  return JSON.parse(s || '{}');
-}
 
 /**
  * The number of compactions in the whole transcript, counted incrementally (lib/trackGuard.js cachedCompactions): the
@@ -122,11 +116,7 @@ function compactionsIn(filePath) {
 }
 
 function readCursor() {
-  try {
-    return JSON.parse(fs.readFileSync(CURSOR, 'utf8'));
-  } catch {
-    return null;
-  }
+  return readJson(CURSOR);
 }
 
 /** Writes the cursor atomically (tmp + rename), like queue.mjs. Errors are swallowed: the hook fails open. */
@@ -139,11 +129,7 @@ function writeCursor(m) {
 }
 
 function readJson(filePath) {
-  try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return null;
-  }
+  return orNull(() => JSON.parse(fs.readFileSync(filePath, 'utf8')));
 }
 
 /**

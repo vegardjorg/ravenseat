@@ -35,6 +35,7 @@ const L = require('./queueLogic.js');
 const TK = require('./timeCost.js');
 const FX = require('./fixLinks.js');
 const TG = require('./timeGaps.js');
+const { median } = require('./smallHelpers.js');
 
 /** The window (days back from now) the calibration uses, and the minimum sample before measured data is trusted. */
 const WINDOW_DAYS = 28;
@@ -50,14 +51,6 @@ const DAY_MS = 86_400_000;
 
 const round1 = (x) => Math.round(x * 10) / 10;
 const round2 = (x) => Math.round(x * 100) / 100;
-
-/** Median of the numbers (null for an empty list). */
-function median(xs) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
 
 /** The content minutes of a task (the same default as queueLogic.estimate). */
 const contentMin = (o) => {
@@ -566,6 +559,7 @@ module.exports = {
   MIN_SAMPLE,
   SIZE_BUCKETS,
   median,
+  minutesBetween,
   sizeBucket,
   samples,
   costModel,

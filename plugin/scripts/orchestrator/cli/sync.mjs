@@ -49,6 +49,7 @@ const GS = require('./lib/gitSync.js');
 const BH = require('./lib/baseHealth.js');
 const BM = require('./lib/batchMerge.js');
 const GB = require('./lib/gitSurfaceBaseline.js');
+const { releaseAtExit, releaseOnSignal } = require('./lib/smallHelpers.js');
 const TL = require('./lib/timeLogRows.js');
 
 const USE = `Use: ${CLI} sync [--dry-run | --auto]`;
@@ -158,27 +159,8 @@ function takeLock() {
     const h = got.tookOver.holder;
     console.log(`NB: took over a stale merge lock (${h?.command ?? 'merge'} ${h?.task ?? '?'}: ${got.tookOver.reason}).`);
   }
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    try {
-      ML.release(FOLDER, got.lock);
-    } catch {
-      /* a lock that cannot be removed is taken over as stale by the next merge (the pid is gone) */
-    }
-  };
-  process.on('exit', release);
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    try {
-      process.on(sig, () => {
-        release();
-        process.exit(130);
-      });
-    } catch {
-      /* a signal this platform does not have */
-    }
-  }
+  const release = releaseAtExit(() => ML.release(FOLDER, got.lock));
+  releaseOnSignal(release);
   return release;
 }
 

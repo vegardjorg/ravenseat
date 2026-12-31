@@ -45,7 +45,7 @@
 'use strict';
 
 const { autoOwnsNewTest, globMatch, migrCovered } = require('./mergeGuard.js');
-const { isTestFile } = require('./testWeakening.js');
+const { isTestFile, norm, readFileLine } = require('./testWeakening.js');
 
 /** The defaults (lib/queueConfig.js STANDARD.scopeNotes holds the same values). */
 const DEFAULTS = Object.freeze({
@@ -84,12 +84,6 @@ const PURPOSES = Object.freeze(require('../dependency-purposes.json').purposes.m
 const MF = require('./manifests.js');
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-/** Forward slashes, no leading ./ (the same as testWeakening's norm, so both read a diff path alike). */
-const norm = (p) =>
-  String(p ?? '')
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^(\.\/)+/, '');
 const inNodeModules = (p) => p.startsWith('node_modules/') || p.includes('/node_modules/');
 const CODE = /\.(?:[cm]?[jt]sx?)$/i;
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -121,15 +115,6 @@ function setupProblems(own) {
 }
 
 // ---- the diff -------------------------------------------------------------------------------------------------------
-
-/** A path from a diff header: quotes removed, the a/ or b/ prefix cut, /dev/null = none. */
-function headerPath(raw, prefix) {
-  let s = String(raw ?? '').replace(/\t.*$/, '').trim();
-  if (s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1).replace(/\\(["\\])/g, '$1');
-  if (s === '/dev/null') return null;
-  if (prefix && s.startsWith(prefix)) s = s.slice(prefix.length);
-  return norm(s);
-}
 
 /**
  * Parse a unified diff into files: { from, to, status: 'A'|'D'|'M'|'R', hunks: [{ header, lines: [{ mark, text }] }] }.
@@ -164,23 +149,9 @@ function parseDiff(text) {
       files.push(f);
       continue;
     }
-    if (!f) continue;
-    let m;
-    if (line.startsWith('new file mode')) f.status = 'A';
-    else if (line.startsWith('deleted file mode')) f.status = 'D';
-    else if ((m = line.match(/^rename from (.+)$/))) {
-      f.from = headerPath(m[1]);
-      f.status = 'R';
-    } else if ((m = line.match(/^rename to (.+)$/))) {
-      f.to = headerPath(m[1]);
-      f.status = 'R';
-    } else if ((m = line.match(/^--- (.+)$/))) {
-      const p = headerPath(m[1], 'a/');
-      if (p) f.from = p;
-    } else if ((m = line.match(/^\+\+\+ (.+)$/))) {
-      const p = headerPath(m[1], 'b/');
-      if (p) f.to = p;
-    } else if ((m = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@ ?(.*)$/))) {
+    if (!f || readFileLine(f, line)) continue;
+    const m = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@ ?(.*)$/);
+    if (m) {
       oldLeft = m[1] === undefined ? 1 : Number(m[1]);
       newLeft = m[2] === undefined ? 1 : Number(m[2]);
       h = { header: m[3] ?? '', lines: [] };

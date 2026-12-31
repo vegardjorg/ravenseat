@@ -56,6 +56,33 @@ export function recordCommits(o, gi) {
 }
 
 /**
+ * A delivery receive sends back (red gates, a red done command, unregistered questions), recorded on its task inside the
+ * caller's locked edit: status review, the result, the package, the checks that ran and the report as read. Returns the
+ * task; the caller adds why it stops.
+ */
+function recordSentBack(queue, { id, pin, result, gi, folder, trackFound, gateCheck, doneCheck = null }) {
+  const o = queue.tasks.find((x) => x.id === id);
+  stopOnMovedPin(id, pin, { task: o }); // RECEIVE-SNAPSHOT-1: again under the lock, before the first field is set
+  if (o.status !== 'review') {
+    const s = L.setStatus(o, 'review', new Date().toISOString());
+    if (s.error) die(s.error);
+  }
+  if (result) o.result = result;
+  recordCommits(o, gi);
+  o.review_package = folder;
+  DS.markReceived(o); // DELIVERY-STATE-1: a delivery from `deliver` is received now (red, but received)
+  if (gateCheck.record) o.gate_check = gateCheck.record;
+  if (doneCheck) o.done_check = doneCheck.record;
+  // The report has been read: it is no longer a new delivery (the fix round's report is the next one).
+  if (trackFound.report) {
+    o.report_received = trackFound.report.mtimeMs;
+    o.report_seen = Math.max(Number(o.report_seen ?? 0), trackFound.report.mtimeMs);
+  }
+  o.t_receive ??= new Date().toISOString();
+  return o;
+}
+
+/**
  * The gate and done command step of receive (cmdReceive, after the intake): the quick gates bound to the delivered tip,
  * then the done command. A red one does not return (a fix round, exit 1 or 8; an owner question, exit 8; tampered: the
  * owner's stop). Returns { gateCheck, recordAttempt, doneCheck } for the package and the record.
@@ -121,22 +148,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
     const { resolved: brokenResolved = false, ...brokenVerdict } = broken ?? {};
     freshPackage?.(); // AUD-B6-5: the package folder is replaced only by a step that records the delivery
     edit((queue) => {
-      const o = queue.tasks.find((x) => x.id === id);
-      stopOnMovedPin(id, pin, { task: o }); // RECEIVE-SNAPSHOT-1: again under the lock, before the first field is set
-      if (o.status !== 'review') {
-        const s = L.setStatus(o, 'review', new Date().toISOString());
-        if (s.error) die(s.error);
-      }
-      if (result) o.result = result;
-      recordCommits(o, gi);
-      o.review_package = folder;
-      DS.markReceived(o); // DELIVERY-STATE-1: a delivery from `deliver` is received now (red, but received)
-      o.gate_check = gateCheck.record;
-      if (trackFound.report) {
-        o.report_received = trackFound.report.mtimeMs;
-        o.report_seen = Math.max(Number(o.report_seen ?? 0), trackFound.report.mtimeMs);
-      }
-      o.t_receive ??= new Date().toISOString();
+      const o = recordSentBack(queue, { id, pin, result, gi, folder, trackFound, gateCheck });
       L.openBlock(o, 'gate-red', { note: `quick gates red at receive (exit ${gateCheck.record.exit ?? '?'})` });
       if (broken) o.gate_broken = brokenVerdict;
       else delete o.gate_broken;
@@ -193,24 +205,7 @@ export function receiveEvidence({ id, o0, scratch, branch, folder, attemptLog, t
   if (doneCheck && !doneCheck.ok) {
     freshPackage?.(); // AUD-B6-5: as above
     edit((queue) => {
-      const o = queue.tasks.find((x) => x.id === id);
-      stopOnMovedPin(id, pin, { task: o }); // RECEIVE-SNAPSHOT-1: again under the lock
-      if (o.status !== 'review') {
-        const s = L.setStatus(o, 'review', new Date().toISOString());
-        if (s.error) die(s.error);
-      }
-      if (result) o.result = result;
-      recordCommits(o, gi);
-      o.review_package = folder;
-      DS.markReceived(o); // DELIVERY-STATE-1
-      if (gateCheck.record) o.gate_check = gateCheck.record;
-      o.done_check = doneCheck.record;
-      // The report has been read: it is no longer a new delivery (the fix round's report is the next one).
-      if (trackFound.report) {
-        o.report_received = trackFound.report.mtimeMs;
-        o.report_seen = Math.max(Number(o.report_seen ?? 0), trackFound.report.mtimeMs);
-      }
-      o.t_receive ??= new Date().toISOString();
+      const o = recordSentBack(queue, { id, pin, result, gi, folder, trackFound, gateCheck, doneCheck });
       L.openBlock(o, 'gate-red', { note: `done command red at receive (exit ${doneCheck.run.exit ?? '?'})` });
       recordAttempt(o, { doneRed: true });
       return o;
@@ -1288,23 +1283,7 @@ function unregisteredQuestionStop({ id, o0, gi, scratch, folder, trackFound, res
   );
   freshPackage?.(); // AUD-B6-5: the package folder is replaced only by a step that records the delivery
   edit((queue) => {
-    const o = queue.tasks.find((x) => x.id === id);
-    stopOnMovedPin(id, pin, { task: o }); // AUD-B6-5 (verify-B 3.5): again under the lock, before the first field is set
-    if (o.status !== 'review') {
-      const s = L.setStatus(o, 'review', new Date().toISOString());
-      if (s.error) die(s.error);
-    }
-    if (result) o.result = result;
-    recordCommits(o, gi);
-    o.review_package = folder;
-    DS.markReceived(o); // DELIVERY-STATE-1
-    if (gateCheck.record) o.gate_check = gateCheck.record;
-    if (doneCheck) o.done_check = doneCheck.record;
-    if (trackFound.report) {
-      o.report_received = trackFound.report.mtimeMs;
-      o.report_seen = Math.max(Number(o.report_seen ?? 0), trackFound.report.mtimeMs);
-    }
-    o.t_receive ??= new Date().toISOString();
+    const o = recordSentBack(queue, { id, pin, result, gi, folder, trackFound, gateCheck, doneCheck });
     L.openBlock(o, 'gate-red', { note: `owner questions not registered at receive (${reg.unfilled} missing)` });
     recordAttempt(o);
     return o;

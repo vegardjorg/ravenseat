@@ -1823,6 +1823,7 @@ module.exports = {
   batchStateOf,
   batchStateLine,
   parseWorktrees,
+  gitdirOf,
   linksInside,
   cacheOnlyFolder,
   folderSize,

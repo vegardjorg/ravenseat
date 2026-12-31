@@ -26,6 +26,8 @@ const L = require('./queueLogic.js');
 const TK = require('./timeCost.js');
 const CE = require('./costEstimate.js');
 const TG = require('./timeGaps.js');
+const { median } = require('./smallHelpers.js');
+const { minutesBetween } = CE;
 
 /** The charts show the last 14 days. */
 const WINDOW_DAYS = 14;
@@ -46,14 +48,6 @@ const AGE_MIN_COUNT = 5;
 const RESPONSE_TIME_MIN_COUNT = 5;
 
 const round = (x, d = 0) => Math.round(x * 10 ** d) / 10 ** d;
-
-/** Median of the numbers (null for an empty list). */
-function median(xs) {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
 
 /** Average of the numbers (null for an empty list). */
 function average(xs) {
@@ -111,14 +105,6 @@ function daysBackward(now, n, tz = TK.TZ) {
   for (let i = n - 1; i >= 0; i--)
     out.push(new Date(Date.UTC(y, m - 1, d - i)).toISOString().slice(0, 10));
   return out;
-}
-
-/** Minutes between two ISO times, or null when one is missing, invalid or goes backward. */
-function minutesBetween(from, to) {
-  const a = Date.parse(from ?? '');
-  const b = Date.parse(to ?? '');
-  if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return null;
-  return (b - a) / 60_000;
 }
 
 /** minutesBetween without the quiet stretches (lib/timeGaps.js findGaps) inside it. */

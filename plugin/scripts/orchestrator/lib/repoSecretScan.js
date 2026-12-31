@@ -37,6 +37,7 @@ const readline = require('node:readline');
 const { spawn, spawnSync } = require('node:child_process');
 
 const SS = require('./secretScan.js');
+const { orNull } = require('./smallHelpers.js');
 
 const RESULT_FILE = 'secret-scan.json';
 const IGNORE_FILE = 'secret-scan-ignore.json';
@@ -250,13 +251,7 @@ function finalize(raw, { salt }) {
 
 // ---- The files in the data folder ----------------------------------------------------------------------------------
 
-function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null;
-  }
-}
+const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8')));
 
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });

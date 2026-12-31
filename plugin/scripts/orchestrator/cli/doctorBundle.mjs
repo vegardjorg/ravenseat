@@ -27,6 +27,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const SS = require('../lib/secretScan.js');
+const { orNull } = require('../lib/smallHelpers.js');
 
 /** The time-log rows the bundle keeps. */
 export const TIME_ROWS = 50;
@@ -212,14 +213,8 @@ export function writeBundle(bundle, { folder, out = null, now = new Date() }) {
   };
 }
 
-/** A JSON file's value, or null. */
-function readJson(file) {
-  try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch {
-    return null; // error-ignored: a missing or broken file is reported as such in the bundle
-  }
-}
+/** A JSON file's value, or null: a missing or broken file is reported as such in the bundle. */
+const readJson = (file) => orNull(() => JSON.parse(fs.readFileSync(file, 'utf8')));
 
 /** The rows of a JSONL file (the last `max`), skipping lines that do not parse. */
 function readJsonl(file, max) {

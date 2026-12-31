@@ -35,27 +35,12 @@ if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 
 const DA = require('./lib/dialogAlert.js');
 const QC = require('./lib/queueConfig.js');
+const { readStdin } = require('./lib/smallHelpers.js');
 const MODE = process.argv.includes('--wait') ? 'wait' : 'hook';
 const LOCK = '.waiter.lock';
 
 /** The folder of the open waits. */
 const waitsDir = () => path.join(QC.dataFolder(), 'dialog-waits');
-
-function readStdin() {
-  return new Promise((resolve) => {
-    let data = '';
-    const done = () => resolve(data);
-    const t = setTimeout(done, 3000);
-    t.unref();
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (d) => (data += d));
-    process.stdin.on('end', () => {
-      clearTimeout(t);
-      done();
-    });
-    process.stdin.on('error', done);
-  });
-}
 
 const readInput = async () => require('./lib/clients/index.js').clientFor().hooks.read(JSON.parse((await readStdin()) || '{}'));
 

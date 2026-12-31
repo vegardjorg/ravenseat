@@ -39,6 +39,7 @@
 'use strict';
 
 const { CI_FILES, commandsOf } = require('./controls.js');
+const { parseJson } = require('./smallHelpers.js');
 
 const RUN = '(?:npm|pnpm|yarn|bun)(?:\\s+run)?\\s+';
 
@@ -222,14 +223,6 @@ const short = (command) => {
   const c = String(command).trim().replace(/\s+/g, ' ');
   return c.length > 120 ? `${c.slice(0, 117)}...` : c;
 };
-
-function parseJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
 
 const indentOf = (line) => line.length - line.trimStart().length;
 

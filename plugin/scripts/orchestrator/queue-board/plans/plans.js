@@ -674,17 +674,7 @@
         class: 'plans-surfaces',
         role: 'tablist',
         'aria-label': 'What the room shows',
-        onkeydown: (e) => {
-          const buttons = [...e.currentTarget.querySelectorAll('[role="tab"]')];
-          const i = buttons.indexOf(document.activeElement);
-          if (i < 0) return;
-          const j = window.QueueA11y.tabMeasure(buttons.length, i, e.key);
-          if (j == null) return;
-          e.preventDefault();
-          buttons[i].tabIndex = -1;
-          buttons[j].tabIndex = 0;
-          buttons[j].focus();
-        },
+        onkeydown: moveInTabs,
       },
       ...shown.map((f) =>
           el(
@@ -846,6 +836,23 @@
     setDep: (dep) => useState({ ...s.state, dep }),
   };
 
+  /** The keys of a row of tabs (arrows, Home, End): focus moves, and the Tab key follows it. */
+  function moveInTabs(e) {
+    const buttons = [...e.currentTarget.querySelectorAll('[role="tab"]')];
+    const i = buttons.indexOf(document.activeElement);
+    if (i < 0) return;
+    const j = window.QueueA11y.tabMeasure(buttons.length, i, e.key);
+    if (j == null) return;
+    e.preventDefault();
+    buttons[i].tabIndex = -1;
+    buttons[j].tabIndex = 0;
+    buttons[j].focus();
+  }
+
+  /** Opens an entry's Summary in the list, without filters or a search that could hide it. */
+  const goToEntry = (id) =>
+    useState({ ...s.state, surface: 'entries', filter: V.emptyFilter(), search: '', entry: id, tab: 'summary' }, { scroll: true });
+
   /** The helpers read.js gets (the reader and the Unregistered box). */
   const readHelp = {
     el,
@@ -855,18 +862,7 @@
     list: (...a) => list(...a),
     draw: (opts) => draw(opts),
     get: (force) => get(force),
-    goToEntry: (id) =>
-      useState(
-        {
-          ...s.state,
-          surface: 'entries',
-          filter: V.emptyFilter(),
-          search: '',
-          entry: id,
-          tab: 'summary',
-        },
-        { scroll: true },
-      ),
+    goToEntry,
   };
 
   /** The helpers documents.js gets (same building blocks as the plan entries, so there is one design language). */
@@ -907,18 +903,7 @@
       save(CLOSED_STORAGE, [...s.closed]);
       draw();
     },
-    goToEntry: (id) =>
-      useState(
-        {
-          ...s.state,
-          surface: 'entries',
-          filter: V.emptyFilter(),
-          search: '',
-          entry: id,
-          tab: 'summary',
-        },
-        { scroll: true },
-      ),
+    goToEntry,
   };
 
   /** The helpers legal.js gets (the document helpers plus message and fetching; the writing lives in legal.js). */
@@ -1791,17 +1776,7 @@
         class: 'plans-tabs',
         role: 'tablist',
         'aria-label': 'Details about the entry',
-        onkeydown: (e) => {
-          const buttons = [...e.currentTarget.querySelectorAll('[role="tab"]')];
-          const i = buttons.indexOf(document.activeElement);
-          if (i < 0) return;
-          const j = window.QueueA11y.tabMeasure(buttons.length, i, e.key);
-          if (j == null) return;
-          e.preventDefault();
-          buttons[i].tabIndex = -1;
-          buttons[j].tabIndex = 0;
-          buttons[j].focus();
-        },
+        onkeydown: moveInTabs,
       },
       ...tabs.map((f, i) =>
         el(

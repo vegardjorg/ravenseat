@@ -14,6 +14,7 @@
 const { branchPrefix, isExternalRow, regexSafe } = require('./base.js');
 const { norm, fileOverlap, blockers } = require('./conflicts.js');
 const { rankingContext, focusSpace } = require('./ranking.js');
+const { taskIdFromTrailer } = require('../smallHelpers.js');
 
 // ---- Work outside the queue ----------------------------------------------------------------------------
 //
@@ -44,35 +45,12 @@ function queueIdFromMerge(subject, prefix = branchPrefix()) {
   return m ? m[1] : null;
 }
 
-// GITFLOW-1: the Queue-Task trailer, the stable carrier of the task id (also on a one-parent commit). The same rules as
-// lib/pushBatch.js taskIdFromTrailer/taskIdFromCommit (its copy keeps the push guard light; a test holds them equal).
-const TASK_ID_SAFE = /^[^\s',]+$/;
-const TASK_TRAILER_LINE = /^Queue-Task:[ \t]*(\S+)[ \t]*$/i;
-
-/**
- * The task id from the Queue-Task trailer, or null. `trailer`: the value of git's %(trailers:key=Queue-Task,valueonly,
- * separator=%x2c) (first value wins); without it the closing paragraph of `body` (the full message), never the subject.
- */
-function taskIdFromTrailer(trailer, body) {
-  if (trailer != null) {
-    const first = String(trailer)
-      .split(/[,\n]/)
-      .map((s) => s.trim())
-      .find(Boolean);
-    return first && TASK_ID_SAFE.test(first) ? first : null;
-  }
-  const para = String(body ?? '').replace(/\s+$/, '').split(/\r?\n[ \t]*\r?\n/);
-  if (para.length < 2) return null;
-  for (const line of para[para.length - 1].split(/\r?\n/)) {
-    const m = TASK_TRAILER_LINE.exec(line.trim());
-    if (m && TASK_ID_SAFE.test(m[1])) return m[1];
-  }
-  return null;
-}
+// GITFLOW-1: the Queue-Task trailer (taskIdFromTrailer) is the stable carrier of the task id, also on a one-parent commit.
 
 /**
  * The queue task a commit carries: the Queue-Task trailer first (any number of parents), then the old subject rule
- * (queueIdFromMerge) for a commit with two or more parents; otherwise null.
+ * (queueIdFromMerge) for a commit with two or more parents; otherwise null. The same rule as lib/pushBatch.js
+ * taskIdFromCommit (its copy keeps the push guard light; a test holds them equal).
  * @param {{ subject?: string, body?: string, trailer?: string, parents?: string[] }} c
  * @param {string} [prefix] default config().branchPrefix
  */

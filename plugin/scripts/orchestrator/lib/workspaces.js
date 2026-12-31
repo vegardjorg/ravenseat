@@ -23,6 +23,8 @@
 // =============================================================
 'use strict';
 
+const { parseJson } = require('./smallHelpers.js');
+
 const MAX_PACKAGES = 200;
 /** How deep a ** pattern goes, and how many folder listings one read may make, so a huge tree cannot stall it. */
 const MAX_DEPTH = 6;
@@ -30,14 +32,6 @@ const MAX_LISTINGS = 5000;
 
 /** The files that mark a workspace root (lib/lockfiles.js workspaceRoot reads the same list). */
 const LAYOUT_FILES = Object.freeze(['pnpm-workspace.yaml', 'nx.json', 'turbo.json', 'lerna.json']);
-
-function parseJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
 
 const unquote = (s) => String(s).trim().replace(/^['"]|['"]$/g, '').trim();
 

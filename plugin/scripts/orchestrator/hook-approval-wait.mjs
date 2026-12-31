@@ -71,28 +71,13 @@ function runAsHook() {
   }
 }
 
-function readStdin() {
-  return new Promise((resolve) => {
-    let data = '';
-    const done = () => resolve(data);
-    const t = setTimeout(done, 3000);
-    t.unref();
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (d) => (data += d));
-    process.stdin.on('end', () => {
-      clearTimeout(t);
-      done();
-    });
-    process.stdin.on('error', done);
-  });
-}
-
 if (runAsHook()) {
   // Not a queue project (no queue.config.json): do nothing. A plugin's hooks run in every project the user opens.
   if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
   const guard = setTimeout(() => process.exit(0), 8000);
   guard.unref();
-  readStdin()
+  require('./lib/smallHelpers.js')
+    .readStdin()
     // The payload in the core's names (lib/clients/claude/hookInput.js, through the adapter).
     .then((s) => recordApprovalWait(require('./lib/clients/index.js').clientFor().hooks.read(JSON.parse(s || '{}'))))
     .catch(() => {

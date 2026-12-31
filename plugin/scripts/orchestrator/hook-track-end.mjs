@@ -40,17 +40,12 @@ if (!require('./lib/projectRoot.js').queueActive()) process.exit(0);
 const KV = require('./lib/contextGuard.js');
 const V = require('./lib/trackGuard.js');
 const { config, dataFolder } = require('./lib/queueConfig.js');
+const { readIn } = require('./lib/smallHelpers.js');
 
 const guard = setTimeout(() => process.exit(0), 15000);
 guard.unref();
 
 const STATE = process.env.TRACK_END_STATE || path.join(os.tmpdir(), 'queue-track-end');
-
-async function readIn() {
-  let s = '';
-  for await (const chunk of process.stdin) s += chunk;
-  return JSON.parse(s || '{}');
-}
 
 const stateFile = (id) => path.join(STATE, `${String(id).replace(/[^\w.-]/g, '_')}.json`);
 

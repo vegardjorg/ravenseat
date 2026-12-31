@@ -562,6 +562,13 @@ function signalSetup(config, packs = undefined) {
   return out;
 }
 
+/** The hit of a signal that names its places ({ file, line, what }): the first three, and how many more. */
+function placesHit(s, hits) {
+  const shown = hits.slice(0, 3).map((h) => `${h.file}:${h.line} ${h.what}`).join('; ');
+  const more = hits.length > 3 ? ` and ${hits.length - 3} more` : '';
+  return { name: s.name, reviewer: s.reviewer, reason: `signal ${s.name}: ${shown}${more}` };
+}
+
 /**
  * The signals that hit for a task: [{ name, reviewer, reason }], at most one per signal. Paths count only for changed
  * code files outside tests; words only on added lines of such files that are not comment lines.
@@ -590,10 +597,7 @@ function signalHits({ config, changedPaths = [], diff = null, packs = undefined 
       gates = gates ?? gateFiles(config);
       const inScope = (p) => product(p) && (matchesAny(p, s.paths) || gates.has(norm(p).toLowerCase()));
       const hits = loosening(diff, inScope, s.words);
-      if (!hits.length) continue;
-      const shown = hits.slice(0, 3).map((h) => `${h.file}:${h.line} ${h.what}`).join('; ');
-      const more = hits.length > 3 ? ` and ${hits.length - 3} more` : '';
-      out.push({ name: s.name, reviewer: s.reviewer, reason: `signal ${s.name}: ${shown}${more}` });
+      if (hits.length) out.push(placesHit(s, hits));
       continue;
     }
     if (s.check === 'allow-rule') {
@@ -601,10 +605,7 @@ function signalHits({ config, changedPaths = [], diff = null, packs = undefined 
       const inScope = (p) => product(p) && matchesAny(p, s.paths);
       const isSettings = (p) => SETTINGS_FILE.test(norm(p)) && !isTestPath(p);
       const hits = allowRules(diff, inScope, isSettings, s.words);
-      if (!hits.length) continue;
-      const shown = hits.slice(0, 3).map((h) => `${h.file}:${h.line} ${h.what}`).join('; ');
-      const more = hits.length > 3 ? ` and ${hits.length - 3} more` : '';
-      out.push({ name: s.name, reviewer: s.reviewer, reason: `signal ${s.name}: ${shown}${more}` });
+      if (hits.length) out.push(placesHit(s, hits));
       continue;
     }
     const why = [];

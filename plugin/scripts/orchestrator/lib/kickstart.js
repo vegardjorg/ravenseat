@@ -23,16 +23,10 @@
 // Used by: cli/kickstart.mjs, cli/doctorBaseline.mjs. Tested in: lib/__tests__/kickstart.test.ts and __tests__/kickstartFlow.test.ts.
 // =============================================================
 
+const { parseJson } = require('./smallHelpers.js');
+
 /** done: in place. next: can be acted on now. queued: a task exists. declined: the owner cancelled it. later: waits on an earlier step. */
 const STATES = ['done', 'next', 'queued', 'declined', 'later'];
-
-function parseJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
 
 /** npm's placeholder from `npm init`: it always fails, so it is not a check. */
 const isPlaceholderTest = (script) => /no test specified/i.test(String(script));

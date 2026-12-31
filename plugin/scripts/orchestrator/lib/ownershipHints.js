@@ -13,6 +13,7 @@
 'use strict';
 
 const { norm, fileOverlap } = require('./logic/conflicts.js');
+const { orNull } = require('./smallHelpers.js');
 
 /** At most this many changed files are kept per task (a huge rename should not bloat queue.json). */
 const MAX_CHANGED = 300;
@@ -255,28 +256,19 @@ function testImporterNote(o, { readText, filesWith, ravenseat = 'ravenseat' } = 
 }
 
 /**
- * The test importer NOTE lines for tasks, reading the tree at `root` (fs, and `git grep -l -F` for the stem). A hint only:
- * any failure costs the line, never the add or the edit.
- * @param {object[]} tasks
- * @param {{ root: string, ravenseat?: string }} o
+ * The readers the hints use on the tree at `root`: readText(path) (null when unreadable) and filesWith(word), the code
+ * files that hold the word (`git grep -l -w -F`, once per word). cli/add.mjs callerHints reads with the same ones, so
+ * callerHintPrinted above sees the same files as the caller NOTE.
  */
-function testImporterHints(tasks, { root, ravenseat = 'ravenseat' } = {}) {
-  try {
-    if (!root) return [];
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const { spawnSync } = require('node:child_process');
-    const readText = (p) => {
-      try {
-        return fs.readFileSync(path.join(root, p), 'utf8');
-      } catch {
-        return null; // error-ignored: an unreadable file is no importer, the line is a hint
-      }
-    };
-    const cache = new Map();
-    const filesWith = (word) => {
+function treeReaders(root) {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { spawnSync } = require('node:child_process');
+  const cache = new Map();
+  return {
+    readText: (p) => orNull(() => fs.readFileSync(path.join(root, p), 'utf8')), // an unreadable file is no importer or caller
+    filesWith(word) {
       if (cache.has(word)) return cache.get(word);
-      // -w -F as cli/add.mjs callerHints, so callerHintPrinted below sees the same files as the caller NOTE.
       const r = spawnSync('git', ['grep', '-l', '-w', '-F', '-e', word, '--', '*.js', '*.mjs', '*.cjs', '*.ts', '*.tsx', '*.jsx', '*.mts', '*.cts'], {
         cwd: root,
         encoding: 'utf8',
@@ -288,7 +280,20 @@ function testImporterHints(tasks, { root, ravenseat = 'ravenseat' } = {}) {
       const out = r.status === 0 && typeof r.stdout === 'string' ? r.stdout.split(/\r?\n/).filter(Boolean) : [];
       cache.set(word, out);
       return out;
-    };
+    },
+  };
+}
+
+/**
+ * The test importer NOTE lines for tasks, reading the tree at `root` (fs, and `git grep -l -F` for the stem). A hint only:
+ * any failure costs the line, never the add or the edit.
+ * @param {object[]} tasks
+ * @param {{ root: string, ravenseat?: string }} o
+ */
+function testImporterHints(tasks, { root, ravenseat = 'ravenseat' } = {}) {
+  try {
+    if (!root) return [];
+    const { readText, filesWith } = treeReaders(root);
     const lines = [];
     for (const t of tasks ?? []) {
       const line = t && typeof t === 'object' ? testImporterNote(t, { readText, filesWith, ravenseat }) : null;
@@ -311,6 +316,7 @@ module.exports = {
   mirrorHints,
   mirrorHintLine,
   importsFile,
+  treeReaders,
   testImporterLine,
   testImporterNote,
   testImporterHints,

@@ -109,12 +109,6 @@ const HINT_STATE = process.env.READ_HINT_STATE || path.join(os.tmpdir(), 'queue-
 /** Files larger than this are not counted (the guard lets them through; Read trims them anyway). */
 const MAX_BYTES_COUNT = 50 * 1024 * 1024;
 
-async function readIn() {
-  let s = '';
-  for await (const chunk of process.stdin) s += chunk;
-  return JSON.parse(s || '{}');
-}
-
 /**
  * Number of lines in the file, or null when it cannot be read (then the guard lets the read through), and whether it
  * holds a NUL byte (no text file: its Read is never trimmed; the denials count its lines as before).
@@ -279,7 +273,7 @@ function logClosed(input, { guard, rule, decision }) {
 }
 
 async function main() {
-  const raw = await readIn();
+  const raw = await require('./lib/smallHelpers.js').readIn();
   // The main session (no agent_type) is never stopped here: decide that before loading the guard modules.
   if (!raw || !raw.agent_type) return;
   // The hook payload in the core's names and the hook answers (lib/clients/claude/hookInput.js).
