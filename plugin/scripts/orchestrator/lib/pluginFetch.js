@@ -614,9 +614,12 @@ const recordOf = (obj, name) => {
   return isObject(r) ? r : null;
 };
 
+/** The test for an entry of this plugin; a sample that is one file has its own. */
+const runsOf = (name, root) => (HC.sampleFor(name) ? HC.runsSample : HC.runsPlugin)(root, name);
+
 /** The plugin's entries, in every spelling (hookCatalog.js runsPlugin): [{ event, entry }]. */
 function entriesOf(obj, name, root) {
-  const runs = HC.runsPlugin(root, name);
+  const runs = runsOf(name, root);
   return Object.entries(isObject(obj.hooks) ? obj.hooks : {}).flatMap(([event, list]) => (Array.isArray(list) ? list.filter(runs).map((entry) => ({ event, entry })) : []));
 }
 
@@ -655,7 +658,7 @@ function heldPowers(obj, name, root, events = null) {
 /** The config text with `more` added to the plugin's entries; an entry on an event not in `before` starts from `given`. */
 function withPowers(text, name, root, { before, given, more }) {
   const { hooks } = parseJson(text ?? '{}');
-  const runs = HC.runsPlugin(root, name);
+  const runs = runsOf(name, root);
   let out = text;
   for (const [event, list] of Object.entries(isObject(hooks) ? hooks : {})) {
     if (!Array.isArray(list)) continue;
@@ -710,9 +713,10 @@ function isAsAdded(name, root, record) {
  * For `plugins enable|disable <name>`: { write, notes }. write is the writer hookCatalog.js gets: for a plugin that was added
  * here, the same write also keeps plugins.<name> true to what happened. Off keeps the powers the user had given. On gives
  * those back to the files they were given to; when the folder holds other files, an entry that is new gets none, and
- * notes (filled by the write) says so.
+ * notes (filled by the write) says so. more and point (turnOn, checked there): the powers and the place (pluginDecide.js)
+ * the user gives now, also to a plugin that has no record.
  */
-function switchWriter(name, on, { root, configFile, write = writeAtomic }) {
+function switchWriter(name, on, { root, configFile, write = writeAtomic, more = [], point = null }) {
   const notes = [];
   let was;
   try {
@@ -721,22 +725,113 @@ function switchWriter(name, on, { root, configFile, write = writeAtomic }) {
     was = {}; // error-ignored: enable and disable read the same file and say what is wrong with it
   }
   const record = HC.sampleFor(name) ? null : recordOf(was, name);
-  if (!record) return { write, notes };
-  const given = givenPowers(was, name, root);
+  if (!record && !more.length && !point) return { write, notes };
+  const given = record ? givenPowers(was, name, root) : [];
   const before = entriesOf(was, name, root).map((x) => x.event);
   const switched = (file, text) => {
     let [next, may] = [text, given];
     if (on) {
       const back = !given.length || isAsAdded(name, root, record) ? given : [];
-      next = withPowers(text, name, root, { before, given: back, more: [] });
+      next = withPowers(text, name, root, { before, given: back, more });
       const now = parseJson(next);
       may = givenPowers(now, name, root);
-      if (back !== given && entriesOf(now, name, root).some((x) => !before.includes(x.event)))
-        notes.push(`The files of ${name} are not as they were added, so it does not get its powers back (${given.join(', ')}). To give one anyway, put it in "may" on its entry in queue.config.json.`);
+      const lost = given.filter((w) => !hasPower(more, w));
+      if (back !== given && lost.length && entriesOf(now, name, root).some((x) => !before.includes(x.event)))
+        notes.push(`The files of ${name} are not as they were added, so it does not get its powers back (${lost.join(', ')}). To give them anyway: ravenseat plugins enable ${name} --may ${lost.join(',')}`);
     }
-    return write(file, SV().setJsonText(next, ['plugins', name], { ...record, on, may }));
+    if (point) next = SV().setJsonText(next, ['pluginDecides', point], name);
+    return write(file, record ? SV().setJsonText(next, ['plugins', name], { ...record, on, may }) : next);
   };
   return { write: switched, notes };
+}
+
+/**
+ * What the user can say yes to when the plugin is turned on: { plugin, powers, places }. powers: powersOf's rows it does not
+ * have; places: { point, by } for each place (pluginDecide.js pointsOf) it does not have, by: the plugin that has it, or null.
+ * Null when there is no such plugin or it cannot be turned on: enable then says why. Throws when the config cannot be read.
+ */
+function openAt(name, { root, configFile, obj = readConfig(configFile).obj }) {
+  const plugin = HC.toEnable(name, root);
+  if (!plugin || cannotTurnOn(plugin)) return null;
+  const PD = require('./pluginDecide.js');
+  const record = recordOf(obj, name);
+  // Stored powers come back only to the files that were added (switchWriter).
+  const lost = record && !entriesOf(obj, name, root).length && !isAsAdded(name, root, record);
+  const has = lost ? [] : heldPowers(obj, name, root);
+  const places = PD.pointsOf(plugin).map((point) => ({ point, by: PD.pickOf(obj, point) }));
+  return { plugin, powers: powersOf(plugin).filter((p) => !hasPower(has, p.power)), places: places.filter((x) => x.by !== name) };
+}
+
+/**
+ * The rows of the question at enable: the powers and, for a plugin that is for one place, that place. taken: another plugin has
+ * it, so it is not ticked.
+ */
+function enableRows({ powers, places }) {
+  const [only, second] = places;
+  if (!only || second) return powers;
+  const { WHAT } = require('./pluginDecide.js');
+  const taken = only.by === null ? '' : `. ${shown(only.by)} decides that now, and a tick replaces it`;
+  return [...powers, { power: only.point, why: '', what: `decides the ${WHAT[only.point]} ("pluginDecides" in queue.config.json)${taken}`, known: true, taken: only.by !== null, place: only }];
+}
+
+/**
+ * `plugins enable <name>` with what the user said yes to, in one write: { code, lines }. Nothing is changed when a part of it is
+ * refused: a power the plugin does not ask for, a place it is not for, or one another plugin has.
+ * @param {{ may?: string[], decides?: string|null, over?: string|null|true, block?: boolean }} yes decides: the place; over:
+ *   the plugin the user was told it takes the place from, or true for whichever has it
+ */
+function turnOn(name, { may = [], decides = null, over = null, block = false }, { root, configFile }) {
+  const plain = !may.length && !decides;
+  let [more, keepBlock] = [[], false];
+  try {
+    const open = plain ? null : openAt(name, { root, configFile });
+    if (open) {
+      more = checkMay(powersOf(open.plugin), may);
+      if (decides) checkPlace(open, decides, over);
+      const { obj } = readConfig(configFile);
+      keepBlock = open.plugin.canBlock && entriesOf(obj, name, root).some(({ entry }) => entry.cmd.includes('--block'));
+    } else if (!plain) decides = null; // enable says why it cannot be turned on
+  } catch (e) {
+    if (!(e instanceof Refused)) throw e;
+    return { code: 1, lines: [`${e.message.replace(/\.$/, '')}. Nothing was changed.`] };
+  }
+  const { write, notes } = switchWriter(name, true, { root, configFile, more, point: decides });
+  const r = HC.enableSample(name, { root, configFile, block: block || keepBlock, write, more: more.length > 0 || decides !== null });
+  if (r.code !== 0) return r;
+  return { code: 0, lines: [...r.lines, ...notes, ...placeLines(name, { root, configFile, decides })] };
+}
+
+/** Refuses a place the plugin is not for, or one that another plugin has when that was not named to the user. */
+function checkPlace({ plugin, places }, point, over) {
+  const PD = require('./pluginDecide.js');
+  const { name } = plugin;
+  if (!PD.pointsOf(plugin).includes(point)) refuse(`${name} does not decide the ${PD.WHAT[point]}, so --decides ${point} does not apply`);
+  const by = places.find((x) => x.point === point)?.by ?? null;
+  if (by !== null && over !== true && over !== by) refuse(`${shown(by)} decides the ${PD.WHAT[point]} now. To let ${name} do it instead: ravenseat plugins enable ${name} --decides ${point} --yes`);
+}
+
+/** What enable says about places: the one that was given, and how to give one the plugin does not have. */
+function placeLines(name, { root, configFile, decides }) {
+  const PD = require('./pluginDecide.js');
+  let open = null;
+  try {
+    open = openAt(name, { root, configFile });
+  } catch {
+    open = null; // error-ignored: the plugin is on; only the hint is left out
+  }
+  const lines = decides ? [`${name} decides the ${PD.WHAT[decides]} now (pluginDecides.${decides} in queue.config.json).`] : [];
+  if (!open) return lines;
+  const points = PD.pointsOf(open.plugin);
+  // Its file does not say which place it is for, or if it is for one of these.
+  if (points.length > 1) return open.places.length < points.length ? lines : [...lines, `Its file says that it can decide something. If that is the ${points.map((x) => PD.WHAT[x]).join(' or the ')}: ravenseat plugins enable ${name} --decides ${points.join('|')}`];
+  for (const { point, by } of open.places)
+    lines.push(`It can decide the ${PD.WHAT[point]}, and does not now${by === null ? '' : `: ${shown(by)} does`}. To let it: ravenseat plugins enable ${name} --decides ${point}${by === null ? '' : ' --yes'}`);
+  return lines;
+}
+
+/** The powers the question at enable would ask about, for the check on who answers it (approval/hostOwner.js). */
+function askedAtEnable(name, config, root) {
+  return (openAt(name, { root, obj: config })?.powers ?? []).filter((p) => p.known).map((p) => p.power);
 }
 
 // ---- The plugin's folder -----------------------------------------------------------------------------------------------
@@ -1165,9 +1260,9 @@ function diffLines(a, b) {
 
 /**
  * Is this power ticked before the user has answered? Every one that can be given, but push-force and owner-answer: those
- * the user ticks (owner 23.12). The board's dialog has the same rule.
+ * the user ticks (owner 23.12). The board's dialog has the same rule. Nor is a place that another plugin has (enableRows).
  */
-const isTicked = (p) => p.known && !NAMED_WORDS.includes(p.power);
+const isTicked = (p) => p.known && !NAMED_WORDS.includes(p.power) && !p.taken;
 
 /** The powers as lines, one each: a number for the ones that can be given, and a tick for the ones a plain Enter gives. */
 function powerLines(powers) {
@@ -1278,4 +1373,4 @@ function powersNow(cfg, name, root) {
   return onlyKnown(lists.flatMap((x) => onlyKnown(x?.may)));
 }
 
-module.exports = { POWER_TEXT, powersNow, linkNames, LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };
+module.exports = { POWER_TEXT, powersNow, linkNames, LIMITS, refuse, step, shown, nameProblem, isPrivate, isText, hooksDir, checkFree, place, digestOf,lookUp, addPlugin, planUpdate, applyUpdate, removeState, removePlugin, switchWriter, openAt, enableRows, turnOn, askedAtEnable, powerLines, dialogLines, updateLines, leftOutLines, isTicked, unusedOptions };

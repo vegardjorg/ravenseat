@@ -22,13 +22,15 @@ node scripts/orchestrator/queue.mjs plugins remove <name> [--discard-edits]
 node scripts/orchestrator/queue.mjs plugins pair <name> [--may owner-answer] [--by owner] | plugins unpair <name>
      (pair shows a code that lasts 10 minutes. Whoever sends it to the plugin's bot is the one whose messages count as
       yours: answers, approvals of proposed tasks, new proposals, pause, resume and status. The plugin needs the power
-      owner-answer. Without a terminal --may owner-answer is needed. A plugin cannot run pair. unpair forgets that user)
-node scripts/orchestrator/queue.mjs plugins enable <name> [--block]
+      owner-answer: the terminal asks to give it. Without a terminal --may owner-answer is needed. A plugin cannot run pair. unpair forgets that user)
+node scripts/orchestrator/queue.mjs plugins enable <name> [--block] [--may <a,b>] [--decides order|slots [--yes]] [--by owner]
      (turns on a plugin folder in .ravenseat/hooks/, or copies a sample there and turns it on. Nothing runs. --block:
-      it may stop a merge, for one that can. A plugin you added gets the powers you gave it back, never a new one,
-      and none when its files are not the ones that were added)
+      it may stop a merge, for one that can. A plugin you added gets the powers you gave it back, and none when its files
+      are not the ones that were added. A power it asks for and does not have: asked about in the terminal as in add;
+      without one, given only when --may names it, on the owner's yes for the same powers as in add.
+      --decides: it decides the task order or the number of tracks (pluginDecides). --yes: also when another plugin does now)
 node scripts/orchestrator/queue.mjs plugins disable <name>
-     (removes its entries from queue.config.json and keeps the files)
+     (removes its entries, and the order or slots line that names it, from queue.config.json and keeps the files)
 node scripts/orchestrator/queue.mjs plugins test <name> [--event <event>] [--task <id>]
      (runs one plugin or installed sample for real with a sample payload, also when it is off: a plugin that sends messages
       sends one. Prints exit code, time, note and the end of stderr, and stops it at its time limit)

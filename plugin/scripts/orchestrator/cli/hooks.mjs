@@ -11,7 +11,8 @@
 //   ravenseat plugins new <name> --event <e> writes a plugin that works as it is, and a text to give Claude
 //   ravenseat hooks enable <name> [--block]  copies a sample hook to .ravenseat/hooks/ and wires it, or wires a plugin
 //   ravenseat hooks disable <name>           folder (lib/hookCatalog.js); disable removes the entry and keeps the files.
-//                                            Both are refused from a track worktree; nothing runs at enable.
+//                                            Both are refused from a track worktree; nothing runs at enable. A power or a
+//                                            place the plugin does not have is asked about, or named with --may and --decides.
 //   ravenseat plugins add <link or folder>   shows the plugin and asks once (PLUGIN-FETCH-1, lib/pluginFetch.js); update
 //   ravenseat plugins update <name>          shows the changed files and asks; remove turns it off and removes its folder.
 //   ravenseat plugins remove <name>          Refused from a track worktree too. Without a terminal, --yes is the yes.
@@ -34,7 +35,7 @@ const PF = require('../lib/pluginFetch.js');
 const PC = require('../lib/pluginCreate.js');
 
 const USE =
-  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat plugins test <name> [--event <event>] [--task <id>] | ravenseat plugins new <name> --event <event> [--want "<text>"] | ravenseat hooks enable <name> [--block] | ravenseat hooks disable <name> | ravenseat plugins add <link or folder> | ravenseat plugins update <name> | ravenseat plugins remove <name> | ravenseat plugins pair <name> | ravenseat plugins unpair <name> (hooks and plugins are the same command; ravenseat plugins --help has the options)';
+  'Use: ravenseat hooks | ravenseat hooks test <event> [--task <id>] | ravenseat plugins test <name> [--event <event>] [--task <id>] | ravenseat plugins new <name> --event <event> [--want "<text>"] | ravenseat hooks enable <name> [--block] [--may <power>] [--decides order|slots [--yes]] | ravenseat hooks disable <name> | ravenseat plugins add <link or folder> | ravenseat plugins update <name> | ravenseat plugins remove <name> | ravenseat plugins pair <name> | ravenseat plugins unpair <name> (hooks and plugins are the same command; ravenseat plugins --help has the options)';
 /** A plugin's name; no event has this shape (each has a dot). */
 const PLUGIN_NAME = /^[a-z0-9][a-z0-9-]*$/;
 /** The subcommands that change what runs: all of them are refused from a track worktree. */
@@ -48,6 +49,13 @@ const PAIR_POWER = require('../lib/pluginInbox.js').WORD;
 /** The options of each fetch subcommand. --off, --may and --discard-edits on an update say more about a --yes. */
 // --by owner changes nothing here: the push guard reads it on a command Claude runs (lib/approval/findings.js powerYes).
 const FETCH_OPTIONS = { add: ['--yes', '--off', '--may', '--by'], update: ['--yes', '--may', '--discard-edits', '--by'], remove: ['--discard-edits'] };
+
+const MAY_NEEDS = '--may needs the powers, such as --may approve,push';
+/** The powers in the word after a --may, or null when there is none. --may can stand more than once. */
+const mayWords = (word) => {
+  const words = !word || word.startsWith('-') ? [] : word.split(',').map((w) => w.trim()).filter(Boolean);
+  return words.length ? words : null;
+};
 
 /** add|update|remove <target> [options]: { mode, target, yes, off, may, discardEdits } or { error }. */
 function parseFetchArgs([mode, target, ...rest]) {
@@ -63,9 +71,9 @@ function parseFetchArgs([mode, target, ...rest]) {
       if (rest[i + 1] !== 'owner') return { error: '--by takes only owner here' };
       i += 1;
     } else {
-      const words = rest[i + 1];
-      if (!words || words.startsWith('-')) return { error: '--may needs the powers, such as --may approve,push' };
-      p.may = words.split(',').map((w) => w.trim()).filter(Boolean);
+      const words = mayWords(rest[i + 1]);
+      if (!words) return { error: MAY_NEEDS };
+      p.may.push(...words);
       i += 1;
     }
   }
@@ -95,17 +103,32 @@ function parseNewArgs([, name, ...rest]) {
   return { mode: 'new', name, event: v.event, want: v.want ?? '' };
 }
 
-/** enable|disable <name> [--block]:{ mode, name, block } | { error }. --block only on enable. */
-function parseSampleArgs(args) {
-  const mode = args[0];
-  const name = args[1];
+/**
+ * enable|disable <name> [--block] [--may <power>] [--decides <place> [--yes]] [--by owner]: { mode, name, block, may, decides,
+ * yes } | { error }. The options only on enable. --by owner is for the push guard, as in FETCH_OPTIONS.
+ */
+function parseSampleArgs([mode, name, ...rest]) {
   if (!name || name.startsWith('-')) return { error: `hooks ${mode} needs the name of a plugin or a sample (${HC.SAMPLES.map((s) => s.name).join(', ')})` };
-  let block = false;
-  for (const x of args.slice(2)) {
-    if (x === '--block' && mode === 'enable' && !block) block = true;
-    else return { error: `unexpected argument "${x}"` };
+  const p = { mode, name, block: false, may: [], decides: null, yes: false };
+  const places = require('../lib/pluginDecide.js').QUEUE_POINTS;
+  for (let i = 0; i < rest.length; i += 1) {
+    const x = rest[i];
+    if (mode !== 'enable') return { error: `unexpected argument "${x}"` };
+    if (x === '--block' && !p.block) p.block = true;
+    else if (x === '--yes' && !p.yes) p.yes = true;
+    else if (x === '--may') {
+      const words = mayWords(rest[(i += 1)]);
+      if (!words) return { error: MAY_NEEDS };
+      p.may.push(...words);
+    } else if (x === '--decides' && !p.decides) {
+      p.decides = rest[(i += 1)];
+      if (!places.includes(p.decides)) return { error: `--decides takes ${places.join(' or ')}` };
+    } else if (x === '--by') {
+      if (rest[(i += 1)] !== 'owner') return { error: '--by takes only owner here' };
+    } else return { error: `unexpected argument "${x}"` };
   }
-  return { mode, name, block };
+  if (p.yes && !p.decides) return { error: '--yes goes with --decides: it takes the place from the plugin that has it' };
+  return p;
 }
 
 /** pair|unpair <name> [--may owner-answer] [--by owner]: { mode, name, may } | { error }. --by owner is for the push guard, as in FETCH_OPTIONS. */
@@ -156,11 +179,14 @@ export function parseHooksArgs(args) {
   return { mode: 'test', event, task };
 }
 
-/** One line from the terminal; the end of the input counts as an empty answer, which is never a yes. */
-async function askLine(question) {
+/**
+ * One line from the terminal. The end of the input (also Ctrl+C) counts as an empty answer, or as `closed`: where Enter alone
+ * is a yes, the caller has to tell the two apart.
+ */
+async function askLine(question, { closed = '' } = {}) {
   const rl = (await import('node:readline/promises')).createInterface({ input: process.stdin, output: process.stdout });
   try {
-    return await Promise.race([rl.question(question), new Promise((done) => rl.once('close', () => done('')))]);
+    return await Promise.race([rl.question(question), new Promise((done) => rl.once('close', () => done(closed)))]);
   } finally {
     rl.close();
   }
@@ -170,13 +196,15 @@ const isYes = (answer) => /^(y|yes)$/i.test(answer.trim());
 
 /**
  * The ticked powers after the user's answer. A number unticks, and Enter keeps the ticks. push-force and owner-answer are not
- * ticked, and only a "+" before the number ticks one: whoever writes every number to give nothing must not give those. null: not understood.
+ * ticked, and only a "+" before the number ticks one: whoever writes every number to give nothing must not give those. null: not
+ * understood, or no answer at all (`ask` gave null).
  */
 async function askPowers(powers, ask) {
   const known = powers.filter((p) => p.known);
   if (!known.length) return [];
   const open = known.map((p, i) => (PF.isTicked(p) ? null : `+${i + 1} ticks ${p.power}`)).filter(Boolean).join(', ');
-  const answer = (await ask(`Numbers to untick, with commas between (Enter keeps ${open ? `the ticks as shown, ${open}` : 'every tick'}): `)).trim();
+  const answer = (await ask(`Numbers to untick, with commas between (Enter keeps ${open ? `the ticks as shown, ${open}` : 'every tick'}): `))?.trim();
+  if (answer === undefined) return null;
   const named = answer ? answer.split(',').map((x) => x.trim()) : [];
   if (named.some((x) => !/^\+?\d+$/.test(x) || Number(x) < 1 || Number(x) > known.length)) return null;
   const has = (sign, i) => named.some((x) => x.startsWith('+') === sign && Number(x) === i + 1);
@@ -184,6 +212,39 @@ async function askPowers(powers, ask) {
 }
 
 const powersText = (may) => `Powers: ${may.join(', ') || 'none'}.`;
+
+/**
+ * `plugins enable`. In a terminal, a plugin that asks for a power or a place it does not have gives one question; an option that
+ * names one is the answer already. Without a question the answer is a number, not a promise.
+ */
+function enableMain(p, { root, configFile, out, ask, interactive }) {
+  const at = { root, configFile };
+  const finish = (yes) => {
+    const r = PF.turnOn(p.name, yes, at);
+    for (const l of r.lines) out(l);
+    return r.code;
+  };
+  const named = { block: p.block, may: p.may, decides: p.decides, over: p.yes || null };
+  if (!interactive || p.may.length || p.decides) return finish(named);
+  let open = null;
+  try {
+    open = PF.openAt(p.name, at);
+  } catch {
+    open = null; // error-ignored: turnOn reads the same config and says what is wrong with it
+  }
+  const rows = open ? PF.enableRows(open) : [];
+  if (!rows.some((x) => x.known)) return finish(named);
+  out(`${open.plugin.title} (${p.name}) asks for:`);
+  for (const l of PF.powerLines(rows)) out(l);
+  return askPowers(rows, (q) => ask(q, { closed: null })).then((ticked) => {
+    if (ticked === null) {
+      out('No answer, or one with a number that is not in the list. Nothing was changed.');
+      return 1;
+    }
+    const place = rows.find((x) => x.place && ticked.includes(x.power))?.place ?? null;
+    return finish({ block: p.block, may: ticked.filter((w) => w !== place?.point), decides: place?.point ?? null, over: place?.by ?? null });
+  });
+}
 
 /** `plugins add`: the look, the one dialog, then the fetch. */
 async function addMain(p, o) {
@@ -314,8 +375,9 @@ async function testPluginMain(p, { out, cfg, root, env, queue }) {
  *   configFile?: string, trackHere?: string|null, env?: object, ask?: (question: string) => Promise<string>,
  *   interactive?: boolean, cwd?: string, io?: object }} o configFile and trackHere (the track branch the cwd is on) are
  *   read by the subcommands that change something, trackHere by a plugin's test too; env by the list and add (which names are set); ask, interactive (is
- *   there a terminal), cwd and io (pluginFetch.js: fetchImpl, fsImpl, write, limits) by add, update and remove
- * @returns {number | Promise<number>} the exit code (a promise for add, update, remove, new and test with a plugin's name)
+ *   there a terminal) by enable and pair too, cwd and io (pluginFetch.js: fetchImpl, fsImpl, write, limits) by add, update and remove
+ * @returns {number | Promise<number>} the exit code (a promise for add, update, remove, new, pair, unpair, test with a plugin's
+ *   name, and an enable that asks)
  */
 export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.log(l), run = null, configFile = null, folder = null, trackHere = null, env = process.env, ask = askLine, interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY), cwd = process.cwd(), io = {} }) {
   const p = parseHooksArgs(args);
@@ -341,17 +403,13 @@ export function hooksMain(args, { cfg, root, queue = null, out = (l) => console.
       out(`ravenseat ${SWITCH.includes(p.mode) ? 'hooks' : 'plugins'} ${p.mode} cannot be run from inside a track worktree (branch ${trackHere}); ask the owner (ravenseat question). Nothing was changed.`);
       return 1;
     }
-    // As add: with no terminal the power is named on the line, and the push guard asks the owner about a line that names it.
-    if (p.mode === 'pair' && !interactive && !p.may) {
-      out(`Without a terminal, plugins pair needs --may ${PAIR_POWER}: whoever sends the code can answer as the owner, so Claude asks the owner first. Nothing was changed.`);
-      return 2;
-    }
-    if (PAIR.includes(p.mode)) return import('./pluginCommand.mjs').then((m) => m.pairMain(p, { root, folder: folder ?? require('../lib/queueConfig.js').dataFolder(), cfg, out }));
     const file = configFile ?? path.join(root, 'queue.config.json');
+    if (PAIR.includes(p.mode))
+      return import('./pluginCommand.mjs').then((m) => m.pairMain(p, { root, folder: folder ?? require('../lib/queueConfig.js').dataFolder(), cfg, out, configFile: file, ask, interactive, named: interactive || p.may }));
     if (FOLDER.includes(p.mode)) return { add: addMain, update: updateMain, remove: removeMain, new: newMain }[p.mode](p, { root, configFile: file, folder, out, ask, interactive, cwd, io, env });
-    const { write, notes } = PF.switchWriter(p.name, p.mode === 'enable', { root, configFile: file });
-    const r = p.mode === 'enable' ? HC.enableSample(p.name, { root, configFile: file, block: p.block, write }) : HC.disableSample(p.name, { root, configFile: file, write });
-    for (const l of [...r.lines, ...(r.code === 0 ? notes : [])]) out(l);
+    if (p.mode === 'enable') return enableMain(p, { root, configFile: file, out, ask, interactive });
+    const r = HC.disableSample(p.name, { root, configFile: file, write: PF.switchWriter(p.name, false, { root, configFile: file }).write });
+    for (const l of r.lines) out(l);
     return r.code;
   }
   const { hooks, errors } = UH.readHooks(cfg);

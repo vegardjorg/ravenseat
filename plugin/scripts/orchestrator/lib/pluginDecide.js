@@ -54,6 +54,15 @@ function pickOf(config, point) {
   return name === null || name === '' ? null : String(name);
 }
 
+/** What the plugins that ship with Ravenseat decide: a plugin's file only says that it can decide something (FEATURE). */
+const SHIPPED = Object.freeze({ 'fair-share': 'slots', team: 'order', machines: 'launch' });
+
+/** The QUEUE_POINTS a plugin can be picked for when it is turned on. A plugin of the user's own may be for either. */
+function pointsOf(plugin) {
+  if (!plugin.needs.includes(FEATURE)) return [];
+  return Object.hasOwn(SHIPPED, plugin.name) ? QUEUE_POINTS.filter((p) => p === SHIPPED[plugin.name]) : [...QUEUE_POINTS];
+}
+
 // ---- What is stored in the queue ---------------------------------------------------------------------------------------
 
 /** How long one look at the plugins is reused: the forecast calls selectNext hundreds of times on one queue. */
@@ -601,6 +610,9 @@ function launcherOf(config, { folder = null, env = process.env } = {}) {
 module.exports = {
   SCHEMA,
   POINTS,
+  QUEUE_POINTS,
+  WHAT,
+  pointsOf,
   TIMEOUT_MS,
   PAUSE_AFTER,
   MAX_SLOTS,
