@@ -483,6 +483,63 @@ describe.each(SAMPLES)('$file keeps the links and the work (PLUGIN-FIX-2)', ({ f
   });
 });
 
+describe('a refusal says why (PLUG-SMALL-1)', () => {
+  const [LINEAR, JIRA] = SAMPLES;
+  /** The note of one event when the calls for which `refuse` gives an answer get it, and the rest of the service works. */
+  async function noteOf(sample: (typeof SAMPLES)[number], event: string, refuse: (url: string, init: Init) => unknown) {
+    const mod = await import(`${EX}/${sample.file}`);
+    const root = emptyRoot();
+    const svc = fakeService();
+    const o = { env: sample.env, root, ...fakeClock() };
+    const real = sample === LINEAR ? svc.linear : svc.jira;
+    if (event === 'after.merge') await mod.run(added(root, 'A-1'), { ...o, send: real });
+    const send = async (url: string, init: Init) => refuse(url, init) ?? real(url, init);
+    return (await mod.run(event === 'after.merge' ? merged(root, 'A-1') : added(root, 'A-1'), { ...o, send })) as string;
+  }
+  const onJira = (path: string, body: unknown, status = 400) => (url: string, init: Init) => (init.method === 'POST' && url.endsWith(path) ? reply(status, body) : null);
+  const onLinear = (mutation: string, error: object, status = 200) => (_url: string, init: Init) => (String(init.body).includes(mutation) ? reply(status, { errors: [error] }) : null);
+
+  it('jira: the field names and messages of a refused create, and the variable of a refused issue type', async () => {
+    const body = { errorMessages: ['The project is archived.'], errors: { issuetype: 'Specify a valid issue type', priority: 'Priority is required.' } };
+    expect(await noteOf(JIRA, 'task.added', onJira('/issue', body))).toBe(
+      'jira-sync: A-1 waits for the next event: Jira answered HTTP 400: The project is archived.; issuetype: Specify a valid issue type; priority: Priority is required. (JIRA_ISSUE_TYPE sets the issue type)',
+    );
+    expect(await noteOf(JIRA, 'task.added', onJira('/issue', { errors: { summary: 'Too long.' } }))).toMatch(/HTTP 400: summary: Too long\.$/);
+    expect(await noteOf(JIRA, 'task.added', onJira('/issue', { message: 'scope does not match' }, 403))).toMatch(/HTTP 403: scope does not match$/);
+  });
+
+  it('jira: a refused move has the reason too', async () => {
+    expect(await noteOf(JIRA, 'after.merge', onJira('/transitions', { errors: { resolution: 'Resolution is required.' } }))).toMatch(/HTTP 400: resolution: Resolution is required\.$/);
+  });
+
+  it('linear: the text for a user when there is one, else the message, for a create and a move', async () => {
+    const error = { message: 'Argument Validation Error', extensions: { userPresentableMessage: 'teamId must be a UUID.' } };
+    expect(await noteOf(LINEAR, 'task.added', onLinear('issueCreate', error))).toMatch(/Linear answered with an error: teamId must be a UUID\.$/);
+    expect(await noteOf(LINEAR, 'task.added', onLinear('issueCreate', error, 400))).toMatch(/Linear answered HTTP 400: teamId must be a UUID\.$/);
+    expect(await noteOf(LINEAR, 'after.merge', onLinear('issueUpdate', { message: 'State is archived' }))).toMatch(/with an error: State is archived$/);
+    const no = (_url: string, init: Init) => (String(init.body).includes('issueUpdate') ? reply(200, { data: { issueUpdate: { success: false } } }) : null);
+    expect(await noteOf(LINEAR, 'after.merge', no)).toMatch(/ENG-1 was not moved by Linear, commented only/);
+  });
+
+  it.each(SAMPLES)('$file: never a key, a user or a query of an address, or the rest of the body; one line of at most 200 characters', async (sample) => {
+    const text = (s: string) =>
+      sample === LINEAR ? onLinear('issueCreate', { message: s, extensions: { other: 'the-rest' } }) : onJira('/issue', { errorMessages: [s], other: 'the-rest' });
+    for (const secret of [...sample.secrets, ...(sample === JIRA ? ['bot@example.com'] : [])]) {
+      // Also where the text is cut: half a key is a leak too.
+      for (const s of [`bad key ${secret}.`, `${'x'.repeat(195)} ${secret}`, `${'x'.repeat(1995)} ${secret}`]) {
+        const note = await noteOf(sample, 'task.added', text(s));
+        expect(note).not.toContain(secret.slice(0, 6));
+        expect(note).toMatch(/bad key \[hidden\]\.$|x{190}/);
+      }
+    }
+    const note = await noteOf(sample, 'task.added', text('See\r\n\u001b[31mhttps://me:pw-1@x.example/rest?jql=secret-q&t=1 or\u2028/rest/api?token=secret-t now'));
+    expect(note).toMatch(/: See \[31mhttps:\/\/x\.example\/rest or \/rest\/api now$/);
+    expect(note).not.toMatch(/the-rest/);
+    const long = await noteOf(sample, 'task.added', text('y'.repeat(5000)));
+    expect(/y+$/.exec(long)?.[0]).toHaveLength(200);
+  });
+});
+
 describe('the parts of one service only (PLUGIN-FIX-2)', () => {
   it('jira: after a time-out it does not create again until a minute has passed, since the search can lag behind', async () => {
     const mod = await import(`${EX}/jira-sync.mjs`);

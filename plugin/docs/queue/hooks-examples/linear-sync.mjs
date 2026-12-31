@@ -1,4 +1,4 @@
-// linear-sync 1.2.0: a sample user hook for task.added, after.merge and after.push (ravenseat.hook.v1,
+// linear-sync 1.3.0: a sample user hook for task.added, after.merge and after.push (ravenseat.hook.v1,
 // plugin/docs/queue/user-hooks.md). It keeps one Linear issue per queue task.
 //
 // Which queue field goes where:
@@ -21,7 +21,7 @@
 // exactly one team. The key is a secret: keep it out of the script and the config. It is only sent in the
 // Authorization header to api.linear.app and never printed or written to a file. Without it the hook reads and writes
 // nothing, sends nothing and answers one note line. It never follows a redirect, stops each request after 10 s and
-// always exits 0: a failure is one note in hooks.log, the queue goes on. Plain Node 18+, no imports from Ravenseat:
+// always exits 0: a failure is one note in hooks.log, with Linear's own reason when it refused something, and the queue goes on. Plain Node 18+, no imports from Ravenseat:
 // edit it freely.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -43,7 +43,7 @@ const REFUSED_MAX = 10; // then work that Linear refuses is given up
 const EVENTS = ['task.added', 'after.merge', 'after.push'];
 
 /**
- * A failure whose message is safe to print (it never holds the key or a response body). status: the HTTP status; after:
+ * A failure whose message is safe to print (it never holds the key or a whole answer; reasonText). status: the HTTP status; after:
  * the wait the service asks for, in ms; stop: the service or the disk is in trouble, so other work would fail too.
  */
 class Quiet extends Error {
@@ -57,6 +57,22 @@ class Quiet extends Error {
 export function clean(v, max = 200) {
   return Array.from(String(v ?? ''), (c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? ' ' : c))
     .join('')
+    .trim()
+    .slice(0, max);
+}
+
+/**
+ * A text from the service in a form that may be printed: one line, at most max characters, without the secrets, a user in
+ * an address or a query. The same in both sync samples.
+ */
+export function reasonText(v, secrets = [], max = 200) {
+  let s = String(v ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ');
+  // Before the text is cut: half a key is a leak too.
+  for (const x of secrets.flatMap((k) => [k, encodeURIComponent(k)])) if (x) s = s.replaceAll(x, '[hidden]');
+  return s
+    .slice(0, 2000)
+    .replace(/([\w+.-]+:\/\/)\S*@/g, '$1')
+    .replace(/\?\S+/g, '')
     .trim()
     .slice(0, max);
 }
@@ -458,15 +474,20 @@ function contextFor(cfg, { send, now, sleep }) {
 // ---- Linear ----
 
 /** The failure for an answer. Linear also gives a rate limit and a bad key as HTTP 400 with a code in the body. */
-function refusal(res, body, now) {
-  const codes = (Array.isArray(body?.errors) ? body.errors : []).map((x) => x?.extensions?.code);
+function refusal(res, body, now, key) {
+  const errors = Array.isArray(body?.errors) ? body.errors : [];
+  const codes = errors.map((x) => x?.extensions?.code);
   const status = codes.includes('RATELIMITED') ? 429 : codes.includes('AUTHENTICATION_ERROR') ? 401 : res.status;
-  if (status === 200) return new Quiet('Linear answered with an error', { status });
-  const why = status === 401 ? `: ${ENV_KEY} is wrong or has expired` : '';
+  // Linear's own reason: the text it wrote for a user, else the one for a developer. Never the rest of the body.
+  const text = errors.map((x) => [x?.extensions?.userPresentableMessage, x?.message].find((t) => typeof t === 'string' && t.trim())).find(Boolean);
+  const said = reasonText(text, [key]);
+  let why = said && status < 500 ? `: ${said}` : '';
+  if (status === 401) why = `: ${ENV_KEY} is wrong or has expired`;
+  if (status === 200) return new Quiet(`Linear answered with an error${why}`, { status });
   return new Quiet(`Linear answered HTTP ${status}${why}`, { status, after: waitOf(res, now), stop: [401, 403, 429].includes(status) || status >= 500 });
 }
 
-/** One GraphQL call. Throws Quiet with the HTTP status or "an error"; never the key or the response text. */
+/** One GraphQL call. Throws Quiet with the HTTP status or "an error" and Linear's reason; never the key or the whole answer. */
 async function gqlOnce(ctx, query, variables) {
   const res = await ctx.send(API, {
     method: 'POST',
@@ -480,7 +501,7 @@ async function gqlOnce(ctx, query, variables) {
   } catch {
     if (res.ok) throw new Quiet('Linear answered something other than JSON', { stop: true });
   }
-  if (!res.ok || (Array.isArray(body?.errors) && body.errors.length)) throw refusal(res, body, ctx.now());
+  if (!res.ok || (Array.isArray(body?.errors) && body.errors.length)) throw refusal(res, body, ctx.now(), ctx.cfg.key);
   return body?.data ?? {};
 }
 
@@ -580,7 +601,7 @@ async function finish(id, links, ctx, said) {
     link.merged = link.merge;
     link.comment = true;
     delete link.merge;
-    said.push(`${link.issue} ${moved ? 'moved to done' : 'has no completed state, commented only'}${sha ? ` (${sha.slice(0, 7)})` : ''}`);
+    said.push(`${link.issue} ${moved ? 'moved to done' : `${nodes[0]?.id ? 'was not moved by Linear' : 'has no completed state'}, commented only`}${sha ? ` (${sha.slice(0, 7)})` : ''}`);
   }
   if (link?.comment) {
     const sha = shaOf(link.merged);
