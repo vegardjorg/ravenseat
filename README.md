@@ -63,7 +63,7 @@ If a task needs your input, independent work can continue. Ask **“What's waiti
 <details>
 <summary>See what happened while you were away</summary>
 
-![Since you left: tasks merged, recovered without you, blocked and waiting on you, with the cost and the latest events](assets/screenshots/light-40-since-you-left.jpg)
+![Since you left: tasks merged, recovered without you and waiting on you, with the cost and the latest events](assets/screenshots/light-40-since-you-left.jpg)
 
 </details>
 
