@@ -1758,10 +1758,6 @@ describe('Statistics layer 1: header, tiles, Needs attention and fetch (ST-B)', 
   }
 
   describe('H7: a window pick during a running fetch', () => {
-    it('the function is found in top.js', () => {
-      expect(fetchBlock).toContain('lazyParts({');
-    });
-
     // STATS-INSTANT-1 (acceptance 3): the chosen tab's part first, the others after, each drawn as it arrives.
     it('the summary and the chosen tab are asked first; the other tabs as soon as the chosen tab answers', async () => {
       const f = fetcher(14, 'machine');

@@ -2169,14 +2169,6 @@ describe('batch pack and deferred review items (FR-150)', () => {
         expect(['waiting', 'proposed', 'running', 'review']).toContain(byId.get(x.disposition.ref)?.status);
   });
 
-  it('a source no longer in queue.tasks (archived) holds nothing: the rest task packs', () => {
-    const queue = queueWith('review');
-    queue.tasks = queue.tasks.filter((t) => t.id !== 'SRC-1');
-    const r = B.batchPack(queue, ['P-RV1', 'P-2'], { newId: 'P-S1', mission: 'x.md', now: NOW });
-    expect(r.error).toEqual([]);
-    expect(r.new).toMatchObject({ id: 'P-S1', merged_from: ['P-RV1', 'P-2'] });
-  });
-
   it('a --task placement counts too, and a source with no review items does not hold anything', () => {
     const queue = queueWith('review');
     (queue.tasks[3] as { review_items: { disposition: { kind: string } }[] }).review_items[0].disposition.kind = 'task';

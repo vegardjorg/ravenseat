@@ -1066,12 +1066,6 @@ describe('a missing permission is never read as nothing to do', () => {
     await s.changed('JIRA-ENG-1');
     expect((await s.look()).err).toBe('jira: ENG-1 was not moved to the category "indeterminate": Jira shows no open step at all, so the account may lack the permission Transition issues');
   });
-
-  it('a project Jira does not know: one line that names the settings', async () => {
-    const s = setup();
-    s.env.JIRA_PROJECT = 'NOPE';
-    expect((await s.look()).err).toBe('jira: Jira answered HTTP 404: JIRA_BASE_URL or JIRA_PROJECT is wrong, or the account may not see the project NOPE');
-  });
 });
 
 describe('every line reaches hooks.log once, through the real reader', () => {

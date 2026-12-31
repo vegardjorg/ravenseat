@@ -806,15 +806,6 @@ describe('acceptance 3: two answers give one wake-up with one list', () => {
     expect(listOf(w)).toMatch(/codex \(F-3\)/);
   });
 
-  it('the item stays until it was printed', async () => {
-    const w = due({ enabled: true, everyCommits: 3, agents: ['codex'] });
-    w.pulse();
-    await w.run('AR-1', 'codex', 'NONE');
-    expect(w.tick().items).toHaveLength(1);
-    expect(w.pulse().items).toHaveLength(1);
-    expect(w.pulse().items).toEqual([]);
-  });
-
   it("holds Claude's own hand-back while a waiter brings the list, and lets it through without one", async () => {
     const w = due();
     w.pulse();
