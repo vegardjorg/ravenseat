@@ -564,11 +564,11 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 | `team` | a small private git repo that all of you can push to, used for nothing else | **sends the shared tasks' titles, descriptions, links, status, and file, database and branch names** to that repo, with who is responsible and when. They stay in its history. If you share folders with the team, the text files in them are sent too | local, with a git repo on the same computer | `ravenseat team join <repo url> --name <your name>` says what the others will see before it sends anything. Then `ravenseat team status` |
 
 - Anyone in the team can add a task (`ravenseat team add "<title>"`) and set who is responsible (`ravenseat team assign <id> <name>`), until
-  someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own.
+  someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own. When the one who started a task has been silent for a day, anyone can do both.
 - A start that touches what a colleague has started is stopped, with who, which file and since when. `ravenseat team allow <id>` starts it
   anyway, see [Overlaps](../team.md#overlaps).
 - It uses your own git login and stores no key. It refuses a repo that GitHub or GitLab says is public, and the project's own remotes.
-- Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` shows that copy, with the time.
+- Your computer keeps a copy in `~/.ravenseat/team/`, and looks for news every 5 minutes. `team status` gets the newest list first; without contact it shows that copy and its age.
 - Secrets with a known form are masked in the title and description of a task you add, and a link with a login or such a secret is refused.
   File paths outside the project are left out.
 - With no contact your own work goes on, and `team status` says what is wrong. A `team` command that did not get through says so: run it again.
