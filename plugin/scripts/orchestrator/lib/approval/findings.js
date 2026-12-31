@@ -231,7 +231,7 @@ function powerUnread(line, lineRead) {
   const has = (re) => forms.some((s) => re.test(s));
   if (!has(POWER_WORDS.cli) || !has(POWER_WORDS.name)) return null;
   const inFull = !text.includes('<<') && SC.fullyRead(text, read);
-  if (PAREN_ARG.test(text.replace(/(["'])([^"']*)\1/g, (_, q, s) => (/^[\w-]*$/.test(s) ? s : 'Q')))) return 'write each word out, with no command in parentheses';
+  if (PAREN_ARG.test(text.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => (/^[\w-]*$/.test(a ?? b) ? (a ?? b) : 'Q')))) return 'write each word out, with no command in parentheses';
   if ((has(POWER_WORDS.gives) || has(GLUED_LIST)) && !inFull && !onlyLiteralCalls(text, read)) return 'write the command out on its own line, with nothing around it';
   if (has(POWER_WORDS.asks) && (read.commands.some((c) => TERMINALS.has(c.word)) || (TERMINAL_WORD.test(text) && !onlyLiteralCalls(text, read)))) return 'run it with no terminal around it, with each power in --may, and --yes for add and update';
   return null;

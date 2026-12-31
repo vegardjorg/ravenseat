@@ -3519,6 +3519,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
     `${R} plugins enable telegram (gc may.txt)`,
     `${R} plugins 'enable' telegram(gc may.txt)`,
     `${R} plugins (gc may.txt)`,
+    `echo "it's"; ${R} plugins enable telegram (gc may.txt); echo "it's"`,
     `printf 'plugins\\nupdate\\nslack\\n--yes' | xargs ${R}`,
     `echo "${R} plugins update slack --yes" | sh`,
     `alias r='${R} plugins'; r update slack --yes`,
@@ -3540,6 +3541,7 @@ describe('PLUGIN-PUSH-1: a plugin gets a push past the rules from Claude only on
 
   it.each([
     `${R} finding "start the plugins update dialog with --may in the text"`,
+    `${R} finding "the owner's plugins (slack) fail"`,
     `git commit -m "docs(${R}): source of the plugins update text, exec and --may"`,
     `eval "${R} plugins list"`,
     `eval "$(cat x)"; ${R} show Q-1`,
