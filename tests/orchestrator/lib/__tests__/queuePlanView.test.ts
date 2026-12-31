@@ -39,8 +39,6 @@ function entry(id: string, extra: Post = {}): Post {
     sources: [],
     roadmap: [],
     ownerQuestions: [],
-    legal: null,
-    legal_open: 0,
     stale: false,
     finished: 0,
     total: 0,
@@ -81,6 +79,17 @@ describe('url', () => {
     expect(t.entry).toBeNull();
     expect(t.tab).toBe('summary');
     expect(V.writeUrl(V.readUrl(''))).toBe('');
+  });
+
+  it('an old link to a page that is gone opens the Overview, and the "before prod" marker is not offered', () => {
+    for (const gone of ['doc', 'jur', 'launch']) {
+      expect(V.readUrl(`?room=plans&surface=${gone}`)).toMatchObject({ room: 'plans', surface: 'overview' });
+    }
+    expect(V.readUrl('?room=plans').surface).toBe('entries');
+    expect(V.shownCategories()).toEqual(['security', 'important']);
+    expect(V.QUICK_FILTERS.map((q: { id: string }) => q.id)).not.toContain('for-prod');
+    // The register keeps the marker: it still has its text, and an old filter link still reads.
+    expect(V.CATEGORY['for-prod']).toBe('before prod');
   });
 
   it('does not write the tab when no entry is selected, nor the default tab', () => {
@@ -128,7 +137,6 @@ describe('the filters and the facets', () => {
       project: null,
       module: null,
       deadline: '2026-10-20',
-      legal_open: 1,
     }),
   ];
 
@@ -151,10 +159,9 @@ describe('the filters and the facets', () => {
     ]);
   });
 
-  it('waiting on: the owner for priority owner or an open owner question, lawyer for open points', () => {
+  it('waiting on: the owner for priority owner or an open owner question', () => {
     expect(V.waitingOn(entries[1])).toEqual(['owner']);
     expect(V.waitingOn(entries[2])).toEqual(['owner']);
-    expect(V.waitingOn(entries[4])).toEqual(['lawyer']);
     expect(V.waitingOn(entries[0])).toEqual(['none']);
   });
 
@@ -253,11 +260,10 @@ describe('the breadcrumb and the copy lines', () => {
     expect(filePath[1].text).toBe('Beta');
   });
 
-  it('the copy lines for owner questions and legal points have a prefix', () => {
+  it('the copy line for an owner question has a prefix', () => {
     expect(V.copyLine('owner', 'SP-EXPORT-1', ['Alpha', 'Export', 'PL-EXPORT-1'])).toBe(
       '/plans owner SP-EXPORT-1 (Alpha › Export › PL-EXPORT-1). Instruction:',
     );
-    expect(V.copyLine('jur', 'J-2', [])).toBe('/plans jur J-2. Instruction:');
   });
 
   it('the lines contain only id and titles, never the summary text or the sources', () => {
@@ -289,12 +295,6 @@ describe('"Prepare for queue"', () => {
         { id: 'SP-1', resolved: false },
         { id: 'SP-2', resolved: true },
       ],
-      legal: {
-        points: [
-          { id: 'J-1', status: 'to-lawyer', blocks: 'prod' },
-          { id: 'J-2', status: 'resolved', blocks: 'prod' },
-        ],
-      },
       sources: [{ path: 'docs/notes/investigation.md' }],
     });
     const k = V.prepare(p, DATA);
@@ -302,7 +302,6 @@ describe('"Prepare for queue"', () => {
     expect(k.warnings).toEqual([
       'Entry is investigated, not ready.',
       '1 open owner question: SP-1.',
-      '1 open legal point that blocks: J-1.',
     ]);
     expect(V.prepare(entry('PL-K', { maturity: 'ready' }), DATA).warnings).toEqual([]);
   });
