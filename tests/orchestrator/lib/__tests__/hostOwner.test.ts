@@ -111,6 +111,8 @@ const HARM_CALLS = [
   'backup restore D:/x --project a --machine b --yes',
   'backup folders add notes --all', // what git leaves out, unmasked, to the backup repo
   'backup folders remove notes',
+  'team folders add notes', // to everyone who can read the team's repo
+  'team folders remove notes',
   'private remove notes/',
   'secrets clean',
   'secrets clean --yes',

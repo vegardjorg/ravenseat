@@ -102,6 +102,7 @@ export function world() {
         case 'fetch':
           if (pc.down) return no('', 128, true);
           if (remote.down) return no(remote.down);
+          if (/-folders:/.test(a.at(-1)!)) return no("fatal: couldn't find remote ref refs/heads/ravenseat-team-folders"); // nobody shares a folder here
           if (!remote.tip) return no("fatal: couldn't find remote ref refs/heads/ravenseat-team");
           refs['refs/team/theirs'] = remote.tip;
           return ok();

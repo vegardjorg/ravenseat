@@ -1,7 +1,7 @@
 // team 1.0.0: a Ravenseat plugin (plugin/docs/queue/plugins.md). One small list of tasks for a team, with who is responsible.
 //
-// The commands, the events and the timer. The list itself, and all that is sent or fetched, is in share.mjs, and the checks are
-// in check.mjs. Each person keeps their own queue and their own yes: nothing here starts or approves a task.
+// The commands, the events and the timer. The list itself, and all that is sent or fetched, is in share.mjs, the checks are in
+// check.mjs, and the shared folders in folders.mjs. Each person keeps their own queue and their own yes: nothing here starts or approves a task.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,9 +9,12 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 import { allow, beforeMerge, forMe, isOld, look, order, overlaps, start } from './check.mjs';
+import { openFolders } from './folders.mjs';
 import { Fault, assignTo, core, drop, isEnded, isName, isStarted, linkOr, openShare, when } from './share.mjs';
 
 const COMMAND_MS = 30_000;
+/** The timer's run is ended after 120 s (timeoutSec): the folders get what the list left of this. */
+const LOOK_MS = 105_000;
 const NOTHING = { stops: {}, late: {}, lines: {}, seen: {}, ids: {} };
 
 /**
@@ -67,6 +70,9 @@ function context(share, { now, ...given }) {
       const r = spawnSync(process.execPath, [process.env.RAVENSEAT_CLI, ...args], { cwd: main, encoding: 'utf8', windowsHide: true, timeout: COMMAND_MS });
       return { ok: r.status === 0, text: `${r.stderr || r.stdout || r.error?.code || 'no answer'}`.replace(/\s+/g, ' ').trim().slice(0, 300) };
     },
+    folders: () => openFolders({ share, folder: folder(), cfg: cfg(), configFile: core('queueConfig.js').configFile(main), now }),
+    /** Why this is no place for the owner's own choice: a hook, a helper run, a task or its worktree. Or null. */
+    blocked: () => core('backup.js').blockedHere(),
     inWorktree: () => core('clients/trust.cjs').inWorktree(path.join(core('clients/trust.cjs').realPath(process.cwd()) ?? process.cwd(), 'x')),
     ...Object.fromEntries(Object.entries(given).filter(([, v]) => v)),
   };
@@ -134,6 +140,29 @@ const WHAT_IS_SEEN = [
   'Secrets with a known form are masked in the title and description of a task you add, and a link that holds one is refused. Others are not found, so do not write any there.',
 ];
 
+const FOLDERS_USE = 'Use: ravenseat team folders [--json] | add <path> | remove <path>';
+const WHO_READS = 'Everyone who can read the team\'s repo can read the files, and they stay in its history, also after you remove the folder.';
+const filesText = (n) => `${n} file${n === 1 ? '' : 's'}`;
+
+/** `team folders` as text, from what the last exchange saw. */
+function folderLines(s, now) {
+  const out = [`Shared folders. Last exchange: ${s.lastExchange ? when(s.lastExchange, now) : 'none yet'}.`];
+  if (s.lastFault) out.push(`Fault: ${s.lastFault}`);
+  for (const [from, title] of [['mine', 'You share:'], ['offered', 'You receive, and share your changes:']]) {
+    const rows = s.folders.filter((f) => f.from === from);
+    if (rows.length) out.push(title);
+    for (const f of rows) out.push(`  ${f.path}${f.dir ? '/' : ''} (${filesText(f.files)}${f.with.length ? `, with ${f.with.join(', ')}` : ', nobody else has it yet'})${f.problem ? `: ${f.problem}` : ''}`);
+  }
+  if (s.offered.length) out.push('Offered to you. To receive one: ravenseat team folders add <path>');
+  for (const f of s.offered) out.push(`  ${f.path}${f.dir ? '/' : ''} (${filesText(f.files)}, ${core('backup.js').sizeText(f.bytes)}, from ${f.by.join(', ')})`);
+  if (!s.folders.length && !s.offered.length) out.push('None is shared or offered. ravenseat backup folders lists the ones you can share.');
+  for (const x of s.twoVersions) out.push(`Two versions: ${x.path} is yours, ${x.copy} is ${x.by}'s. Take what you want into yours and delete ${x.copy}: then yours is sent.`);
+  if (s.notSharedAnyMore.length) out.push(`Taken out by someone else, your copy stays: ${s.notSharedAnyMore.join(', ')}`);
+  const left = s.leftOut.filter((x) => !s.folders.some((f) => f.path === x.path && f.problem));
+  if (left.length) out.push(`Left out: ${left.map((x) => `${x.path} (${x.why})`).join(', ')}${s.leftOutMore ? ` and ${s.leftOutMore} more` : ''}`);
+  return out;
+}
+
 /** Each command: its options for parseArgs, how many words it takes, its usage, and what it does. It gives the exit code. */
 const COMMANDS = {
   join: {
@@ -157,6 +186,43 @@ const COMMANDS = {
       const memory = share.me() ? share.memory() : NOTHING;
       const s = statusOf(picture, now(), memory, c.hotspots());
       for (const l of options.json ? [JSON.stringify(s)] : statusLines(s, picture.here, now(), ownLines(s, memory, s.joined ? forMe(c, picture, memory) : []))) out(l);
+      if (options.json || !s.joined) return;
+      const f = c.folders().status();
+      if (f.lastFault) out(`Shared folders: ${f.lastFault}`);
+      if (f.twoVersions.length) out(`Shared folders: ${filesText(f.twoVersions.length)} with two versions. See: ravenseat team folders`);
+    },
+  },
+  folders: {
+    options: { json: { type: 'boolean' } },
+    words: [0, 2],
+    usage: 'folders [--json] | add <path> | remove <path>',
+    async run({ share, words: [sub, word], options, out, now, c }) {
+      if (sub !== undefined && (!['add', 'remove'].includes(sub) || word === undefined || options.json)) throw new Fault(FOLDERS_USE);
+      if (!share.me()) throw new Fault('you have not joined a team in this project. Start with: ravenseat team join <repo url> --name <your name>');
+      if (sub === undefined) {
+        const s = { me: share.me(), ...c.folders().status() };
+        for (const l of options.json ? [JSON.stringify(s)] : folderLines(s, now())) out(l);
+        return;
+      }
+      const blocked = c.blocked();
+      if (blocked) throw new Fault(`which folders are shared is the owner's own choice, so it is not made from a ${blocked}. Nothing was changed`);
+      const folders = c.folders();
+      if (sub === 'add') {
+        await share.checkRepo(share.url());
+        const f = await folders.add(word);
+        out(f.from === 'mine' ? `${f.path} is shared with the team${f.row?.text ? `: ${f.row.text.words}` : ''}.` : `${f.path} is received here, and your changes in it are sent to the team.`);
+        out(WHO_READS);
+        out('Only text files are shared. Known keys in them are masked, and key files, private paths and instruction files for agents stay out.');
+      } else {
+        const f = await folders.remove(word);
+        out(`${f.path} is not shared any more. Nothing on this computer was deleted, and what was sent stays in the repo's history.`);
+      }
+      try {
+        for (const l of (await folders.exchange()).news) out(l);
+        for (const l of folderLines(folders.status(), now()).slice(1)) out(l);
+      } catch (e) {
+        out(`Your choice is kept, but the exchange did not go through: ${e.message}. It is tried again by itself.`);
+      }
     },
   },
   add: {
@@ -196,16 +262,26 @@ const COMMANDS = {
     options: {},
     words: [0, 0],
     usage: 'leave',
-    async run({ share, out }) {
+    async run({ share, out, c }) {
       let r;
+      let still = null; // the others still see my name at a folder
+      const last = async () => {
+        const folders = c.folders();
+        try {
+          await folders.exchange({ leaving: true });
+        } catch (e) {
+          if (folders.status().folders.length) still = e.message;
+        }
+      };
       try {
-        r = await share.leave();
+        r = await share.leave({ last });
       } catch (e) {
         if (!(e instanceof Fault) || !share.me()) throw e;
         throw new Fault(`${e.message}. You have not left. If the repo is gone for good, delete the folder ${share.dir}`);
       }
       if (r.why) throw new Fault(`you have started ${r.tasks.map((t) => `${t.id} "${t.title}"`).join(', ')}. Finish it, or drop it with: ravenseat team drop <id>`);
-      out(`You have left the team.${r.back ? ` ${r.back} open tasks have nobody responsible now.` : ''} What you sent is still in the repo's history.`);
+      out(`You have left the team.${r.back ? ` ${r.back} open tasks have nobody responsible now.` : ''} What you sent is still in the repo's history, and nothing in your folders was deleted.`);
+      if (still) out(`The others still see your name at the folders you shared: ${still}.`);
     },
   },
 };
@@ -238,11 +314,19 @@ function payloadOf(input) {
 const EVENTS = {
   /** The timer, or a task here with a new status. The cursor says that it went well; it is not used. */
   async events(c, { events = [] }) {
+    const until = c.now() + LOOK_MS;
     try {
       await look(c);
     } catch (e) {
       // A failed batch of events would in the end pause the plugin, and it is only a hint to look now: the next look sends it.
       if (!(e instanceof Fault) || !events.length) throw e;
+      return { cursor: 0 };
+    }
+    // The folders last, and a fault in them is only a line: the list has gone well, and the next look tries them again.
+    try {
+      for (const l of (await c.folders().exchange({ until })).news) c.err(`team: ${l}`);
+    } catch (e) {
+      c.err(`team: shared folders: ${e.message}`);
     }
     return { cursor: 0 };
   },
@@ -273,13 +357,14 @@ const EVENTS = {
  */
 export async function main([command, ...args], o = {}) {
   const { env = process.env, open = () => openShare({ root: core('projectRoot.js').roots().main }), input = () => fs.readFileSync(0, 'utf8'), now = Date.now, out = (l) => console.log(l), err = (l) => console.error(l) } = o;
-  const { ask, tasks, may, run, hotspots, inWorktree } = o; // a test's own, in place of what context() does
+  const { ask, tasks, may, run, hotspots, inWorktree, folders, blocked } = o; // a test's own, in place of what context() does
+  const given = { now, err, ask, tasks, may, run, hotspots, inWorktree, folders, blocked };
   try {
     if (command === undefined) {
       const event = env.RAVENSEAT_HOOK_EVENT;
       if (!Object.hasOwn(EVENTS, event ?? '')) return 0;
       const share = await open();
-      const answer = share.me() ? await EVENTS[event](context(share, { now, ask, tasks, may, run, hotspots, inWorktree }), payloadOf(input)) : event === 'events' ? { cursor: 0 } : null;
+      const answer = share.me() ? await EVENTS[event](context(share, given), payloadOf(input)) : event === 'events' ? { cursor: 0 } : null;
       if (answer) out(JSON.stringify(answer));
       return 0;
     }
@@ -299,7 +384,7 @@ export async function main([command, ...args], o = {}) {
       return 2;
     }
     const share = await open();
-    return (await c.run({ share, words: typed.positionals, options: typed.values, out, now, c: context(share, { now, ask, tasks, may, run, hotspots, inWorktree }) })) ?? 0;
+    return (await c.run({ share, words: typed.positionals, options: typed.values, out, now, c: context(share, given) })) ?? 0;
   } catch (e) {
     err(`team: ${e.message}`); // the plugin's name first, so that hooks.log keeps the timer's line
     return 1;
