@@ -477,6 +477,38 @@ describe('an issue made into a task or a plan on the Issues page and labelled la
     expect(s.commands).toEqual([['info', 'JIRA-ENG-2', '--json']]);
   });
 
+  it('the same when the page gave its task the id a label gives', async () => {
+    const s = setup();
+    s.issue(1);
+    const item = { source: 'jira', key: 'ENG-1', title: 'Issue 1', url: null };
+    const id = IS.taskIdFor(item, new Set());
+    expect(id).toBe('JIRA-ENG-1');
+    onPage(s, 1, id);
+    s.tasks.push({ ...IS.taskFor(item, { id }), status: 'waiting' });
+    expect(await s.look()).toMatchObject({ code: 0, err: 'jira: ENG-1 was made into JIRA-ENG-1 on the Issues page, so its label gives no second task' });
+    expect(s.links()).toEqual({});
+    s.commands.length = 0;
+    expect(await s.look(60)).toMatchObject({ code: 0, err: '' });
+    expect(s.commands).toEqual([]);
+    s.task(id).status = 'running';
+    await s.changed(id);
+    expect(s.moves).toEqual([]);
+  });
+
+  it('a task of the label that the page knows is still the one of the label after a crash, with no second add', async () => {
+    const s = setup();
+    s.issue(1);
+    s.dieAfterAdd = true;
+    await s.look();
+    s.dieAfterAdd = false;
+    onPage(s, 1, 'JIRA-ENG-1');
+    expect(await s.look()).toMatchObject({ code: 0, err: '' });
+    expect(s.adds()).toHaveLength(1);
+    s.task('JIRA-ENG-1').status = 'running';
+    await s.changed('JIRA-ENG-1');
+    expect(s.moves).toEqual([['ENG-1', '21']]);
+  });
+
   it('is forgotten with another site, whose numbers are its own', async () => {
     const s = setup();
     s.issue(1);

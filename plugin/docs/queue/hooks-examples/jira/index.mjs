@@ -605,20 +605,26 @@ async function importOne(issue, ctx) {
   const link = (links[issue.id] ??= { issue: issue.key, task: `JIRA-${issue.key}`, pending: true });
   await ctx.save();
   // The task or plan it was made into on the Issues page. That also finds the task of an import that was cut off here: ours.
+  // The page gives its tasks the same id as a label does (lib/issueSources.js taskIdFor), so only who added it tells them apart.
   const made = (await taskOf(`${NAME}:${issue.key}`, ctx))?.importedAs;
-  if (made && made !== link.task) {
+  let there = made === link.task ? await taskOf(made, ctx) : null;
+  if (made && there?.added_by !== `hook:${NAME}`) {
     delete links[issue.id];
     (ctx.data.page ??= {})[issue.id] = made;
     ctx.tell(`${issue.key} was made into ${made} on the Issues page, so its label gives no second task`);
     await ctx.save();
     return;
   }
-  const task = taskFor(issue, link.task, ctx.cfg.site, ctx.web);
-  const r = await ctx.ask(['add', '--json', JSON.stringify(task), '--proposed']);
-  if (r.code !== 0) {
-    const there = await taskOf(link.task, ctx);
-    const why = () => quote(r.err || r.out, { secret: ctx.cfg.secret, title: task.title }) || 'ravenseat add refused it';
-    if (!isOurs(there, issue.id, ctx)) throw new Quiet(there ? `${link.task} is another task` : why());
+  if (!there) {
+    const task = taskFor(issue, link.task, ctx.cfg.site, ctx.web);
+    const r = await ctx.ask(['add', '--json', JSON.stringify(task), '--proposed']);
+    if (r.code !== 0) {
+      there = await taskOf(link.task, ctx);
+      if (!there) throw new Quiet(quote(r.err || r.out, { secret: ctx.cfg.secret, title: task.title }) || 'ravenseat add refused it');
+    }
+  }
+  if (there) {
+    if (!isOurs(there, issue.id, ctx)) throw new Quiet(`${link.task} is another task`);
     link.check = true; // it was added earlier, so it may have moved on
   }
   delete link.pending;
