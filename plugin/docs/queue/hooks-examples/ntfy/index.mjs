@@ -1,18 +1,19 @@
-// ntfy 1.0.0: a phone ping through ntfy (https://ntfy.sh) when owner questions wait. It is the sample ntfy-owner-needed with one more
-// setting. How to set it up: plugin/docs/queue/plugins.md, "ntfy". Plain Node 18+, no imports from Ravenseat: edit it freely.
+// ntfy 1.1.0: a phone ping through ntfy (https://ntfy.sh) when owner questions wait, and when the queue is idle.
+// How to set it up: plugin/docs/queue/plugins.md, "ntfy". Plain Node 18+, no imports from Ravenseat: edit it freely.
 //
 // ONE WAY: an ntfy message does not say who sent it, so nothing is ever read from the topic. You answer on the board.
 //
-// WHAT IS SENT:
-//   owner.needed           a count only: no text, task id, title, file name or path.
-//   with NTFY_QUESTION_TEXT=on, each new question as a ping of its own instead: its text, its choices and the recommendation.
-//                          A count then comes only when a text could not be sent. The background reader sends the texts, with the
-//                          variables it was started with, so it says in the state file (textOn) that it does. Without that the count is sent.
-// It is off unless you turn it on, since anyone who knows the name of a public topic can read it, and the server keeps it for hours.
+// WHAT IS SENT: counts only, no text, task id, title, file name or path. With NTFY_QUESTION_TEXT=on, each new question as a ping of its own
+// instead: its text, its choices and the recommendation. Off unless you turn it on, since anyone who knows the name of a public topic can
+// read it, and the server keeps it for hours.
 //
-// A TEXT THAT WAS NOT SENT is kept in .ravenseat/ntfy/state.json (git ignores the folder) and comes with the next question. It is dropped
-// when the question is answered first. One text that fails never stops the others. When a text still waits after its tries, a count is sent, so
-// you hear of it. A 429 is waited for as long as ntfy says: here when that fits, else nothing is sent to that topic before then.
+// TWO EVENTS TELL OF THE SAME QUESTION. The background reader brings question.opened, soon after each question. Once it does (textOn or counts
+// in the state file), owner.needed, at most once an hour, sends its count only when the reader's own tries failed. Before that it sends the
+// count and writes the time in count.json, and the reader leaves out what was open then. The reader has the variables it was started with.
+//
+// WHAT WAS NOT SENT is kept in .ravenseat/ntfy/state.json (git ignores the folder) and comes with the next question, unless it is answered
+// first. One text that fails never stops the others. When a text still waits after its tries, a count is sent, so you hear of it. A 429 is
+// waited for as long as ntfy says: here when that fits, else nothing is sent to that topic before then.
 //
 // NTFY_TOPIC is a secret: it is never printed or written to a file (only a hash of it is), and no redirect is followed.
 import { createHash, randomUUID } from 'node:crypto';
@@ -25,7 +26,9 @@ const ENV_TEXT = 'NTFY_QUESTION_TEXT';
 const TOPIC = /^[A-Za-z0-9_-]{1,64}$/;
 
 const COUNT_MS = 10_000; // for a count: both tries and the wait between them
-const RUN_MS = 30_000; // for texts, under the 45 s in ravenseat-plugin.json
+const CLAIM_MS = COUNT_MS + 2_000; // an owner.needed run that is still sending after this was ended
+const SAME_MS = 10_000; // an event has the time of the queue's last change, which can be a little later than its question
+const RUN_MS = 30_000; // for a batch, under the 45 s in ravenseat-plugin.json
 const REQUEST_MS = 5_000;
 const BYTES_MAX = 3_500; // ntfy makes a file of a message over 4,096 bytes, without an error
 const FAILS_MAX = 2; // so many texts in a row that fail end a run
@@ -33,6 +36,7 @@ const TRIES = 3; // Ravenseat gives a batch so many times, and logs the last one
 const WAITING_MAX = 100;
 const SEEN_MAX = 400;
 
+const IDLE = 'Ravenseat: the queue is idle, nothing active or startable.';
 const ON_BOARD = 'Answer it on the board.';
 const SOME_CUT = 'Some of this is cut. Read all of it on the board first.';
 
@@ -59,11 +63,11 @@ export const textOn = (env) => /^(on|1|true|yes)$/i.test(String(env[ENV_TEXT] ??
 
 // ---- What is shown --------------------------------------------------------------------------------------------------------
 
-/** The ping with a count only. */
-export function countText(e) {
+/** The ping with a count only. kind: 'new ' for the questions that came since the last ping, else all that wait. */
+export function countText(e, kind = '') {
   const n = Number(e?.counts?.waitingOnOwner);
   if (!Number.isInteger(n) || n < 0) return 'Ravenseat: the queue needs you';
-  return `Ravenseat: ${n} question${n === 1 ? '' : 's'} wait${n === 1 ? 's' : ''} on you`;
+  return `Ravenseat: ${n} ${kind}question${n === 1 ? '' : 's'} wait${n === 1 ? 's' : ''} on you`;
 }
 
 const bytes = (text) => Buffer.byteLength(text, 'utf8');
@@ -123,36 +127,50 @@ async function ping(ctx, text, tag, ms) {
   }
 }
 
-/** owner.needed: the count, once more after a 429 when the wait fits, and after a server error. Always ends well: a failure is one note in hooks.log. */
-async function sendCount(ctx, e) {
+/** One of a batch's pings, once more after a 429 when the wait fits in the run. */
+async function pingOrWait(ctx, text, tag) {
+  const r = await ping(ctx, text, tag, REQUEST_MS);
+  if (!Number.isFinite(r.wait) || ctx.now() - ctx.began + r.wait >= RUN_MS) return r;
+  await ctx.sleep(r.wait);
+  return ping(ctx, text, tag, REQUEST_MS);
+}
+
+/** The ping of a direct event, once more after a 429 when the wait fits, and after a server error. Always ends well: a failure is one note in hooks.log. */
+async function sendDirect(ctx, text) {
   const end = ctx.now() + COUNT_MS;
-  const once = () => ping(ctx, countText(e), 'bell', end - ctx.now());
+  const once = () => ping(ctx, text, 'bell', end - ctx.now());
   let r = await once();
   const wait = r.status >= 500 ? 1_000 : r.wait;
   if (!r.ok && Number.isFinite(wait) && ctx.now() + wait + 1_000 <= end) {
     await ctx.sleep(wait);
     r = await once();
   }
-  return { code: 0, out: { note: r.ok ? 'ntfy: ping sent' : `ntfy: the ping was not sent (${r.why})` } };
+  return { ok: r.ok, code: 0, out: { note: r.ok ? 'ntfy: ping sent' : `ntfy: the ping was not sent (${r.why})` } };
 }
 
-// ---- The texts -------------------------------------------------------------------------------------------------------------
+// ---- What is kept ----------------------------------------------------------------------------------------------------------
+
+/** The JSON of a file, or null when it is not there or damaged: it is then started again. */
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    if (e?.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
+    return null;
+  }
+}
 
 /**
- * waiting: the texts that are not sent: { about, text, tries }. seen: the ids of the events that were taken, since a batch that failed comes
- * again. until: nothing is sent before this time. fails: the runs in a row that left a text. mark: a hash of the topic's address that until,
- * fails and tries are for: with another address they start again. textOn: the background reader sends the texts.
+ * state.json, which only the background reader's runs write. waiting: what is not sent: { about, text, tries }, or { about, at } with the text
+ * off, at: a time when the question was open. seen: the ids of the events that were taken, since a batch that failed comes again. told: the
+ * questions that were taken. until: nothing is sent before this time. fails: the runs in a row that left something. mark: a hash of the topic's
+ * address that until, fails and tries are for: with another address they start again. textOn, counts: what the reader sends.
  */
 function readState(file, url) {
-  let s = null;
-  try {
-    s = JSON.parse(fs.readFileSync(file, 'utf8'));
-  } catch (e) {
-    if (e?.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e; // a damaged file is started again
-  }
+  const s = readJson(file);
   const list = (v) => (Array.isArray(v) ? v : []);
-  const waiting = list(s?.waiting).filter((x) => isMap(x) && typeof x.text === 'string');
-  const state = { waiting, seen: list(s?.seen), until: Number(s?.until) || 0, fails: Number(s?.fails) || 0, mark: s?.mark ?? null, textOn: s?.textOn === true };
+  const waiting = list(s?.waiting).filter((x) => isMap(x) && (typeof x.text === 'string' || Number.isFinite(x.at)));
+  const state = { waiting, seen: list(s?.seen), told: list(s?.told), until: Number(s?.until) || 0, fails: Number(s?.fails) || 0, mark: s?.mark ?? null, textOn: s?.textOn === true, counts: s?.counts === true };
   const mark = url && createHash('sha256').update(url).digest('hex').slice(0, 16);
   if (!mark || mark === state.mark) return state;
   return { ...state, waiting: waiting.map((x) => ({ ...x, tries: 0 })), until: 0, fails: 0, mark };
@@ -180,17 +198,57 @@ async function writeState(file, state, { rename, sleep }) {
   }
 }
 
-function takeEvents(state, events) {
+/**
+ * count.json, which only owner.needed writes, so the two never write over each other. at: when a count was last sent. sending: since when a run
+ * is sending one, else 0.
+ */
+function readClaim(file) {
+  const c = readJson(file);
+  return { at: Number(c?.at) || 0, sending: Number(c?.sending) || 0 };
+}
+
+/** The time of the last count of owner.needed. One that is being sent now is waited for, since it can still fail. */
+async function lastCount(ctx, file) {
+  for (;;) {
+    const { at, sending } = readClaim(file);
+    if (Math.abs(ctx.now() - sending) >= CLAIM_MS) return at;
+    await ctx.sleep(500);
+  }
+}
+
+function takeEvents(state, events, on, now) {
   for (const e of events) {
     const d = isMap(e?.data) ? e.data : {};
     if (!d.question || state.seen.includes(e.id)) continue;
     const about = String(d.question);
     if (e.name === 'question.answered') state.waiting = state.waiting.filter((x) => x.about !== about);
-    if (e.name === 'question.opened') state.waiting.push({ about, text: questionText(e.task, d), tries: 0 });
+    if (e.name === 'question.opened') {
+      const again = state.told.includes(about); // a question can wait for a task and open again, with a new event
+      const time = Date.parse(e.time);
+      if (on) state.waiting.push({ about, text: questionText(e.task, d), tries: 0 });
+      else if (!again) state.waiting.push({ about, at: Number.isFinite(time) ? Math.min(time, now) : now });
+      if (!again) state.told.push(about);
+    }
     state.seen.push(e.id);
   }
   state.waiting = state.waiting.slice(-WAITING_MAX);
   state.seen = state.seen.slice(-SEEN_MAX);
+  state.told = state.told.slice(-SEEN_MAX);
+}
+
+// ---- A batch ---------------------------------------------------------------------------------------------------------------
+
+/** Sends one count for all the new questions that wait. Returns the failure, or null. */
+async function sendNew(ctx, state) {
+  if (!state.waiting.length) return null;
+  const r = await pingOrWait(ctx, countText({ counts: { waitingOnOwner: state.waiting.length } }, 'new '), 'bell');
+  if (r.ok) {
+    state.waiting = [];
+    await ctx.save(state);
+    return null;
+  }
+  if (Number.isFinite(r.wait)) state.until = ctx.now() + r.wait;
+  return r;
 }
 
 /** Sends the texts that wait, those that failed last. Each is saved as sent at once. Returns the first failure: { about, why, wait }, or null. */
@@ -201,11 +259,7 @@ async function sendTexts(ctx, state) {
   const failed = [];
   for (const x of [...state.waiting].sort((a, b) => a.tries - b.tries)) {
     if (fails === FAILS_MAX || ctx.now() - ctx.began >= RUN_MS) break;
-    let r = await ping(ctx, x.text, 'question', REQUEST_MS);
-    if (r.wait !== undefined && r.wait !== null && ctx.now() - ctx.began + r.wait < RUN_MS) {
-      await ctx.sleep(r.wait);
-      r = await ping(ctx, x.text, 'question', REQUEST_MS);
-    }
+    const r = await pingOrWait(ctx, x.text, 'question');
     if (r.ok) {
       sent = true;
       fails = 0;
@@ -235,7 +289,7 @@ async function sendTexts(ctx, state) {
 }
 
 /** A batch of events. Exit 1 makes Ravenseat give it again, and log the line the last time. */
-async function takeBatch(ctx, events, on, { file, rename, sleep }) {
+async function takeBatch(ctx, events, on, { file, countFile, rename, sleep }) {
   const state = readState(file, ctx.url);
   let saved = JSON.stringify(state);
   ctx.save = async (s) => {
@@ -243,59 +297,98 @@ async function takeBatch(ctx, events, on, { file, rename, sleep }) {
     if (text !== saved) await writeState(file, s, { rename, sleep });
     saved = text;
   };
-  if (!on) {
-    Object.assign(state, { waiting: [], fails: 0, textOn: false }); // the setting was turned off: what waits is not sent either
-    await ctx.save(state);
-    return { code: 0 };
+  if (on ? state.counts : state.textOn) Object.assign(state, { waiting: [], fails: 0 }); // the setting was changed: what waits is not sent either
+  Object.assign(state, { textOn: on, counts: !on });
+  takeEvents(state, events, on, ctx.now());
+  const { fails } = state;
+  if (!on) state.fails = 0; // this run tries again, so owner.needed leaves it to this run
+  await ctx.save(state); // before count.json is read: owner.needed writes that one first and then reads this one, so one of them sees the other
+  if (!on && state.waiting.length) {
+    const at = await lastCount(ctx, countFile);
+    state.waiting = state.waiting.filter((x) => x.at > at + SAME_MS);
   }
-  state.textOn = true;
-  takeEvents(state, events);
-  await ctx.save(state);
+  const what = on ? 'the text of a question' : 'the count of new questions';
   let line = null;
   if (state.waiting.length && !ctx.url) line = `ntfy: ${ENV_TOPIC} is not set where the queue runs, or it is not a topic name or an https URL. Set it, and restart the background reader (see plugins.md).`;
-  else if (state.waiting.length && ctx.now() < state.until) line = 'ntfy: ntfy asked to wait, so the text of a question is not sent yet. It comes with the first new question after that.';
+  else if (state.waiting.length && ctx.now() < state.until) line = `ntfy: ntfy asked to wait, so ${what} is not sent yet. It comes with the first new question after that.`;
   else {
-    const f = await sendTexts(ctx, state);
+    const f = on ? await sendTexts(ctx, state) : await sendNew(ctx, state);
     const how = f && [401, 403].includes(f.status) ? 'The topic does not let you write to it.' : 'It is tried again with the next question.';
-    if (f) line = `ntfy: the text of question ${cut(f.about, 200)} was not sent (${f.why}${f.wait ? `, and asks to wait ${Math.ceil(f.wait / 1000)} s` : ''}). ${how}`;
+    if (f) line = `ntfy: ${on ? `the text of question ${cut(f.about, 200)}` : what} was not sent (${f.why}${f.wait ? `, and asks to wait ${Math.ceil(f.wait / 1000)} s` : ''}). ${how}`;
   }
-  state.fails = line ? state.fails + 1 : 0;
+  state.fails = line ? fails + 1 : 0;
   await ctx.save(state);
   // Logged once. A plugin whose batches keep failing would be paused, and this one works again when ntfy does.
   return line && state.fails <= TRIES ? { code: 1, err: line } : { code: 0 };
 }
 
+// ---- A direct event --------------------------------------------------------------------------------------------------------
+
+const note = (text) => ({ code: 0, out: { note: `ntfy: ${text}` } });
+
+/** owner.needed: the count, unless the background reader tells of each question itself. */
+async function ownerNeeded(e, ctx, { file, countFile, rename, sleep }) {
+  const began = ctx.now();
+  const claim = async (c) => {
+    try {
+      await writeState(countFile, c, { rename, sleep });
+    } catch {
+      // The ping goes first. At worst the reader tells of the same question too.
+    }
+  };
+  let last = 0;
+  let state = null;
+  try {
+    last = readClaim(countFile).at;
+  } catch {
+    // As without a count before.
+  }
+  await claim({ at: last, sending: began }); // before the state is read, see takeBatch
+  try {
+    state = readState(file, ctx.url);
+  } catch {
+    // It says nothing about the reader, so the count is sent.
+  }
+  let quiet = null;
+  if (state && ctx.now() < state.until) quiet = 'ntfy asked to wait, so no count sent';
+  else if (state && (state.textOn || state.counts) && !(state.waiting.length && state.fails >= TRIES)) quiet = state.textOn ? `${ENV_TEXT} is on, so each question comes as a ping of its own; no count sent` : 'each new question is counted in a ping of its own, so no count sent';
+  const r = quiet ? note(quiet) : await sendDirect(ctx, countText(e));
+  await claim({ at: r.ok ? began : last, sending: 0 });
+  return { code: r.code, out: r.out };
+}
+
+/** queue.idle, which Ravenseat fires once per idle period. The state is only read. No count: each question has had its own ping. */
+async function idle(ctx, { file }) {
+  let until = 0;
+  try {
+    until = readState(file, ctx.url).until;
+  } catch {
+    // It says nothing about a wait, so the ping is tried.
+  }
+  if (ctx.now() < until) return note('ntfy asked to wait, so the ping that the queue is idle was not sent');
+  const { code, out } = await sendDirect(ctx, IDLE);
+  return { code, out };
+}
+
 /**
- * One run of the plugin, for one batch or one owner.needed event.
- * @param {object} e ravenseat.events.v1, or ravenseat.hook.v1 for owner.needed
+ * One run of the plugin, for one batch or one direct event.
+ * @param {object} e ravenseat.events.v1, or ravenseat.hook.v1 for owner.needed and queue.idle
  * @param {{ env?: object, dir?: string, send?: typeof fetch, now?: () => number, sleep?: (ms: number) => Promise<void>, rename?: typeof fs.promises.rename }} [o] dir: the plugin's folder
  * @returns {Promise<{ code: number, out?: { note: string }, err?: string }>}
  */
 export async function run(e, { env = process.env, dir = env.RAVENSEAT_PLUGIN_DIR || path.dirname(fileURLToPath(import.meta.url)), send = fetch, now = Date.now, sleep = pause, rename = fs.promises.rename } = {}) {
-  const note = (text) => ({ code: 0, out: { note: `ntfy: ${text}` } });
   const ctx = { url: topicUrl(env[ENV_TOPIC]), send, now, sleep, began: now() };
-  const on = textOn(env);
-  const file = path.resolve(dir, '..', '..', 'ntfy', 'state.json'); // dir is .ravenseat/hooks/ntfy
+  const data = path.resolve(dir, '..', '..', 'ntfy'); // dir is .ravenseat/hooks/ntfy
+  const o = { file: path.join(data, 'state.json'), countFile: path.join(data, 'count.json'), rename, sleep };
   if (e?.schema === 'ravenseat.hook.v1') {
-    if (e.event !== 'owner.needed') return note(`runs on owner.needed, not ${String(e.event).slice(0, 40)}; nothing sent`);
+    if (!['owner.needed', 'queue.idle'].includes(e.event)) return note(`runs on owner.needed and queue.idle, not ${String(e.event).slice(0, 40)}; nothing sent`);
     if (!String(env[ENV_TOPIC] ?? '').trim()) return note(`${ENV_TOPIC} is not set, nothing sent`);
     if (!ctx.url) return note(`${ENV_TOPIC} is not a topic name or an https URL, nothing sent`);
-    if (on) {
-      let state;
-      try {
-        state = readState(file, ctx.url);
-      } catch {
-        state = null; // it says nothing about the texts, so the count is sent
-      }
-      if (state && now() < state.until) return note('ntfy asked to wait, so no count sent');
-      const left = !state?.textOn || (state.waiting.length > 0 && state.fails >= TRIES);
-      if (!left) return note(`${ENV_TEXT} is on, so each question comes as a ping of its own; no count sent`);
-    }
-    return sendCount(ctx, e);
+    return e.event === 'queue.idle' ? idle(ctx, o) : ownerNeeded(e, ctx, o);
   }
-  if (e?.schema !== 'ravenseat.events.v1' || !Array.isArray(e.events)) return note('the input is not an owner.needed event or a batch of events, nothing sent');
+  if (e?.schema !== 'ravenseat.events.v1' || !Array.isArray(e.events)) return note('the input is not an owner.needed or queue.idle event or a batch of events, nothing sent');
   try {
-    return await takeBatch(ctx, e.events, on, { file, rename, sleep });
+    return await takeBatch(ctx, e.events, textOn(env), o);
   } catch {
     return { code: 1, err: 'ntfy: its state file could not be read or saved.' };
   }
