@@ -1732,7 +1732,7 @@
         "signature": "cb790b50de59",
         "lesson": "a CLI test case put in a unit-pool lib test file"
       },
-      "command": "npx vitest run eslint-rules/no-spawn-in-unit-tests.test.mjs",
+      "command": "node --test tests/guards/insp-46.test.mjs",
       "task": "INSP-69",
       "built": "2026-12-18",
       "status": "active",
