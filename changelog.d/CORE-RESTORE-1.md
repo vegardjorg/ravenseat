@@ -1,0 +1,1 @@
+Added: the queue backup also holds the fetched issues with your marks and checks, the log of what was posted to GitHub, the approved project direction and the false alarms of the secret scan, so a restore knows them; an issue source you had trusted without a check is checked again until you choose it again.
