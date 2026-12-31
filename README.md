@@ -238,6 +238,8 @@ Here's one way to split the work across three subscriptions.
 
 The board shows which clients are available, which model handles each role and which provider receives your code. In **Settings → Models**, choose a model and reasoning effort by task type. Override either for a single task.
 
+**Make your own task types.** Choose who builds, who reviews and which checks run, for example a `docs` type on a cheaper model with one light reviewer. [Task types](plugin/docs/queue/configuration.md#your-own-task-types)
+
 **Running low on quota?** Designate a spare client. When the primary reaches 90% of its reported quota, the spare can pick up eligible new tasks. Work already running stays with its original client.
 
 [Client setup and permissions](plugin/docs/clients.md) · [Model and effort settings](plugin/docs/queue/configuration.md#limits-and-cost)
@@ -372,6 +374,8 @@ Use it to decide how many agents to run, which models to use and which reviews a
 | “Finish the import feature first. Pause work on exports.” | Set a focus or pause an area of the project in [Full mode](plugin/docs/full-mode.md). |
 | “Where did we spend the most tokens this week?” | Inspect the cost reports by task and model. |
 
+**Issues in one list.** Open issues from GitHub, Linear and Jira on one page of the board. Turn one into a task or a plan with a click. Nothing starts until you approve it. [Issues on the board](plugin/docs/queue/tasks.md#issues-once-a-day)
+
 <details>
 <summary>Commands and recovery tools</summary>
 
@@ -406,6 +410,8 @@ Ravenseat checks for staged changes and conflicts with uncommitted work before m
 > Deliver each task as a pull request.
 
 Your team reviews and merges on GitHub as usual. Failed checks, requested changes and conflicts come back as a fix round, ready to start. The task is done when the pull request is merged. [Set it up](plugin/docs/guide.md)
+
+**Working with a colleague?** The new `team` plugin shares one task list through a private Git repo and stops two people from starting work on the same files. [Team guide](plugin/docs/team.md)
 
 ## Agent multiplexer: one queue, several machines
 
