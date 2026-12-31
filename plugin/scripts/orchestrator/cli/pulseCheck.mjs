@@ -45,6 +45,8 @@
 //                  attempts.reservationTtlMin is closed (abandoned) and the task waits with its REENTRY CONFLICT line again.
 //   AUTO PACK      BATCH-AUTO-PACK-1 (cli/batch.mjs autoPack): under autonomy.transitions safe or full, a batch queue
 //                  group that was packed on this tick (display, never the exit code; START names the packed task)
+//   TRIGGER <type> TYPE-TRIGGER-1 (lib/typeTriggers.js): a task type made its own task after a merge or on its schedule, or why
+//                  none was made (display, never the exit code); START names one that was approved at once
 //   RUN <id>       a wait-mode run (lib/waitMode.js) that finished while nobody waited for it; said on one tick only
 //                  (FR-57: <dataFolder>/pulse-check-said.json remembers it), so old runs do not fill every ACTION list
 //   STALL <n> min  STALL-WAKE-1 (lib/stallFingerprint.js): the queue's fingerprint has not changed for stall.minutes
@@ -196,7 +198,7 @@ import { sweepPulseLines } from './sweep.mjs';
 import { cloudPulseItems } from './cloudParts.mjs';
 import { logQueueSession } from './events.mjs';
 import { conflictPulseItems } from './conflicts.mjs';
-import { a, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, REMOTE, require, TIME_LOG } from './context.mjs';
+import { a, BASE, CLI, CONFIG, edit, FOLDER, gitRead, HERE, L, MAIN_TREE, pulseCursor, read, readCursor, readMission, readPlans, REMOTE, require, TIME_LOG } from './context.mjs';
 import { containsCommit, evidenceReader, ML, stillFinishing } from './merge.mjs';
 import { taskMergeHold } from './projects.mjs';
 import { pulseRetry } from './autoPush.mjs';
@@ -207,7 +209,7 @@ import { noteEnded } from './wait.mjs';
 import {
   batchItems, beginPulseRound, busyIds, deliveryItems, endPulseRound, refreshPulseRound, endedItems, fixRouteItems, gateQueueLine, gateSnapshot, gateWaiting,
   grantStartItems, hungItems, jammedFor, notDeliveredReports, autoAcceptItems, ownerOnlyLines, pulseLog, quotaLine, scratchText,
-  scheduledCi, stagedFiles, startItems, taskTip, wiringItems,
+  fromTrackWorktree, scheduledCi, stagedFiles, startItems, taskTip, wiringItems,
 } from './pulse/collect.mjs';
 import {
   autoBatchStep, autoDeferStep, autoFixStep, autoHoldStep, autonomyLogLines, autoPackStep, autoReceiveEndStep, autoReceiveStep, autoReentryStep,
@@ -316,6 +318,26 @@ export function cmdPulseCheck() {
 }
 
 /**
+ * What lib/typeTriggers.js may have to read besides the queue, each only when a task needs it: the config as the file is now, the
+ * plans and a mission. One that cannot be read says nothing about where a task comes from; its own commands say what is wrong.
+ */
+function triggerReads() {
+  const orElse = (fn, other) => {
+    try {
+      return fn() ?? other;
+    } catch {
+      return other;
+    }
+  };
+  let plans = null;
+  return {
+    cfgNow: () => require('./lib/queueConfig.js').config({ root: CONFIG.root }),
+    plans: () => (plans ??= orElse(() => readPlans().entries, [])),
+    missionOf: (o) => orElse(() => readMission(o).text, ''),
+  };
+}
+
+/**
  * WAKE-ONCE-1: the reads and the automatic steps every pulse runs, pulse-check and the event pulse (wakeRound) alike, in
  * one place so neither lacks a step: the end of an automatic receive (its reviewer lines or READY TO MERGE), auto
  * receive, the stuck sweep, auto defer, auto fix, the auto batch and merge of one, the HUNG blocks, auto unblock, auto
@@ -391,7 +413,10 @@ function automaticSteps(queue, args, scratch) {
   const afterReentry = reentryAuto.changed ? read() : afterHold;
   // BATCH-AUTO-PACK-1: the batch queue is packed last, so START names the packed task in this same pulse.
   const pack = steps.hold ? autoPackStep(afterReentry) : { lines: [], changed: false };
-  const live = pack.changed ? read() : afterReentry;
+  const afterPack = pack.changed ? read() : afterReentry;
+  // TYPE-TRIGGER-1: a task type's own task after a merge or on its schedule, before START so that an approved one is named.
+  const typeTriggers = fromTrackWorktree() ? { lines: [], made: false } : require('./lib/typeTriggers.js').tick({ folder: FOLDER, cfg: CONFIG, queue: afterPack, edit, ...triggerReads() });
+  const live = typeTriggers.made ? read() : afterPack;
   if (unblock.changed || hold.changed || reentryAuto.changed || pack.changed) refreshPulseRound(); // the queue moved: read the heads again if asked
   // AUTO-MERGE-ONE-1: a READY TO MERGE wake whose task the auto merge took this pulse is left out (its AUTO MERGE line says it).
   const recvItems = recvEnd.items.filter((l) => !auto.merging?.has(String(l).match(/^READY TO MERGE (\S+):/)?.[1]));
@@ -400,7 +425,7 @@ function automaticSteps(queue, args, scratch) {
   projectsGlanceStep(live); // PROJECTS-GLANCE-1: this project's own summary for the boards of your other projects, silent
   return {
     held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
-    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live, advReview,
+    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, typeTriggers, live, advReview,
   };
 }
 
@@ -567,7 +592,7 @@ function wakeRound(args) {
     ...s.autoRecv.lines, ...s.autoDefer.lines, ...s.sweep.lines, ...s.auto.lines, ...s.hold.lines, ...s.unblock.lines, ...s.reentryAuto.lines,
     ...autonomyLogLines({ session: 'wait-pulse' }),
   ]);
-  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...s.recvEnd.held, ...did, ...s.pack.lines, ...s.advReview.lines];
+  const lines = [...(items.length ? [`PULSE ACTION: ${items.length}`, ...items] : []), ...s.recvEnd.held, ...did, ...s.pack.lines, ...(s.typeTriggers.fault ? [] : s.typeTriggers.lines), ...s.advReview.lines];
   if (lines.length) console.log(lines.join('\n'));
   for (const mark of s.recvEnd.show) mark(); // printed: only now is the receive's output marked read
   for (const mark of s.advReview.marks) mark();
@@ -584,7 +609,7 @@ function pulseRound(args, ciRecheckLine) {
   const cloud = cloudPulseItems(queue);
   const {
     held, heldIds, seen, found, log, sleepLine, silentAll, goneList, waiting, badReports, entries, recvEnd, recvItems, autoRecv, sweep,
-    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, live, advReview,
+    autoDefer, autoFix, auto, hungLines, unblock, hold, reentryAuto, pack, typeTriggers, live, advReview,
   } = automaticSteps(queue, args, scratch);
   // TRACK-ENDQ-1: an ENDED line replaces the task's RECEIVE line (receive alone would refuse it); a task a hung or sweep
   // line already names keeps that line only.
@@ -732,7 +757,7 @@ function pulseRound(args, ciRecheckLine) {
   // FR-58: first the tracks waiting in the gate queue, whose WAITING line replaced their GONE or SILENT line.
   lines.push(...inflight.receiving.map((x) => x.line), ...recvEnd.lines, ...recvEnd.held, ...autoRecv.lines, ...autoDefer.lines, ...waiting.lines, ...sweep.lines.filter((l) => !said.hidden.has(l)), ...auto.lines);
   // AUTO-UNBLOCK-1: what the queue parked or continued by itself on this tick (display, never the exit code).
-  lines.push(...hold.lines, ...unblock.lines, ...reentryAuto.lines, ...pack.lines, ...advReview.lines);
+  lines.push(...hold.lines, ...unblock.lines, ...reentryAuto.lines, ...pack.lines, ...typeTriggers.lines, ...advReview.lines);
   // HF2-GATE: the state of a cut-off or running batch run (lib/tidy.js batchStateLine; display, never the exit code).
   try {
     const tasksWithArchive = [...(live?.tasks ?? []), ...Object.entries(live?.archived ?? {}).map(([k, v]) => ({ id: k, status: typeof v === 'string' ? v : v?.status }))];

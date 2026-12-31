@@ -59,6 +59,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The same reviewer can review a delivery twice, for example on two providers. Give a review step of a task type a `name`; the merge waits for both reports, and each finding says which of the two it is from.
 - A plugin can bring task types and reviewers of its own. The dialog when you add it names them, your yes covers them, and an agent file that changes needs a new yes. The model decision of a plugin can also choose the client.
 - Your own task types can be made, copied, changed, turned off and deleted in Settings on the board, with who builds, who reviews and which checks run, a new reviewer can be made there from a text, and the type can be chosen, seen and filtered on tasks.
+- A task type of your own can make a task by itself after a merge or on a schedule, as a proposal unless you let it start on the board, with one open task for each trigger and at most 3 a day.
 
 ### Changed
 - In Codex and Antigravity a branch in `push.allowBranches` goes on any "push" of yours under 24 hours old, as often as needed. A search for the names of commands that end a process is no longer stopped in the main session. The Routing tab and `ravenseat route` say that one client is enough.

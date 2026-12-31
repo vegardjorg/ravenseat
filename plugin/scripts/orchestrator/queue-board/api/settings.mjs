@@ -43,6 +43,7 @@ const R = require('../../lib/settingsRegistry.js');
 const SV = require('../../lib/settingsView.js');
 const T = require('../../lib/queueBoard.js');
 const TK = require('../../lib/timeCost.js');
+const TG = require('../../lib/typeTriggers.js');
 const TT = require('../../lib/taskTypes.js');
 const U = require('../../lib/queueUpdate.js');
 
@@ -252,6 +253,8 @@ async function saveType(ctx, name, b, c) {
     if (fields.length) return { status: 400, answer: { ok: false, fields, message: `Nothing was saved. ${fields.map((f) => f.text).join('. ')}.` } };
   }
   const file = KK.configFile();
+  // Read before the save, since a type of the project's own hides the one a plugin brings.
+  const from = TT.typesOf({ cfg: KK.config({ fresh: true }) }).types.get(name)?.plugin;
   try {
     const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
     const now = typeStamp(typeEntry(text ? KK.parseConfigText(text) : null, name));
@@ -266,9 +269,13 @@ async function saveType(ctx, name, b, c) {
   } catch (e) {
     return { status: 409, answer: { ok: false, message: `${name} was not saved: queue.config.json could not be read or written (${e.message}).` } };
   }
-  KK.config({ fresh: true });
+  // This save is the owner's yes to a type that starts its tasks: only the board, behind its key, comes here.
+  const noYes = TG.keepStart(path.dirname(ctx.FILE), name, typeEntry(KK.config({ fresh: true }), name));
   ctx.clearQuick();
-  if (spec) return { status: 200, answer: { ok: true, message: `Task type ${name} is saved in queue.config.json.` } };
+  if (spec) {
+    const info = noYes ? { info: [`Its tasks are proposals until you save it again: that they may start by themselves could not be kept (${noYes}).`] } : {};
+    return { status: 200, answer: { ok: true, message: `Task type ${name} is saved in queue.config.json.${from ? ` It is used instead of the one from the plugin ${from}.` : ''}`, ...info } };
+  }
   const message = `Task type ${name} is deleted. A task that names it runs as its class.`;
   if (!Object.hasOwn(queueNow().taskTypes ?? {}, name)) return { status: 200, answer: { ok: true, message } };
   const rest = await run(['types', 'reset', name], `types reset ${name}`);
@@ -490,11 +497,12 @@ function reviewerChoices(config, queue, helpers) {
  * Settings > Task types (board/taskTypes.js): the four with what they use now, the user's own as the config writes them, those
  * a plugin brings (`plugin` is its name; the form cannot change them), and what the form can choose from. A failure is this section's own error, never the whole answer's.
  */
-function typesView(config, queue, helpers) {
+function typesView(config, queue, helpers, folder) {
   try {
     const host = CL.currentHost();
     const { types, problems } = TT.typesOf({ cfg: config, queue });
     const asBrought = TT.typesOf({ cfg: config }).types; // without what queue.json changes
+    const triggers = TG.view({ folder, cfg: config, queue });
     const specOf = (name, { plugin }) => {
       if (!plugin) return typeEntry(config, name);
       const { name: _name, ...spec } = asBrought.get(name)?.type ?? {};
@@ -516,8 +524,9 @@ function typesView(config, queue, helpers) {
         override: Object.fromEntries(TT.OVERRIDES.filter((k) => row.from[k] === 'queue.json').map((k) => [k, row.type.build[k]])),
         faults: problems.filter((p) => p.name === name).map((p) => p.text),
         open: open.filter((x) => x === name).length,
+        triggers: triggers.rows[name] ?? [],
       })),
-      faults: problems.filter((p) => !types.has(p.name)).map((p) => (p.name === null ? p.text : `${p.name}: ${p.text}`)),
+      faults: [...problems.filter((p) => !types.has(p.name)).map((p) => (p.name === null ? p.text : `${p.name}: ${p.text}`)), ...(triggers.fault ? [triggers.fault] : [])],
       reviewers: reviewerChoices(config, queue, helpers),
       companies: require('../../lib/routeTable.js').companies(),
       host,
@@ -605,7 +614,7 @@ function getSettings(ctx, req, res, url) {
       // The "Helper agents" tab: one row per helper with the switch, when it runs and the measurement.
       // A custom helper is checked against its approved sha256 (Needs review, Changed since approval).
       helpers,
-      taskTypes: typesView(config, queue, helpers),
+      taskTypes: typesView(config, queue, helpers, path.dirname(ctx.FILE)),
       // "Auto-accept proposals": the rules in force and the log with Undo per row (lib/queueProposals.js).
       autoAccept: PR.boardData(CONFIG.proposals?.autoAccept, queue),
     });

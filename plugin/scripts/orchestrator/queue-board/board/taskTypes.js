@@ -117,6 +117,15 @@ function shippedType(s, busyNew) {
   );
 }
 
+/** When a type makes a task by itself, whether that task starts, when it did last and what it made. */
+function triggerText(x, o) {
+  const when = x.on === 'schedule' ? `every ${x.every}` : `after a merge${x.paths ? ` that changed ${x.paths.join(', ')}` : ''}`;
+  const starts = x.start ? 'It starts by itself.' : x.unsaved && !o.plugin ? 'It is a proposal: that it starts by itself was not saved here. Choose Change and Save to say yes to that.' : 'It is a proposal.';
+  const last = x.last ? `Last: ${localTime(x.last.at)}, ${x.last.id}${x.open === x.last.id ? ', still open' : ''}.` : 'It has made none yet.';
+  const held = x.waiting && x.open ? ` ${typeWords(x.waiting, 'merge')} since then ${x.waiting === 1 ? 'waits' : 'wait'} for ${x.open} to be closed.` : '';
+  return `Makes a task ${when}${o.off ? ', but not while it is off' : ''}. ${starts} ${last}${held}`;
+}
+
 /** One of the user's own: what it is, what is wrong with it, its buttons, and its form when it is open. */
 function ownType(o, v, busyNew) {
   const demo = demoOn();
@@ -163,11 +172,12 @@ function ownType(o, v, busyNew) {
       Array.isArray(o.spec?.reviews) ? typeWords(o.spec.reviews.length, 'review step') : null,
       `used by ${typeWords(o.open, 'open task')}`,
     ].filter(Boolean).join(' · ') }),
+    o.triggers.map((x) => el('p', { class: 'setting-meta', 'data-trigger': x.on, text: triggerText(x, o) })),
     o.faults.map((text) => el('p', { class: 'setting-error', text: `${text}.` })),
     wins.length
       ? el('div', { class: 'registry-head' },
         el('p', { class: 'setting-explanation', text: `queue.json sets ${wins.map(([k, x]) => `${k} ${x}`).join(', ')} for this type. That wins over what ${o.plugin ? 'the plugin says' : 'you save here'}.` }),
-        typeButton('Take it away', `Take away what queue.json sets for ${o.label}`, demo, () => does({ action: 'reset' }, `${id}-change`)))
+        typeButton('Take it away', `Take away what queue.json sets for ${o.label}`, demo, () => does({ action: 'reset' }, `${id}-${o.plugin ? 'onoff' : 'change'}`)))
       : null,
     el('div', { class: 'setting-buttons' },
       draft || o.plugin ? null : typeButton('Change', `Change ${o.label}`, demo, () => openTypeForm(o.name, o.spec !== null && typeof o.spec === 'object' && !Array.isArray(o.spec) ? o.spec : {}, o.stamp), { id: `${id}-change` }),
@@ -207,7 +217,7 @@ function typeForm(name, draft, v, own = null) {
   const text = (path, label, help) => field({ path, label, help, control: (a) => el('input', { ...a, type: 'text', spellcheck: 'false' }) });
   const area = (path, label, help, rows = 2) => {
     const lines = Array.isArray(typeGet(spec, path));
-    const isList = path !== 'mission';
+    const isList = !path.endsWith('mission');
     const made = field({ path, label, help, control: (a) => el('textarea', { ...a, rows }), keep: (x) => typePut(spec, path, isList ? x.split(/\r?\n/) : x || undefined) });
     if (lines) made.querySelector('textarea').value = typeGet(spec, path).join('\n');
     return made;
@@ -273,7 +283,38 @@ function typeForm(name, draft, v, own = null) {
     redrawTypes(`${at}-reviews[${steps.length}].role`);
   };
 
-  const shownAt = new Set([...(own ? [] : ['name']), 'base', 'mission', 'label', 'gates', 'match.labels', 'match.paths', 'build.client', 'build.model', 'build.effort',
+  const triggers = Array.isArray(spec.triggers) ? spec.triggers : [];
+  const trigger = (x, i) => {
+    const path = `triggers[${i}]`;
+    const start = el('input', { id: `${at}-${path}.start`, type: 'checkbox', role: 'switch', class: 'switch', checked: x?.start === true, disabled: demoOn(), 'aria-describedby': `${at}-${path}.start-help` });
+    start.addEventListener('change', () => typePut(spec, `${path}.start`, start.checked || undefined));
+    return el('fieldset', { class: 'type-step', 'data-trigger-step': i },
+      el('legend', { text: `Trigger ${i + 1}` }),
+      choice(`${path}.on`, 'When', known([...(x?.on ? [] : [{ id: '', text: 'Choose one' }]), { id: 'merge', text: 'After a merge' }, { id: 'schedule', text: 'On a schedule' }], x?.on), {
+        keep: (on) => {
+          typePut(spec, `${path}.on`, on || undefined);
+          typePut(spec, `${path}.${on === 'schedule' ? 'paths' : 'every'}`, undefined);
+        } }),
+      x?.on === 'schedule'
+        ? text(`${path}.every`, 'How often', 'Such as 12h or 7d. The task is made at the next pulse after it is due, so only while Ravenseat runs.')
+        : area(`${path}.paths`, 'Only when one of these files changed', 'One pattern on each line. Example: src/**. Empty: after every merge Ravenseat makes.'),
+      text(`${path}.title`, 'Title of the task', 'Empty: the name of the type and when it was made.'),
+      area(`${path}.mission`, 'What the task is to do', 'In your own words.', 4),
+      el('div', { class: 'registry-head' }, start, el('label', { for: start.id, text: 'Start it by itself' })),
+      el('p', { id: `${at}-${path}.start-help`, class: 'setting-explanation', text: 'Off: the task is a proposal that waits for your yes. On: saving here is your yes to each task it makes.' }),
+      el('div', { class: 'setting-buttons' }, typeButton('Remove', `Remove trigger ${i + 1}`, demoOn(), () => {
+        triggers.splice(i, 1);
+        if (!triggers.length) delete spec.triggers;
+        draft.faults = draft.faults.filter((f) => !f.at.startsWith('triggers'));
+        redrawTypes(`${at}-add-trigger`);
+      })));
+  };
+  const addTrigger = () => {
+    spec.triggers = [...triggers, { on: 'merge' }];
+    redrawTypes(`${at}-triggers[${triggers.length}].on`);
+  };
+
+  const shownAt = new Set([...(own ? [] : ['name']), ...triggers.flatMap((x, i) => ['on', x?.on === 'schedule' ? 'every' : 'paths', 'title', 'mission'].map((k) => `triggers[${i}].${k}`)), 'base', 'mission', 'label', 'gates', 'match.labels', 'match.paths', 'build.client', 'build.model', 'build.effort',
     ...steps.flatMap((_, i) => ['role', 'name', 'client', 'model', 'effort', 'labels', 'paths', 'mostlyPaths'].map((k) => `reviews[${i}].${k}`))]);
   const rest = [draft.said, ...faults.filter((f) => !shownAt.has(f.at)).map((f) => `${faultText(f.text)}.`)].filter(Boolean);
   const nameField = own ? null : typeFields(at, faults, () => draft.name, (_, x) => (draft.name = x ?? ''))({
@@ -307,7 +348,12 @@ function typeForm(name, draft, v, own = null) {
       area('gates', 'Checks to run', 'One command on each line. They run instead of the quick checks of the base.'),
       el('span', { class: 'registry-title', text: 'Choose this type by itself for a new task' }),
       TYPE_WHEN.map((w) => area(`match.${w.key}`, w.label, w.help)))),
-    spec.triggers ? el('p', { class: 'setting-meta', text: 'Its triggers are kept as queue.config.json has them.' }) : null,
+    el('div', { class: 'type-field' },
+      el('span', { class: 'registry-title', text: 'Make a task by itself' }),
+      el('p', { class: 'setting-explanation', text: 'One open task for each trigger, and at most 3 a day in all. What such a task merges sets off no trigger.' }),
+      triggers.map(trigger),
+      el('div', { class: 'setting-buttons' },
+        el('button', { id: `${at}-add-trigger`, type: 'button', class: 'button button-outline', disabled: demoOn(), text: 'Add a trigger', onclick: addTrigger }))),
     rest.length ? el('p', { id: `${at}-said`, class: 'setting-error', role: 'alert', tabindex: '-1', text: rest.join(' ') }) : null,
     el('div', { class: 'setting-buttons' },
       el('button', { type: 'submit', class: 'button button-filled', disabled: demoOn() || draft.busy, text: draft.busy ? 'Saving …' : own ? 'Save' : 'Save the type' }),
