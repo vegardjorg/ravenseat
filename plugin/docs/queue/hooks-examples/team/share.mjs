@@ -165,6 +165,12 @@ function faultOf(r, ms, next) {
   return new Fault(`git could not exchange with the team's repo: ${said}. ${next}`);
 }
 
+/**
+ * A path as every line of the stream has it, in git's own quotes. A name can come from the repo, and a line break in it would
+ * begin a command of its own.
+ */
+const quoted = (file) => `"${file.replace(/["\\\p{Cc}]/gu, (c) => [...Buffer.from(c)].map((b) => `\\${b.toString(8).padStart(3, '0')}`).join(''))}"`;
+
 /** One commit for git fast-import. files: { path: object or bytes to write, or null to remove }. */
 function commitStream({ tip, who, at, about, files }) {
   const data = (value) => {
@@ -173,8 +179,8 @@ function commitStream({ tip, who, at, about, files }) {
   };
   const parts = [`commit ${MINE}\ncommitter ${who} <${who}@team.invalid> ${Math.floor(at / 1000)} +0000\n`, data(about), tip ? `from ${tip}\n` : ''];
   // What goes, first: a folder can take the place of a file in the same commit.
-  for (const [file, value] of Object.entries(files)) if (value === null) parts.push(`D ${file}\n`);
-  for (const [file, value] of Object.entries(files)) if (value !== null) parts.push(`M 100644 inline ${file}\n`, data(Buffer.isBuffer(value) ? value : `${JSON.stringify(value, null, 1)}\n`));
+  for (const [file, value] of Object.entries(files)) if (value === null) parts.push(`D ${quoted(file)}\n`);
+  for (const [file, value] of Object.entries(files)) if (value !== null) parts.push(`M 100644 inline ${quoted(file)}\n`, data(Buffer.isBuffer(value) ? value : `${JSON.stringify(value, null, 1)}\n`));
   return Buffer.concat([...parts, '\ndone\n'].map((p) => Buffer.from(p)));
 }
 

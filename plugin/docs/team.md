@@ -158,15 +158,20 @@ Each person chooses on their own computer, and nothing is written in a folder yo
   `notes.kari.md`. Take what you want from it into yours and delete it. Then yours is sent.
 - **You delete a file:** it leaves the shared set. The others are told, and keep their copy. A folder that is empty or gone as a whole is not
   taken for deleted files.
-- **Never shared, either way:** pictures and other files that are not text, key files, private paths, settings of programs, and instruction
-  files for agents such as `CLAUDE.md`. Links and names that Windows reads as another file are left out too.
+- **Never shared, either way:** pictures and other files that are not text, key files, private paths, every file and folder whose name starts
+  with a dot, and instruction files for agents such as `CLAUDE.md`. Links and names that Windows reads as another file are left out too.
+- **You make a shared file private later:** it leaves the shared set at the next look. It stays in the git history, and the others keep their copy.
+- **To get a text out of the history,** take it out of the files, then delete the branch `ravenseat-team-folders` at your Git host, which may keep
+  old commits for a while. Each of you removes the shared folders with `folders remove`, and can then add them again.
 - **Known keys in a text are masked in what is sent.** Your own file keeps them. A key in a form Ravenseat does not know is not masked. When a
   colleague changes a file where yours holds a key, their version is put beside yours.
 - **Limits:** 1 MB for a file, and 2,000 files or 50 MB for a folder. `ravenseat team folders` names what is left out.
 - **A received file must be one git leaves out in your clone too**, so that it does not land in the project by accident.
 - **Only you choose the folders.** Plugins, tasks and agents under other clients are refused.
 
-A shared file is text from someone else, and an agent you ask to read the folder reads it. Share folders only with people you trust with that.
+A shared file is text from someone else, and an agent you ask to read the folder reads it. **Scripts and test files are text too**, such as
+`notes/x.test.js` or `conftest.py`, and they come in without a question. A test runner or a build that looks in the folder runs them, so keep the
+folder out of what yours looks in. Share folders only with people you trust with that.
 
 ## Without network
 

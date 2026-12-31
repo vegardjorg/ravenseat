@@ -553,6 +553,11 @@ describe('two people and one list in a bare repo', () => {
     const names = (branch: string) => git(dir, ['--git-dir', url, '-c', 'core.quotepath=off', 'ls-tree', '-r', '--name-only', branch]).split('\n');
     expect(names('ravenseat-team-folders')).toEqual(['files/notes/k.md', 'files/notes/o.md', 'files/notes/plan \u00e5.md', 'folders.json', expect.stringMatching(/^people\/kari\./)]);
     expect(names('ravenseat-team').filter((f) => /notes|folders/.test(f))).toEqual([]); // the list itself knows nothing of it
+    // The last one to leave clears the files, also one whose name would be a command of its own in the stream to git.
+    const branch = 'refs/heads/ravenseat-team-folders';
+    git(dir, ['--git-dir', url, '-c', 'core.protectNTFS=false', 'fast-import', '--quiet', '--done'], `commit ${branch}\ncommitter x <x@example.invalid> 1 +0000\ndata 0\nfrom ${branch}^0\nM 100644 inline "files/notes/odd\\nD folders.json"\ndata 1\nx\ndone\n`);
+    await kari.run(['leave']);
+    expect(names('ravenseat-team-folders')).toEqual(['folders.json']);
     expect(spawnSync('git', ['--git-dir', url, 'fsck', '--strict', '--no-dangling', '--no-progress'], { encoding: 'utf8', env: ENV, windowsHide: true })).toMatchObject({ status: 0, stderr: '' });
   }, LONG);
 });

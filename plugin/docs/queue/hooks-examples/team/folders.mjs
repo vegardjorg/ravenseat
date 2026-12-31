@@ -29,6 +29,8 @@ export const shaOf = (bytes) => createHash('sha1').update(`blob ${bytes.length}\
 /** Two names of one file on Windows or a Mac are one file for the team, on every system. */
 const keyOf = (p) => p.normalize('NFC').toLowerCase();
 const under = (p, dir) => p === dir || p.startsWith(`${dir}/`);
+/** "a.md is", or "a.md, b.md are", for a line to the user. */
+const named = (list) => `${list.slice(0, 5).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''} ${list.length === 1 ? 'is' : 'are'}`;
 /** The path and each folder above it. */
 const upwards = (p) => p.split('/').map((_, i, all) => all.slice(0, all.length - i).join('/'));
 
@@ -39,7 +41,6 @@ const ODD = /[<>:"|?*\\\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\p{Default_Ignorable_
 const DEVICE = /^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|(?:com|lpt)[\d\u00b9\u00b2\u00b3])(?:[ .]|$)/i;
 const SHORT_NAME = /~\d+(?:\.|$)/; // CLAUDE~1.MD opens CLAUDE.local.md on Windows
 const AGENT_FILE = /^(?:claude|agents?|gemini|skill|qwen|copilot-instructions)(?:\.[^/]+)*\.md$|\.mdc$|\.(?:instructions|prompt|agent)\.md$/;
-const TOOL_FOLDER = /^\.(?:git.*|claude.*|codex|agents?|cursor.*|gemini|github|vscode|idea|husky|ravenseat|windsurf.*|cline.*|roo.*|continue|aider.*|opencode|qwen|mcp.*|npmrc|yarn.*|pnpm.*|env.*|config|ssh|aws|gnupg)$/;
 const KEY_NAME = /^id_(?:rsa|dsa|ecdsa|ed25519)|\.(?:ppk|p12|pfx|jks|keystore|kdbx|gpg)$/;
 const KEY_TEXT = /^\s*(?:-----BEGIN [A-Z ]*PRIVATE KEY|PuTTY-User-Key-File)/;
 /** Characters no text file has. A colour code of a log (0x1b) may be there. */
@@ -63,8 +64,8 @@ export function whyNotShared(rules, entry, rel) {
   if (odd) return odd;
   if (!under(keyOf(rel), keyOf(entry))) return 'it is outside the folder';
   const names = strict(rel).split('/');
-  const own = entry.split('/').length;
-  if (names.some((n, i) => (i < own ? TOOL_FOLDER.test(n) : n.startsWith('.')))) return 'a settings file or folder of a program';
+  // Any dot name, the ticked folder's own too: a list of the programs that have one is never whole.
+  if (names.some((n) => n.startsWith('.'))) return 'a name that starts with a dot, as a settings file or folder of a program does';
   if (AGENT_FILE.test(names.at(-1))) return 'an instruction file for agents';
   if (KEY_NAME.test(names.at(-1))) return 'a key file';
   for (const [i, p] of upwards(rel).entries()) {
@@ -234,8 +235,8 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
     const rules = rulesNow();
     const there = s.folders.filter((f) => statOf(path.join(rules.base, f.path)));
     const taken = await BF.take({ at, root, folder, cfg, configFile, choice: { folders: there.map((f) => ({ path: f.path, all: false })) }, read: (f) => f(), skip: out });
-    const named = (x) => x.file.slice('project/'.length);
-    for (const x of taken.leftOut) out(named(x), x.why);
+    const relOf = (x) => x.file.slice('project/'.length);
+    for (const x of taken.leftOut) out(relOf(x), x.why);
     for (const f of s.folders) {
       const sum = { files: 0, bytes: 0, over: 0 };
       for (const t of taken.files.filter((x) => x.folder === f.path)) {
@@ -272,13 +273,16 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
       const key = keyOf(f.path);
       const any = [...got.here.keys(), ...got.shut].some((k) => under(k, key));
       const had = [...s.files.entries()].some(([k, x]) => under(k, key) && x.base && !x.out);
-      const whole = taken.leftOut.find((x) => keyOf(named(x)) === key);
+      const whole = taken.leftOut.find((x) => keyOf(relOf(x)) === key);
       got.state.set(f.path, whole ? whole.why : !any && had ? `it is empty or not here any more, so nothing is taken for deleted. To get it again: ravenseat team folders remove "${f.path}", then add` : null);
     }
     return got;
   }
 
-  /** What the repo has: the people with their folders, and the files by key for `folders`, each with why it is not taken in. */
+  /**
+   * What the repo has: the people with their folders, and the files by key for `folders`, each with why it is not taken in.
+   * barred: the ones that whyNotShared() keeps out by their path.
+   */
   function readView(view, folders) {
     const json = (bytes) => {
       try {
@@ -302,6 +306,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
     const rules = folders.length ? rulesNow() : null;
     const files = new Map();
     const left = [];
+    const barred = [];
     const sums = new Map(folders.map((f) => [f.path, { files: 0, bytes: 0 }]));
     for (const [file, x] of [...view.files].filter(([f]) => f.startsWith(FILES)).sort(([a], [b]) => (a < b ? -1 : 1))) {
       const rel = file.slice(FILES.length);
@@ -309,7 +314,9 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
       const f = folders.find((y) => under(key, keyOf(y.path)));
       if (!f) continue;
       const sum = sums.get(f.path);
-      let why = whyNotShared(rules, f.path, rel) ?? (x.plain ? null : 'it is no ordinary file') ?? (x.size > LIMITS.file ? 'over 1 MB' : null);
+      const rule = whyNotShared(rules, f.path, rel);
+      if (rule) barred.push({ key, file, why: rule });
+      let why = rule ?? (x.plain ? null : 'it is no ordinary file') ?? (x.size > LIMITS.file ? 'over 1 MB' : null);
       if (!why && files.has(key)) why = 'only its case differs from another file';
       if (!why && (++sum.files > LIMITS.files || (sum.bytes += x.size) > LIMITS.folder)) why = 'the folder is over the limit';
       // An odd name is shown without what could change the terminal.
@@ -318,7 +325,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
       const local = [...f.path.split('/'), ...rel.split('/').slice(f.path.split('/').length)].join('/');
       if (!files.has(key)) files.set(key, { name: rel, path: local, sha: x.sha, why });
     }
-    return { people, files, left };
+    return { people, files, left, barred };
   }
 
   /** The offers of the others, for the list. */
@@ -376,9 +383,12 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
     const beside = (w) => (w ? { theirs: w.theirs, beside: statOf(path.join(root, w.copy)) !== null } : null);
 
     const { value: plan, tip } = await side.exchange(async (view) => {
-      if (!view.tip && s.seen && !leaving) throw new Fault('the shared folders are not in the repo any more. If they were removed on purpose, remove each one here too: ravenseat team folders remove <path>');
-      const { people, files: there, left } = readView(view, folders);
+      if (!view.tip && s.seen && folders.length) throw new Fault('the shared folders are not in the repo any more. If they were removed on purpose, remove each one here too: ravenseat team folders remove <path>. After that you can add them again');
+      const { people, files: there, left, barred } = readView(view, folders);
       const files = {};
+      // What I exchanged and a rule keeps out now, such as a path made private since, leaves the newest commit, as in a backup (mayKeep).
+      const hidden = barred.filter((x) => s.files.get(x.key)?.base);
+      for (const x of hidden) files[x.file] = null;
       const todo = [];
       const later = { bytes: 0 };
       const old = people.find((p) => p.file === mine);
@@ -436,12 +446,21 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
         if (!view.tip) files['folders.json'] = { format: FORMAT, project: share.project };
         if (Object.values(files).some((v) => Buffer.isBuffer(v))) await share.checkRepo(share.url()); // a repo made public since the join gets nothing
       }
-      return { files, value: { todo, left: [...local.left, ...left], offers: offersOf(view, people, s) } };
+      return { files, value: { todo, anew, hidden, left: [...local.left, ...left], offers: offersOf(view, people, s) } };
     }, { until });
 
-    s.seen ||= Boolean(tip);
+    if (tip) s.seen = true;
+    else if (!leaving) {
+      // The branch was removed, and no folder is ticked here: what was exchanged on it says nothing about a new one.
+      s.seen = false;
+      s.files.clear();
+    }
     s.offers = plan.offers;
+    // Also for a file this round passed over, or the next one would take it for a file that someone took out.
+    for (const key of [...s.files.keys()]) if (plan.anew.some((f) => under(key, keyOf(f.path)))) s.files.delete(key);
+    for (const x of plan.hidden) s.files.delete(x.key);
     const news = settle(s, plan.todo);
+    if (plan.hidden.length) news.push(`${named(plan.hidden.map((x) => x.file.slice(FILES.length)))} taken out of what the team shares: ${plan.hidden[0].why}. What was sent stays in the repo's history, and the others keep their copy`);
     save(s);
     if (!leaving) await takeIn(s, plan, { tip, until, news });
     const left = [...plan.left, ...[...local.state].filter(([, why]) => why).map(([p, why]) => ({ path: p, why }))];
@@ -466,7 +485,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
       } else if (now_) s.files.set(key, { ...was, ...now_, base: was?.base ?? null });
     }
     if (!out.length) return [];
-    return [`${out.slice(0, 5).join(', ')}${out.length > 5 ? ` and ${out.length - 5} more` : ''} ${out.length === 1 ? 'is' : 'are'} not shared any more: someone else deleted or took out what they had. Your own copy stays`];
+    return [`${named(out)} not shared any more: someone else deleted or took out what they had. Your own copy stays`];
   }
 
   /** Writes the colleagues' versions here: over the version last exchanged, or beside a file that was changed here too. */
@@ -562,6 +581,7 @@ export function openFolders({ share, side = share.side('folders'), folder, cfg =
     if (!f) throw new Fault(`${word} is no folder that git ignores here, and nobody offers it. See the folders with: ravenseat backup folders, and what is offered with: ravenseat team folders`);
     await change((s) => {
       if (s.folders.some((x) => keyOf(x.path) === keyOf(f.path))) return;
+      if (!s.folders.length) s.seen = false; // the first tick may make the branch, also after it was removed
       s.folders.push({ path: f.path, dir: f.dir, from: f.from });
       // What was exchanged before and is not here now is received again, not taken for deleted.
       for (const [key, x] of s.files) if (under(key, keyOf(f.path)) && !statOf(path.join(root, x.path))) s.files.delete(key);

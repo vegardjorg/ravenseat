@@ -213,6 +213,7 @@ const COMMANDS = {
         out(f.from === 'mine' ? `${f.path} is shared with the team${f.row?.text ? `: ${f.row.text.words}` : ''}.` : `${f.path} is received here, and your changes in it are sent to the team.`);
         out(WHO_READS);
         out('Only text files are shared. Known keys in them are masked, and key files, private paths and instruction files for agents stay out.');
+        out('Scripts and test files are text too, and a colleague\'s come in without a question. A test runner or a build that looks in the folder runs them, so keep it out of theirs.');
       } else {
         const f = await folders.remove(word);
         out(`${f.path} is not shared any more. Nothing on this computer was deleted, and what was sent stays in the repo's history.`);

@@ -393,10 +393,15 @@ describe('two people and one folder', () => {
     await ola.exchange({ leaving: true });
     expect([...t.repo.files.keys()]).toEqual(['folders.json']);
     expect(ola.read('notes/a.md')).toBe('two');
-    // And the same people can begin again.
+    // And the same people can begin again, also with a file that the first round passes over.
+    kari.write('notes/b.md', 'x'.repeat(F.LIMITS.file + 1));
+    kari.setState((s) => s.files.push({ path: 'notes/b.md', base: F.shaOf(Buffer.from('b')) }));
     await kari.add('notes');
     await kari.exchange();
     expect(t.text('notes/a.md')).toBe('one');
+    kari.write('notes/b.md', 'b');
+    expect((await kari.exchange()).news).toEqual([]);
+    expect(t.text('notes/b.md')).toBe('b');
   });
 });
 
@@ -436,6 +441,25 @@ describe('when something goes wrong', () => {
     t.repo.tip = 0;
     await expect(kari.exchange()).rejects.toThrow(/not in the repo any more/);
     expect(t.repo.tip).toBe(0);
+    // The way out that the line names. With nothing ticked the exchange goes well, and a new tick begins anew.
+    await kari.remove('notes');
+    await kari.exchange();
+    expect([t.repo.tip, kari.status().lastFault]).toEqual([0, null]);
+    await kari.add('notes');
+    await kari.exchange();
+    expect(t.text('notes/a.md')).toBe('one');
+  });
+
+  it('a file made private after it was shared leaves the repo, is told once, and stays on both computers', async () => {
+    const t = team();
+    const cfg: Obj = {};
+    const { kari } = await t.both({ cfg });
+    kari.write('notes/b.md', 'b');
+    await kari.exchange();
+    cfg.privatePaths = ['notes/a.md'];
+    expect((await kari.exchange()).news).toEqual([expect.stringMatching(/^notes\/a\.md is taken out of what the team shares: a private path/)]);
+    expect([t.text('notes/a.md'), t.text('notes/b.md'), kari.read('notes/a.md')]).toEqual([null, 'b', 'one']);
+    expect((await kari.exchange()).news).toEqual([]);
   });
 
   it('a program that stopped after the send, or before what it wrote was noted, makes no conflict', async () => {
@@ -509,9 +533,9 @@ describe('when something goes wrong', () => {
 describe('the choice', () => {
   it('takes only what git ignores here or a colleague offers, by the same rules', async () => {
     const t = team();
-    const kari = t.person('kari', { ignored: ['notes/', '.claude/', 'node_modules/'] });
-    for (const f of ['notes/a.md', '.claude/a.md', 'node_modules/a.md', 'src/a.md']) kari.write(f, 'x');
-    for (const [p, why] of [['.claude', /cannot be shared/], ['node_modules', /can be made again/], ['src', /no folder that git ignores/], ['../x', /no path in the project/]] as const) await expect(kari.add(p), p).rejects.toThrow(why);
+    const kari = t.person('kari', { ignored: ['notes/', '.claude/', '.zed/', 'node_modules/'] });
+    for (const f of ['notes/a.md', '.claude/a.md', '.zed/a.md','node_modules/a.md', 'src/a.md']) kari.write(f, 'x');
+    for (const [p, why] of [['.claude', /cannot be shared/], ['.zed', /starts with a dot/],['node_modules', /can be made again/], ['src', /no folder that git ignores/], ['../x', /no path in the project/]] as const) await expect(kari.add(p), p).rejects.toThrow(why);
     expect(kari.status()).toMatchObject({ folders: [] });
     // Offered, but it is a part of the project here.
     await kari.add('notes');

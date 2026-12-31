@@ -68,8 +68,9 @@ export function world() {
     if (parent) l = line();
     const files = new Map(parent ? commits.get(parent)!.files : []);
     for (; l !== 'done'; l = line()) {
-      if (l.startsWith('D ')) files.delete(l.slice(2));
-      else if (l) files.set(l.replace('M 100644 inline ', ''), data());
+      // The names of the list are plain, so what is in git's quotes reads as JSON.
+      if (l.startsWith('D ')) files.delete(JSON.parse(l.slice(2)));
+      else if (l) files.set(JSON.parse(l.replace('M 100644 inline ', '')), data());
     }
     const commit = id(++count);
     commits.set(commit, { parent, files });
