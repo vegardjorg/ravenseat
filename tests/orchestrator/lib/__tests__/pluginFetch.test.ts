@@ -387,6 +387,13 @@ describe('add: powers come only from the yes (acceptance 2 and 3)', () => {
     }
   });
 
+  it('isTicked: every known power is ticked in advance except push-force and owner-answer', () => {
+    const { isTicked } = require('../../../../plugin/scripts/orchestrator/lib/pluginFetch.js');
+    const ticked = ['approve', 'push', 'push-override', 'all', 'push-force', 'owner-answer'].filter((power) => isTicked({ power, known: true }));
+    expect(ticked).toEqual(['approve', 'push', 'push-override', 'all']);
+    expect(isTicked({ power: 'fly', known: false })).toBe(false);
+  });
+
   it('an old entry with powers for the same folder stops the add, so it cannot lend them to the new plugin', async () => {
     const hooks = { 'after.merge': [{ cmd: ['node', `.ravenseat/hooks/${NAME}/index.mjs`], may: ['push'] }] };
     const p = project({ hooks });
