@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { startOnce } from './fixtures/gitTemplate';
 import { runNode } from './helpers/runNode';
 import { ORCH, registerTempCleanup } from './helpers/gateEvidenceFlowProject';
 import { loopTurn, nothingSent, team } from './helpers/prTeam';
@@ -20,13 +21,18 @@ const L = require('../../../plugin/scripts/orchestrator/lib/queueLogic.js');
 
 registerTempCleanup();
 
+/** A team project whose task A is committed and received; done for real once per file (startOnce). */
+function delivered() {
+  const t = team();
+  startOnce('delivered', t.folder, () => (t.commitOk(), t.receive(2)));
+  return t;
+}
+
 describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', () => {
   it('sends the branch, opens one ready pull request, and a second run or a fix round never opens another', async () => {
-    const t = team();
-    t.commitOk();
+    const t = delivered();
     const base = t.remote().develop;
     const local = t.g(['rev-parse', 'develop']);
-    t.receive(2);
     const r = t.merge1();
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain('PULL REQUEST OPENED A: https://github.com/acme/tool/pull/7');
@@ -111,9 +117,7 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
   });
 
   it('goes on after a run that sent the branch and opened nothing', () => {
-    const t = team();
-    t.commitOk();
-    t.receive(2);
+    const t = delivered();
     t.setGh({ prs: [], createFails: true });
     const r = t.merge1();
     expect(r.code).toBe(1);
@@ -331,9 +335,7 @@ describe('merge.deliver pull-request (E2E: a real push to a local bare repo)', (
   });
 
   it("shows the remote's own words when it refuses the branch", () => {
-    const t = team();
-    t.commitOk();
-    t.receive(2);
+    const t = delivered();
     const base = t.remote().develop;
     fs.writeFileSync(path.join(t.bare, 'hooks', 'update'), '#!/bin/sh\necho "queue branches are not allowed here"\nexit 1\n', { mode: 0o755 });
     const r = t.merge1();
