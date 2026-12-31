@@ -116,6 +116,16 @@ export function linesAsInfo(r) {
   return r;
 }
 
+/**
+ * One POST in the board's write chain. A backup, a tick for the team (it exchanges with the team's repo) and "Fetch now" on
+ * the Issues page can take minutes, so they start in the chain, where demo mode is never half on, and are waited for outside
+ * it: the next write does not wait for them. The first two write no queue file and have their own lock.
+ */
+export async function inTurn(filePath, b, { oneAtATime, write }) {
+  const long = filePath === '/api/action' && (String(b.type).startsWith('backup-') || ['issues-fetch', 'team-folders'].includes(b.type));
+  return long ? (await oneAtATime(async () => ({ done: write(filePath, b) }))).done : oneAtATime(() => write(filePath, b));
+}
+
 /** How `backup on` without --yes ends: what it would do, then the command that does it. A refusal has no such command. */
 const BACKUP_ASKS = /\s*Nothing was changed\. To (?:turn it on|make the private repo and turn it on|change it): .* --yes\s*$/;
 

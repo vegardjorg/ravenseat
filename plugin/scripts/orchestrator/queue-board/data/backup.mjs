@@ -90,7 +90,7 @@ function askTeam() {
 /**
  * The reader: now({ folder, demo, now }) -> the fields of EMPTY as lib/backup.js status gives them, with the size in words
  * (`size`), `error` (why the last result is not known), `gh` (can the board offer to make the repo) and `team` (has the
- * project joined a team; asked in the background, so it is false until the answer is here). Never throws.
+ * project joined a team; asked in the background, so it is false until a readable answer is here). Never throws.
  */
 export function backupReader({ status = B.status, hasGh = () => require('../../lib/userHooks.js').onPath('gh'), hooks = () => require('../../lib/queueConfig.js').config().hooks, ask = askTeam } = {}) {
   let gh = { at: null, found: false };
@@ -99,7 +99,10 @@ export function backupReader({ status = B.status, hasGh = () => require('../../l
     if (!teamIsOn(hooks())) team = { at: null, joined: false };
     else if (team.at === null || at - team.at >= GH_MS) {
       const mine = (team = { at, joined: team.joined });
-      ask().then((r) => (mine.joined = teamAnswer(r) !== null));
+      ask().then((r) => {
+        const t = teamAnswer(r);
+        if (!t?.problem) mine.joined = t !== null; // a fault says nothing of a team, so what was known stays
+      });
     }
     return team.joined;
   }

@@ -11,7 +11,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error: a plain .mjs module without types
-import { actionRoutes } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
+import { actionRoutes, inTurn } from '../../../../plugin/scripts/orchestrator/queue-board/api/actions.mjs';
+// @ts-expect-error: a plain .mjs module without types
+import { writeTools } from '../../../../plugin/scripts/orchestrator/queue-board/api/writeTools.mjs';
 // @ts-expect-error: a plain .mjs module without types
 import { backupReader, startDueBackup, teamAnswer, teamIsOn } from '../../../../plugin/scripts/orchestrator/queue-board/data/backup.mjs';
 // @ts-expect-error: a plain .mjs module without types
@@ -97,6 +99,21 @@ describe('the server: the state of the backup', () => {
     expect([await team(T0), await team(T0 + 15_000), asked]).toEqual([true, true, 1]);
     answer = { ok: false, text: NOT_JOINED };
     expect([await team(T0 + HOUR), asked]).toEqual([false, 2]);
+  });
+
+  it('failure path: an answer that says nothing of a team keeps what was known, and is never a team by itself', async () => {
+    let answer = { ok: false, text: 'Command failed: node queue.mjs team folders --json' };
+    const now = backupReader({ hasGh: () => false, hooks: () => TEAM_ON, ask: async () => answer });
+    const { folder } = place();
+    const seen: boolean[] = [];
+    const unknown = answer;
+    for (const [i, a] of [unknown, { ok: true, text: teamJson() }, unknown, { ok: true, text: 'no JSON' }, { ok: false, text: NOT_JOINED }, unknown].entries()) {
+      answer = a;
+      now({ folder, demo: false, now: T0 + i * HOUR });
+      await new Promise((r) => setTimeout(r, 0));
+      seen.push(now({ folder, demo: false, now: T0 + i * HOUR }).team);
+    }
+    expect(seen).toEqual([false, true, true, true, false, false]);
   });
 });
 
@@ -251,6 +268,23 @@ describe('the server: the actions run the terminal\'s own command', () => {
     for (const more of [{ do: 'list' }, { do: 'add', path: '--json' }, { do: 'add', path: ' ' }, { do: 'add', path: 7 }, { do: 'add', path: 'x'.repeat(1001) }]) expect(await post({ type: 'team-folders', path: undefined, ...more }), JSON.stringify(more)).toMatchObject({ status: 400, ran: [] });
     const slow = await post(tick, { fails: 'The board stopped waiting after 200 seconds. The change may or may not be saved: look at the task before you try again.' });
     expect(slow.answer.message).toMatch(/^The exchange with the team took longer .*press Look again/);
+  });
+
+  it.each([['team-folders', ['approve']], ['backup-now', ['approve']], ['issues-fetch', ['approve']], ['pause', []]])('while %s runs, the other writes that get through are %j', async (type, through) => {
+    const { oneAtATime } = writeTools({});
+    const saved: string[] = [];
+    let end = () => {};
+    const write = async (_: string, b: { type: string }) => {
+      if (b.type === type) await new Promise<void>((r) => (end = r));
+      saved.push(b.type);
+    };
+    const both = [type, 'approve'].map((t) => inTurn('/api/action', { type: t }, { oneAtATime, write }));
+    await new Promise((r) => setTimeout(r, 0));
+    const meanwhile = [...saved];
+    end();
+    await Promise.all(both);
+    expect(meanwhile).toEqual(through);
+    expect(saved).toHaveLength(2);
   });
 
   it.each(['add', 'remove'])('only the owner: what the tick runs for %s is refused for a plugin, a track, a helper and an agent under another client', async (sub) => {
