@@ -307,6 +307,8 @@ ravenseat issues every linear 3h             # how often a plugin's source is fe
   of a plugin never changes your choice.
 - **A source that fails** keeps its issues, and the others go on. The issues of a source you turn off keep their marks: the page
   only counts them until it is on again.
+- **Security check:** each source has this switch on the page. Turn it off only for a source you trust, such as a private repo with only
+  your team. Its issues are then read directly: no check, no mark, and **Make task** puts the issue's whole text in the proposed task.
 - **What is kept:** titles, links, names, dates, labels and your marks, in `issues/issue-store.json` in the data folder. Never the text of an
   issue. No model is started, unless you turn on the check below.
 
@@ -330,7 +332,8 @@ new, and when you press **Check now** (`ravenseat issues check [<n>]`). It uses 
 once a day. It gets the title and what the check stored of each issue, never the issue's text, and it has no tools. The page shows what it costs.
 
 - **What it says:** for a wish, if it fits the project direction you approved and what you chose not to build, and how large it is. With no approved
-  direction it does not say yes or no. For any issue, which other one it may be the same as, when code sees something the two share.
+  direction it does not say yes or no. The direction is a short text in `docs/queue/direction.md`: an agent drafts it (`ravenseat direction map`)
+  or you write it by hand, and only the text you approve is used. For any issue, which other one it may be the same as, when code sees something the two share.
 - **What it changes:** nothing but words on the page. The title of a group counts what would have been closed ("3 look already fixed"), and every issue
   stays in the list. When the run fails, the page says why. An issue that got no answer is tried once more, and then waits for a new check.
 

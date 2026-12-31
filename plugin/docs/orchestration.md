@@ -361,6 +361,7 @@ Every reviewer disproves a HIGH or MEDIUM finding before writing it (reread the 
 check that the change introduced or worsened it). It drops a finding only when evidence disproves it. What it could not
 verify gets an `Unverified: <what>, because <why>.` line; missing evidence alone does not change the severity. A
 security finding is lowered only on counter-evidence at file:line and carries an `EXPLOIT:` part. A reviewer never starts other agents.
+When a task is delivered again, reviewers read what is new since their last review and the findings that are still open.
 
 ### The research helper (`researcher`)
 

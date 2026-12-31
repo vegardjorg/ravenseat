@@ -207,7 +207,7 @@ hold" on the Checks tab and the red marker, until a newer guard or a fix with a 
 **Proposals** (`learning.proposals`, off by default, one setup tip and one Checks card) turn a due class and area into
 one gate task, `Gate: <class> in <area>`, always proposed, never approved here (also with `gates.fromKnownBugs` auto).
 The inspection scan makes them (`ravenseat inspection` and the pulse, hourly; they ride on `inspection.mode on`). They
-share one cap with the inspection queue and the GATE lines: at most 3 proposals of the three kinds wait for the owner at
+share one cap with the GATE lines and any old INSP tasks: at most 3 of these proposals wait for the owner at
 a time. The same class and area again extends the open task, a done one is a guard from then on, and a cancelled one is
 not proposed again.
 
@@ -487,6 +487,9 @@ marker, and no agent or token is used: it is `git grep`, `git ls-tree` and `git 
 ```
 NOTE scope (A): 2 names the base already defines (reuse), 1 new folder, 1 dependency for a job the project already covers, 7 of 9 changed files outside the task's files (drift). Facts for the reviewer, never a stop: each is in 00-package.md (Reuse and scope), or ravenseat receive A --all prints them.
 ```
+
+When a reviewer finds that a part you approved is left out, the finding stays open and asks you one question: keep it as delivered, or fix it.
+Only the merge of that task waits for your answer.
 
 A single fact keeps its own line, and `ravenseat receive <id> --all` prints the line of each fact (the lines that stop
 or ask for something, such as `CATALOG`, `OWNERSHIP` or `HOTSPOT`, are always whole and come before the notes):

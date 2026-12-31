@@ -24,6 +24,9 @@ Start with `ravenseat explain <id>`: it names what holds one task, and it change
 | `Queue drained` or `MERGE HOLD` (exit 15) | Someone paused new starts, or only the merges | Yes. `ravenseat resume` lifts the drain; a merge hold ends after 2 hours |
 | `SILENT` on a running task | No sign of life for a while (20 minutes unless you changed it) | Look first: `explain` shows the last sign of life and its source |
 
+When a guard holds a step in the chat (`Held (...)`), answer `override` and that one step goes through, once. It never opens a hard stop such as a
+force push. Pick your own word on the board (`approvals.overrideWord`, see [configuration](configuration.md)). Claude Code only.
+
 Three different things can be taken, and freeing one does not free the others:
 
 - **An agent slot** (`maxConcurrent`): how many tracks run at once in this queue. When `receive` or
@@ -174,7 +177,7 @@ macOS.
   `processGuard.heavyQueue` `warn` (default) adds a note, `deny` stops the command with the wrapped one to use, `off`
   says nothing. The hook never waits itself, and the words after `--` meet every other guard as a command of their own.
   From a track's worktree it waits in slices, see [Long calls: the wait mode](#long-calls-the-wait-mode).
-  `ravenseat heavy --now` takes no slot, but it leaves a row in `now/` under the queue folder while it runs, so the cleanup
+  `ravenseat heavy --now` takes no slot and is ended after 20 minutes. It leaves a row in `now/` under the queue folder while it runs, so the cleanup
   of a merged track keeps a folder it still uses. With the gate queue off there is no row.
 - `ravenseat doctor` has an INFO line `gatequeue` with who holds each slot (project, track, command, minutes, last
   heartbeat) and who waits in which order, and `ravenseat pulse-check --include-owner` adds one `GATE QUEUE:` line. Both

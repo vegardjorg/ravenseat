@@ -315,7 +315,8 @@ If you already do one of these, this is the setting or command for it:
   1. Sign in with `gh auth login`, and keep `push.mode: "owner"`.
   2. Say in the chat "deliver each task as a pull request" (`merge.deliver: "pull-request"`). Your line is the yes to send
      queue branches and open the pull requests.
-  3. Review and merge on GitHub as your team does. Ravenseat never merges one, and never sends or forces main.
+  3. `ravenseat merge <id>` runs the checks, sends only that task's branch and opens one ready pull request. Review and merge
+     it on GitHub as your team does. Ravenseat never merges one, and never sends or forces main.
 
   The queue asks GitHub about them every five minutes while the orchestrator works. A merged one finishes its task. Red
   checks, requested changes or a conflict give one ready fix round, and what people wrote goes into it as quoted text. The

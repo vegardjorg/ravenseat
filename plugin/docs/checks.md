@@ -399,7 +399,7 @@ Three cards come from the same finding log:
   (`ravenseat cancel GATE-<n>`), or one that already has a gate, is left out, and an open proposal is named. When the
   three open proposals are full, the card says so. Its button gives you the text to look into it with Claude.
   Each class with nothing proposed yet has a **Build as gate** button (`ravenseat checks build-gate <class>@<area>`):
-  it adds one proposed gate task (`GATE-<n>`, in the shared cap of three with the inspection and gate proposals) whose
+  it adds one proposed gate task (`GATE-<n>`, in the shared cap of three with the other gate proposals) whose
   mission names your gate commands, the CI file, the test runner, the recipe and the places (paths only). The
   criteria: the new check red on a reproduction and green on the fixed code, both runs shown; without a red
   reproduction the report says "no gate" and the guard registry gets the decision `none` with its reason. Nothing
