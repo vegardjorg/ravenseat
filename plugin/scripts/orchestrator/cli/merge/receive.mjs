@@ -682,9 +682,11 @@ export function saidResult({ reply = null, reportText = null, tip = null, id = '
   const [a, b] = [L.parseResult(reply), L.parseResult(reportText)];
   const finished = (r) => r?.status && r.status !== 'TODO';
   if (!finished(a) || !finished(b)) return { result: finished(b) ? b : (a ?? b), note: null };
-  const isTip = (r) => /^[0-9a-f]{7,64}$/.test(r.head ?? '') && String(tip ?? '').toLowerCase().startsWith(r.head);
+  // A head that is no commit sha (-, HEAD, too short) names no commit: it counts as missing.
+  const sha = (r) => (/^[0-9a-f]{7,64}$/.test(r.head ?? '') ? r.head : null);
+  const isTip = (r) => sha(r) !== null && String(tip ?? '').toLowerCase().startsWith(r.head);
   const count = (r) => r.ownerQuestions ?? 0;
-  const oneHead = !a.head || !b.head || a.head.startsWith(b.head) || b.head.startsWith(a.head);
+  const oneHead = !sha(a) || !sha(b) || a.head.startsWith(b.head) || b.head.startsWith(a.head);
   if (oneHead && a.status === b.status && count(a) === count(b)) return { result: a, note: null };
   const byTip = !oneHead && isTip(a) !== isTip(b);
   let result = isTip(b) ? b : a;

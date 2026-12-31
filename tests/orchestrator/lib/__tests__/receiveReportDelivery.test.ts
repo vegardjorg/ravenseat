@@ -114,6 +114,9 @@ describe("saidResult: the track's reply and its report name one delivery (RECEIV
     ['neither head is the tip', line('DONE', 0, OLD), line('PARTIAL', 1, 'e'.repeat(12)), 'PARTIAL', 1],
     ['a head too short to tell a commit', line('DONE', 0, 'a1b'), line('PARTIAL', 0, OLD), 'PARTIAL', 0],
     ['one line without a head', line('DONE', 0), line('PARTIAL', 0, null), 'PARTIAL', 0],
+    // A head that is no commit sha is a missing one: it never makes the line "another commit" that the tip's line hides.
+    ...['-', 'HEAD', '<sha>', 'f00'].map((h) => [`head=${h} in the report`, line('DONE', 0), line('PARTIAL', 1, h), 'PARTIAL', 1] as const),
+    ['head=- in the reply', line('PARTIAL', 1, '-'), line('DONE', 0), 'PARTIAL', 1],
   ])('%s', async (_name, reply, reportText, status, ownerQuestions) => {
     const { saidResult } = await receive();
     const r = saidResult({ reply, reportText, tip: TIP, id: 'A', cli: 'rs' });
