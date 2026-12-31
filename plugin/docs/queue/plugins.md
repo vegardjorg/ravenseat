@@ -561,7 +561,7 @@ What a message can and cannot do is the same for all three: [Answers from a chat
 
 | Plugin | Needs | Reads, changes or sends | Support | First check |
 |---|---|---|---|---|
-| `team` | a small private git repo that all of you can push to, used for nothing else | **sends the shared tasks' titles, descriptions, links, status, and file, database and branch names** to that repo, with who is responsible and when. They stay in its history | local, with a git repo on the same computer | `ravenseat team join <repo url> --name <your name>` says what the others will see before it sends anything. Then `ravenseat team status` |
+| `team` | a small private git repo that all of you can push to, used for nothing else | **sends the shared tasks' titles, descriptions, links, status, and file, database and branch names** to that repo, with who is responsible and when. They stay in its history. If you share folders with the team, the text files in them are sent too | local, with a git repo on the same computer | `ravenseat team join <repo url> --name <your name>` says what the others will see before it sends anything. Then `ravenseat team status` |
 
 - Anyone in the team can add a task (`ravenseat team add "<title>"`) and set who is responsible (`ravenseat team assign <id> <name>`), until
   someone has started it. `ravenseat team drop <id>` takes away one that nobody has started, or your own.
