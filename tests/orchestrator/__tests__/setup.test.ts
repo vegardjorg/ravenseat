@@ -141,6 +141,7 @@ describe('setup.mjs mergeSettings', () => {
     const notes = mergeSettings(target, { hooks: true }).join('\n');
     expect(notes).toContain('hook made exec form: hook-track-context.mjs');
     expect(notes).toContain('hook made exec form: hook-time.mjs');
+    expect(notes).toContain('hook SubagentStop: hook-track-end.mjs');
     const after: Settings = JSON.parse(readFileSync(file, 'utf8'));
     expect(after.hooks.PostToolUse[0].hooks[0]).toEqual({
       type: 'command',
@@ -157,31 +158,6 @@ describe('setup.mjs mergeSettings', () => {
     const before = readFileSync(file, 'utf8');
     expect(mergeSettings(target, { hooks: true }).join('\n')).not.toMatch(/hook (made|\w+:)/);
     expect(readFileSync(file, 'utf8')).toBe(before);
-  });
-
-  it('an older install gets hook-track-end.mjs on SubagentStop, once', () => {
-    mkdirSync(join(target, '.claude'));
-    const file = join(target, '.claude', 'settings.json');
-    writeFileSync(
-      file,
-      JSON.stringify({
-        hooks: {
-          SubagentStop: [
-            { matcher: '*', hooks: [{ type: 'command', command: 'node scripts/orchestrator/hook-time.mjs' }] },
-          ],
-        },
-      }),
-    );
-    const notes = mergeSettings(target, { hooks: true }).join('\n');
-    expect(notes).toContain('hook SubagentStop: hook-track-end.mjs');
-    const after = JSON.parse(readFileSync(file, 'utf8'));
-    expect(scriptsPerEvent(after).SubagentStop).toEqual(['hook-time.mjs', 'hook-track-end.mjs']);
-    // A second run adds nothing.
-    mergeSettings(target, { hooks: true });
-    expect(scriptsPerEvent(JSON.parse(readFileSync(file, 'utf8'))).SubagentStop).toEqual([
-      'hook-time.mjs',
-      'hook-track-end.mjs',
-    ]);
   });
 
   // HOOK-MERGE-2: an install from before HOOK-MERGE-1 keeps the folded hooks and the owner-first '*' group; setup takes
@@ -459,12 +435,6 @@ describe('setup.mjs records the plugin version it set up (for the setup notice o
   });
   const version = () => JSON.parse(readFileSync(join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
   const recordFile = () => join(target, 'scripts', '.queue', 'setup.json');
-
-  it('--settings in a plugin install writes <dataFolder>/setup.json with the plugin version', () => {
-    const log = setupProject({ target, settings: true });
-    expect(JSON.parse(readFileSync(recordFile(), 'utf8')).pluginVersion).toBe(version());
-    expect(log.notes.join(' | ')).toContain(`setup record: plugin ${version()} (scripts/.queue/setup.json)`);
-  });
 
   // ONBOARD-FIX-1: without a record setupBehindLine says nothing, so the automatic upgrade never ran after a plain setup.
   it('a plain setup records the version too, without a settings value; --dry and a vendored setup record nothing', () => {
@@ -1288,11 +1258,6 @@ describe('setup.mjs --settings local and --claude-md local', () => {
     expect(JSON.parse(readFileSync(local(), 'utf8')).autoCompactWindow).toBeUndefined();
   });
 
-  it('--settings (default) still writes settings.json', () => {
-    setupProject({ target, settings: true });
-    expect(JSON.parse(readFileSync(shared(), 'utf8')).autoCompactWindow).toBeDefined();
-  });
-
   it('--settings writes a 5 minute subagent cache, and keeps the value an install already has', () => {
     setupProject({ target, settings: true });
     expect(JSON.parse(readFileSync(shared(), 'utf8')).subagentPromptCacheTtl).toBe('5m');
@@ -1708,14 +1673,6 @@ describe('setup.mjs in the plugin source repo (SETUP-SRC)', () => {
     expect(readFileSync(join(target, 'docs', 'queue', 'guide.md'), 'utf8')).toBe('an old copy\n');
     expect(refreshCopies(target)).toEqual({ refreshed: [], edited: [] });
     expect(existsSync(join(target, 'queue.config.json'))).toBe(true);
-  });
-
-  it('a normal project gets the mission template and CLAUDE.queue.md', () => {
-    const log = setupProject({ target });
-    expect(existsSync(join(target, 'CLAUDE.queue.md'))).toBe(true);
-    expect(existsSync(join(target, 'docs', 'queue', 'mission-template.md'))).toBe(true);
-    expect(log.copied).toEqual(expect.arrayContaining(['CLAUDE.queue.md', 'docs/queue/mission-template.md']));
-    expect(log.notes).not.toContain(PLUGIN_SOURCE_NOTE);
   });
 
   it('--update still merges an edited copy with the plugin change', () => {

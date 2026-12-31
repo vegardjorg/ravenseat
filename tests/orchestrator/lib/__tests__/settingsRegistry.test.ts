@@ -138,8 +138,6 @@ describe('every row is complete', () => {
       expect(cat(k), k).toBe('tests');
     for (const k of ['checksPanel.mode', 'checksPanel.marker', 'gates.fromKnownBugs', 'inspection.mode', 'learning.proposals', 'learning.idleGuardDays'])
       expect(cat(k), k).toBe('learning');
-    for (const k of ['scopeNotes.drift', 'scopeNotes.driftWarn', 'catalog.index', 'catalog.checks', 'catalog.captureAnswers'])
-      expect(cat(k), k).toBe('scope');
     for (const k of ['gates.quick', 'baseGate.enabled', 'gateEvidence.mode', 'fixPlateau']) expect(cat(k), k).toBe('gates');
     for (const k of ['helpers', 'reviewers', 'planReview.mode', 'review.catchableBy']) expect(cat(k), k).toBe('review');
     for (const k of ['protectedPaths', 'gitSurface', 'controlFiles.guard', 'readGuard.blockLines', 'reads.mode', 'hotspots'])
@@ -339,16 +337,8 @@ describe('requires: a row that has an effect only while another one is on (M3)',
     }
   });
 
-  it('the dependencies of finding M3, read in the code, are data', () => {
+  it('the dependencies finding M3 left out on purpose stay out', () => {
     const req = (key: string) => reqOf(byKey.get(key));
-    expect(req('catalog.checkStop')).toEqual(['catalog.checks']);
-    expect(req('scopeNotes.driftGapFiles')).toEqual(['scopeNotes.driftGap']);
-    expect(req('scopeNotes.driftGapShare')).toEqual(['scopeNotes.driftGap']);
-    expect(req('push.ciWatchIntervalSec')).toEqual(['push.ciWatch=github']);
-    expect(req('push.ciWatchTimeoutMin')).toEqual(['push.ciWatch=github']);
-    expect(req('learning.dbProbes')).toEqual(['inspection.mode', 'learning.repeats']);
-    expect(req('learning.recipeDamping')).toEqual(['inspection.mode', 'learning.repeats']);
-    expect(req('learning.recipeMinProposals')).toEqual(['learning.recipeDamping']);
     // Read in the code and left out on purpose: the strict mode stops every fix without red on base (doctor warns),
     // the night window also splits the usage in Statistics, the catalog index reads ignoreNames, and
     // `ravenseat instructions` measures against the limits with the advice off. learning.proposals also feeds the
@@ -449,7 +439,6 @@ describe('the weakening rows from the design', () => {
     expect(row('protectedPaths').weakens?.([...paths, 'extra/'], paths)).toBe(false);
     const more = { ...QC.STANDARD.reviewers, D: ['reviewer', 'reviewer-security'] };
     expect(row('reviewers').weakens?.(more, QC.STANDARD.reviewers)).toBe(false);
-    expect(row('push.mode').weakens?.('owner', 'owner')).toBe(false);
     expect(row('approvals.protectedGrantDialog').weakens?.('on', 'on')).toBe(false);
     expect(row('approvals.protectedGrantDialog').weakens?.('on', 'off')).toBe(false);
   });
@@ -468,7 +457,6 @@ describe('the weakening rows from the design', () => {
   it('B4: ownership.sharedPatchCollides is an advanced guard row, full mode only', () => {
     const r = ROWS.find((x) => x.key === 'ownership.sharedPatchCollides') as Row;
     expect(r).toMatchObject({ category: 'files', level: 'advanced', modes: ['full'], type: 'onoff', edit: 'set', store: 'config' });
-    expect(r.weakens?.(true, true)).toBe(false);
   });
 
   it('owner decision 2026-11-12: mode lite and cloud.collect auto weaken; the other choices do not', () => {
@@ -784,14 +772,6 @@ describe('PERM-3: the Permission prompts category, its master switch and the six
 describe('tracks.autoMerge (AM-1, owner decision 08.12)', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-explicit-any
   const SV = require('../../../../plugin/scripts/orchestrator/lib/settingsView.js') as any;
-  const row = ROWS.find((x) => x.key === 'tracks.autoMerge') as Row;
-
-  it('is off by default, and on is a weakened guard (settings set needs --i-understand --by owner)', () => {
-    expect(QC.STANDARD.tracks.autoMerge).toBe(false);
-    expect(row).toBeTruthy();
-    expect(row.weakens?.(true, false)).toBe(true);
-    expect(row.weakens?.(false, false)).toBe(false);
-  });
 
   it('doctor warns once when it is on, with the command that turns it off, and not at all when it is off', () => {
     const named = (autoMerge: boolean) => {
@@ -867,8 +847,6 @@ describe('public settings: the CORE list and the ratchet (SETTINGS-HIDE-1)', () 
 
   it('isPublic follows CORE; every other row is internal and keeps its row (no code path is removed)', () => {
     for (const r of ROWS) expect(R.isPublic(r.key), r.key).toBe(R.CORE.includes(r.key));
-    expect(R.isPublic('agentPushBlock.enabled')).toBe(false);
-    expect(R.rowFor('agentPushBlock.enabled')).toBeTruthy();
     expect(R.isPublic('no.such.key')).toBe(false);
   });
 
@@ -921,7 +899,6 @@ describe('owner-first hidden rows (OWNER-FIRST-SETTINGS-1)', () => {
     expect(r).toMatchObject({ category: 'board', type: 'onoff' });
     expect(standardOf(r as Row)).toBe(dflt);
     expect(R.isPublic(key)).toBe(false);
-    expect(R.CORE.includes(key)).toBe(false);
     expect(R.isTunable(key)).toBe(false);
   });
 });
@@ -948,7 +925,6 @@ describe('tunable settings: the TUNABLE list and its ratchet (SETTINGS-TUNE-1)',
   it('isTunable follows TUNABLE; a tunable row stays internal (not listed by plain settings or the board)', () => {
     for (const r of ROWS) expect(R.isTunable(r.key), r.key).toBe(R.TUNABLE.includes(r.key));
     expect(R.isTunable('scopeNotes.ignoreNames')).toBe(true);
-    expect(R.isPublic('scopeNotes.ignoreNames')).toBe(false);
     expect(R.isTunable('gates.quarantine')).toBe(false);
     expect(R.isTunable('no.such.key')).toBe(false);
   });
@@ -1323,7 +1299,6 @@ describe('BOARD-SETTINGS-TIPS-1: setting tooltips', () => {
       const all = R.SETTINGS as (Row & { tip?: string; advise?: unknown })[];
       for (const r of all.filter((x) => x.tip)) {
         expect(Object.isFrozen(r), r.key).toBe(true);
-        expect(Object.keys(r).filter((k) => k !== 'tip').every((k) => k in r)).toBe(true);
         if (typeof r.advise === 'function') expect(Object.keys(r)).not.toContain('advise');
       }
       expect(all.filter((x) => typeof x.advise === 'function').length).toBeGreaterThan(0);

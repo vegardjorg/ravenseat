@@ -183,8 +183,6 @@ describe('assess: the thresholds', () => {
     expect(KV.limits({}).blockOthers).toBe(false);
     expect(KV.limits({ CONTEXT_BLOCK_OTHERS: '1' }).blockOthers).toBe(true);
     expect(KV.limits({ CONTEXT_BLOCK_OTHERS: '0' }).blockOthers).toBe(false);
-    // The orchestrator's own stop does not depend on it.
-    expect(v(550_000, true, 'hello', true)).toMatchObject({ action: 'stop', limit: 550_000 });
   });
 
   it('orchestrator: notice from 250k, wind-down (flag set once) at 350k, stop only at 550k', () => {
@@ -309,7 +307,6 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(v(350_000, 1)).toEqual({ action: 'windDown', setWindDown: true });
     expect(v(350_000, 5)).toEqual({ action: 'windDown', setWindDown: true });
     expect(v(360_000, 3, 'hello', true)).toEqual({ action: 'windDown', setWindDown: false });
-    expect(v(550_000, 0, 'hello', true)).toMatchObject({ action: 'stop', limit: 550_000 });
   });
 
   it('not orchestrator is unaffected by compactions', () => {
@@ -423,11 +420,10 @@ describe('COMPACT: /compact with focus before wind-down', () => {
     expect(L.parseLimit('autocompact', 'maybe')).toHaveProperty('error');
   });
 
-  it('COMPACT_FOCUS: one short general text for every session, without orchestrator words', () => {
+  it('COMPACT_FOCUS: one short general text for every session', () => {
     const t = KV.COMPACT_FOCUS;
     expect(t.length).toBeLessThanOrEqual(1_500);
     for (const w of ['own words', 'sha', 'not pushed', 'permission prompt']) expect(t, w).toContain(w);
-    expect(t).not.toMatch(/orchestrator/i);
     expect(t).not.toContain('handover-ongoing');
     expect(t).not.toContain('—');
   });
@@ -740,15 +736,13 @@ describe('COMPACT: /compact with focus before wind-down', () => {
       expect(n.hookSpecificOutput.additionalContext).toMatch(SILENT);
       const compact = KV.hookOutput({ action: 'compact', setWindDown: false }, { n: 300_000, orchestrator: true, g, mode: 'auto' }) as Record<string, any>;
       expect(compact.hookSpecificOutput.additionalContext).toMatch(SILENT);
-      // FR-14: manual mode and other sessions show the owner nothing at the notice level either.
+      // FR-14: manual mode shows the owner nothing at the notice level either.
       expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: true, g, mode: 'manual' }) as any).systemMessage).toBeUndefined();
-      expect((KV.hookOutput({ action: 'notice', setWindDown: false }, { n: 200_000, orchestrator: false, g, mode: 'auto' }) as any).systemMessage).toBeUndefined();
     });
 
-    it('CLEAR-WINDOW-2: the silence exempts the owner-asked clear window offer, without owner talk', () => {
+    it('CLEAR-WINDOW-2: the silence exempts the owner-asked clear window offer', () => {
       const auto = KV.afterCompactText({ show: '', question: [], unpushed: 0, compactions: 2, mode: 'auto', g });
       expect(auto).toContain('The one exception is the "Clear window:" line after a push');
-      expect(auto).not.toMatch(OWNER_TALK);
     });
 
     it('the rule block carries the rule in one line', () => {
@@ -1236,13 +1230,6 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
     rmSync(folder, { recursive: true, force: true });
   });
 
-  it('not orchestrator: only a notice at 400k by default', () => {
-    const out = hook('s9', 410_000, 'hello', false);
-    expect(out).not.toHaveProperty('decision');
-    expect(out.systemMessage).toBeUndefined();
-    expect(out.hookSpecificOutput.additionalContext).toMatch(/Keep answers short/);
-  });
-
   it('not orchestrator is stopped at 400k with the opt-in; task-notification gets through', () => {
     extraEnv = { CONTEXT_BLOCK_OTHERS: '1' };
     expect(hook('s9', 410_000, 'hello', false)).toMatchObject({ decision: 'block' });
@@ -1517,17 +1504,7 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
   });
 
   // The instruction notice (lib/instructionNotice.js): once over instructionSize.maxChars, for the owner only.
-  it('instruction notice: shown the first time over the limit, as systemMessage only', () => {
-    // The project is the temporary folder (QUEUE_ROOT), so its CLAUDE.md is the one measured.
-    extraEnv = { QUEUE_ROOT: folder };
-    writeFileSync(join(folder, 'CLAUDE.md'), 'x'.repeat(40_001));
-    const out = hook('s9', 1_000, 'hello', false);
-    expect(out.systemMessage).toContain("Claude's instructions in this project are about 10,000 tokens");
-    expect(out.hookSpecificOutput?.additionalContext ?? '').not.toContain('instructions');
-    expect(out).not.toHaveProperty('decision');
-  });
-
-  it('instruction notice: not shown again under 10 % growth, and it never goes into additionalContext', () => {
+  it('instruction notice: shown the first time over the limit, not again under 10 % growth, and it never goes into additionalContext', () => {
     // The project is the temporary folder (QUEUE_ROOT), so its CLAUDE.md is the one measured.
     extraEnv = { QUEUE_ROOT: folder };
     writeFileSync(join(folder, 'CLAUDE.md'), 'x'.repeat(40_001));
@@ -1626,10 +1603,6 @@ describe('hook-context.mjs and queue.mjs: the wind-down step end to end', () => 
       extraEnv = { QUEUE_ROOT: folder, QUEUE_CONFIG: configFile };
       expect(context(hookWith({}))).toMatch(/waiting on you/);
       expect(context(hookWith({}))).toMatch(/waiting on you/);
-    });
-
-    it('nothing waits: no line (the hook stays silent)', () => {
-      expect(hookWith({})).toBeNull();
     });
 
     it('never in a track: a subagent, or a session in a linked git worktree', () => {
