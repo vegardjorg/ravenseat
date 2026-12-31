@@ -81,7 +81,7 @@ export function sampleEnv(source) {
 
 /**
  * The one mask for every text of a plugin that the board sends (a note, a log row, why it is paused): the env values that any
- * installed plugin or any sample reads, and every secret by its name. With the name a log row was written under (`hook`), a
+ * installed plugin or any sample reads (also one that no longer ships), and every secret by its name. With the name a log row was written under (`hook`), a
  * row of a plugin that is gone or cannot be read hides every env value: nothing says any more which ones it read. A hook set
  * up by hand (`hooks`, the configuration's) never named any, so its rows stay as they are. A row from before an installed
  * plugin's manifest was last written (`time`, the row's) hides every env value too: the manifest may have named others then.
@@ -89,7 +89,7 @@ export function sampleEnv(source) {
  */
 function logMask({ root, env, hooks = {}, sampleDir = HC.SAMPLE_DIR }) {
   const { plugins } = HC.installedPlugins({ root, env });
-  const names = plugins.flatMap((p) => p.env.map((e) => e.name));
+  const names = [...plugins, ...HC.RETIRED].flatMap((p) => p.env.map((e) => e.name));
   const mask = PC.masker([...names, ...HC.SAMPLES.flatMap((s) => sampleEnv(readText(path.join(sampleDir, s.file))))], env);
   const byHand = Object.values(isObject(hooks) ? hooks : {}).flat().filter((e) => isObject(e) && Array.isArray(e.cmd) && e.cmd.length && e.plugin === undefined);
   const known = new Set([...HC.SAMPLES.map((s) => loggedName(s.name)), ...byHand.map((e) => UH.hookName(e.cmd.map(String)))]);

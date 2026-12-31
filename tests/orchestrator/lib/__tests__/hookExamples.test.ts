@@ -1,6 +1,6 @@
 // =============================================================
 // hookExamples.test.ts: sample user hooks in plugin/docs/queue/hooks-examples/: the notify samples (ECO-5, PLUGIN-FIX-2)
-// ntfy-owner-needed.mjs (owner.needed), slack-queue-idle.mjs and notify-discord.mjs (both owner.needed and queue.idle), and
+// slack-queue-idle.mjs and notify-discord.mjs (both owner.needed and queue.idle), and
 // what PLUG-SMALL-1 added to the local ones: never a Prisma client in a node_modules that another worktree uses.
 //
 // Locks: (1) each sample reads a ravenseat.hook.v1 payload from stdin and builds ONE short request with counts only:
@@ -17,7 +17,6 @@ import { Readable } from 'node:stream';
 
 const EX = '../../../../plugin/docs/queue/hooks-examples';
 
-const SECRET_TOPIC = 'fake-topic-abc123';
 const SECRET_SLACK = 'https://hooks.slack.com/services/fake-T000/fake-B000/fake-secret';
 const payload = (event: string, waitingOnOwner = 2) => ({
   schema: 'ravenseat.hook.v1',
@@ -42,10 +41,9 @@ async function run(mod: { main: (o: object) => Promise<number> }, input: string,
   const code = await mod.main({ input, env, send, out: (l: string) => out.push(l) });
   return { code, out };
 }
-const LEAKS = [/A-1/, /Add login/, /login\.js/, /secret-project/, /fake-topic/, /fake-secret/, /hooks\.slack\.com/];
+const LEAKS = [/A-1/, /Add login/, /login\.js/, /secret-project/, /fake-secret/, /hooks\.slack\.com/];
 
 const SAMPLES = [
-  { file: 'ntfy-owner-needed.mjs', event: 'owner.needed', env: { NTFY_TOPIC: SECRET_TOPIC }, envName: 'NTFY_TOPIC' },
   { file: 'slack-queue-idle.mjs', event: 'queue.idle', env: { SLACK_WEBHOOK_URL: SECRET_SLACK }, envName: 'SLACK_WEBHOOK_URL' },
   { file: 'notify-discord.mjs', event: 'owner.needed', env: { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake-secret' }, envName: 'DISCORD_WEBHOOK_URL' },
 ];
@@ -155,7 +153,7 @@ describe.each(SAMPLES)('$file', ({ file, event, env, envName }) => {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { sampleFor } = require('../../../../plugin/scripts/orchestrator/lib/hookCatalog.js');
     const { events } = sampleFor(file.replace('.mjs', ''));
-    expect(events).toHaveLength(file.startsWith('ntfy') ? 1 : 2);
+    expect(events).toHaveLength(2);
     for (const ev of events) expect((await against([{ status: 200 }], ev)).note).toMatch(/ sent$/);
   });
 });
@@ -340,16 +338,6 @@ describe('bootstrap-codegen (PLUG-SMALL-1)', () => {
 });
 
 describe('the sample specifics', () => {
-  it('ntfy: a topic name goes to ntfy.sh, an https URL or a local http server is taken as is', async () => {
-    const N = await import(`${EX}/ntfy-owner-needed.mjs`);
-    expect(N.requestFor(payload('owner.needed'), { NTFY_TOPIC: SECRET_TOPIC }).url).toBe(`https://ntfy.sh/${SECRET_TOPIC}`);
-    expect(N.topicUrl('https://ntfy.example.org/fake-t')).toBe('https://ntfy.example.org/fake-t');
-    expect(N.topicUrl('http://localhost:8080/fake-t')).toBe('http://localhost:8080/fake-t');
-    expect(N.topicUrl('bad topic/../x')).toBeNull();
-    expect(N.messageFor({ counts: { waitingOnOwner: 1 } })).toBe('Ravenseat: 1 question waits on you');
-    expect(N.messageFor({ counts: { waitingOnOwner: 'A-1 secret' } })).toBe('Ravenseat: the queue needs you');
-  });
-
   // FIX-REVIEW-1812C-1: run() says it never throws; a payload with an odd type killed the hook with no output.
   it('auto-approve-rules: a projectRoot or class of the wrong type is a note and no approval, never a throw', async () => {
     const A = await import(`${EX}/auto-approve-rules.mjs`);

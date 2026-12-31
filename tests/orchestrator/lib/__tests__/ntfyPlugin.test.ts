@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pluginsList } from '../../../../plugin/scripts/orchestrator/queue-board/api/hooks.mjs';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -462,41 +463,49 @@ describe('the failure paths', () => {
   });
 });
 
-describe('acceptance 4: ntfy-owner-needed beside it, and the file of the plugin', () => {
-  it('ntfy-owner-needed is turned on, sends and stays on as before when ntfy is on too', async () => {
+describe('the retired sample ntfy-owner-needed, and the file of the plugin', () => {
+  it('is not in the catalog; a copy in use goes on, is listed with ntfy as the way on, and can be turned off', () => {
     const p = setup();
+    const name = 'ntfy-owner-needed';
+    const way = `${name} no longer ships with Ravenseat: ntfy does the same and more. Turn that on with: ravenseat plugins enable ntfy. A copy of ${name} that is on goes on working until you turn it off with: ravenseat plugins disable ${name}`;
+    expect([...HC.SAMPLES, ...HC.folderSamples()].map((s: Any) => s.name)).not.toContain(name);
+    expect(HC.catalogLines().join('\n')).not.toContain(name);
+    expect(fs.existsSync(path.join(HC.SAMPLE_DIR, `${name}.mjs`))).toBe(false);
+
     const configFile = path.join(p.root, 'queue.config.json');
-    fs.writeFileSync(configFile, '{}\n');
-    for (const name of ['ntfy-owner-needed', 'ntfy']) expect(HC.enableSample(name, { root: p.root, configFile, env: p.env }).code).toBe(0);
-    const { hooks } = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-    expect(hooks['owner.needed'].map((e: Any) => e.cmd[1])).toEqual(['.ravenseat/hooks/ntfy-owner-needed.mjs', '.ravenseat/hooks/ntfy/index.mjs']);
-    const { main } = await import('../../../../plugin/docs/queue/hooks-examples/ntfy-owner-needed.mjs');
-    const out: string[] = [];
-    await main({ input: JSON.stringify(needed(1)), env: p.env, send: p.send, out: (l: string) => out.push(l) });
-    await p.run(needed(1));
-    expect(p.sent).toEqual(Array(2).fill('Ravenseat: 1 question waits on you'));
-    expect(out).toEqual(['{"note":"ntfy-owner-needed: ping sent"}']);
+    const copy = path.join(p.root, '.ravenseat', 'hooks', `${name}.mjs`);
+    const text = `${JSON.stringify({ hooks: { 'owner.needed': [{ cmd: ['node', `.ravenseat/hooks/${name}.mjs`], required: false }] } }, null, 2)}\n`;
+    fs.writeFileSync(configFile, text);
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, `// ${name} 1.0.0: my copy\n`);
+    const cfg = () => JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    const o = { root: p.root, configFile, env: p.env };
+
+    const ran: Any[] = [];
+    const run = (x: Any) => (ran.push(x), { ok: true, exit: 0, stdout: '', tail: [] });
+    expect(UH.runAll('owner.needed', needed(1), { hooks: UH.readHooks(cfg()).hooks, root: p.root, run }).map((r: Any) => [r.hook, r.ok])).toEqual([[`${name}.mjs`, true]]);
+    expect(ran).toHaveLength(1);
+
+    const { installed } = pluginsList({ ...o, folder: p.root });
+    expect(installed.map((x: Any) => [x.name, x.on])).toEqual([[name, ['owner.needed']]]);
+    expect(installed[0].notices.filter((l: string) => l.includes('ntfy'))).toEqual([way]);
+    expect(HC.enableSample(name, o)).toEqual({ code: 1, lines: [way] });
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(text);
+
+    expect(HC.enableSample('ntfy', o).code).toBe(0);
+    expect(HC.disableSample(name, o).code).toBe(0);
+    expect(cfg().hooks['owner.needed'].map((e: Any) => e.cmd[1])).toEqual(['.ravenseat/hooks/ntfy/index.mjs']);
+    expect(fs.existsSync(copy)).toBe(true);
   });
 
-  it('ntfy-owner-needed sends nothing to an address without a topic, and says why in one line', async () => {
-    const { main } = await import('../../../../plugin/docs/queue/hooks-examples/ntfy-owner-needed.mjs');
-    for (const url of ['https://ntfy.sh/', 'https://ntfy.sh', 'https://ntfy.sh/?auth=fake-auth', 'https://ntfy.sh//']) {
-      const calls: string[] = [];
-      const out: string[] = [];
-      const send = async (u: string) => (calls.push(u), { ok: true, status: 200 });
-      expect(await main({ input: JSON.stringify(needed(1)), env: { NTFY_TOPIC: url }, send: send as Any, out: (l: string) => out.push(l) })).toBe(0);
-      expect(calls, url).toEqual([]);
-      expect(out, url).toEqual(['{"note":"ntfy-owner-needed: NTFY_TOPIC is not a topic name or an https URL, nothing sent"}']);
-    }
-  });
-
-  it('asks for no power, ships as a folder, and takes the same topics as the sample', async () => {
+  it('asks for no power, ships as a folder, and takes a topic name, an https URL, or http only on this machine', async () => {
     const { plugin, error } = PM.checkManifest(manifest);
     expect(error).toBeNull();
     expect(plugin).toMatchObject({ name: 'ntfy', wants: [], unknownNeeds: [], laterEvents: [], canBlock: false });
     expect(plugin.env.map((e: Any) => [e.name, e.required])).toEqual([['NTFY_TOPIC', true], ['NTFY_QUESTION_TEXT', false]]);
     expect(HC.folderSamples().map((s: Any) => s.name)).toContain('ntfy');
-    const old = await import('../../../../plugin/docs/queue/hooks-examples/ntfy-owner-needed.mjs');
-    for (const v of [TOPIC, 'https://ntfy.example.org/fake-t', 'http://localhost:80/t', 'https://ntfy.sh/', 'http://example.org/t', 'https://a:b@example.org/t', 'a b', '']) expect(N.topicUrl(v), v).toBe(old.topicUrl(v));
+    expect(N.topicUrl(TOPIC)).toBe(`https://ntfy.sh/${TOPIC}`);
+    for (const v of ['https://ntfy.example.org/fake-t', 'http://localhost:8080/t']) expect(N.topicUrl(v), v).toBe(v);
+    for (const v of ['http://example.org/t', 'https://a:b@example.org/t', 'a b', '']) expect(N.topicUrl(v), v).toBeNull();
   });
 });
