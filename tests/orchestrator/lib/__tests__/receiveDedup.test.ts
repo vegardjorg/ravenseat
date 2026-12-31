@@ -145,6 +145,9 @@ describe('LOG-10: --rerun-gates reuses no earlier result and defers nothing', ()
     expect(again.code, again.out).toBe(0);
     expect(again.out).toMatch(/not run again/);
     expect(g.runs()).toBe(1);
+    // The same commit and round: the summary says the reviewers were printed before, above their start lines.
+    expect(first.out).not.toContain('ALREADY PRINTED');
+    expect(again.out.slice(again.out.indexOf('SUMMARY A'))).toMatch(/^ALREADY PRINTED A: .* \d+ min ago[^]*^Start these in the SAME turn/m);
     const rerun = p.run('receive', 'A', '--rerun-gates');
     expect(rerun.code, rerun.out).toBe(0);
     expect(rerun.out).toMatch(/--rerun-gates: A's quick gates run anew/);
@@ -178,6 +181,24 @@ describe('LOG-10: --rerun-gates reuses no earlier result and defers nothing', ()
     expect(r.code, r.out).toBe(0);
     expect(r.out).toMatch(/GATE TIMEOUT: A's quick gates stopped/);
     expect(r.out).toMatch(/NO NEW GATE RESULT: --rerun-gates asked for a fresh run of A's quick gates, but the run stopped at its time budget/);
+  }, 240_000);
+});
+
+describe('a second chat window: the commands say what the first one did', () => {
+  it('fill --ids on a running task says its start line was printed before; a second, different answer shows the first and replaces it', () => {
+    const { p } = setup(false, {}, { waiting_on: ['Q-1'] });
+    const fill = p.run('fill', '--ids', 'A');
+    expect(fill.code, fill.out).toBe(0);
+    expect(fill.out).toMatch(/^ALREADY RUNNING A: its start line was printed \d+ min ago[^]*^Start these in the SAME turn/m);
+
+    const answer = (text: string) => p.run('resolve', 'Q-1', '--answer', text);
+    const answers = () => (p.taskOf('A') as { bonus: { text: string }[] }).bonus.map((b) => b.text);
+    expect(answer('one').out).not.toContain('ALREADY ANSWERED');
+    expect(answer('one').out).not.toContain('ALREADY ANSWERED');
+    const other = answer('two');
+    expect(other.code, other.out).toBe(0);
+    expect(other.out).toMatch(/^ALREADY ANSWERED: Q-1 had another answer, .*: "one"\./m);
+    expect(answers()).toEqual([expect.stringMatching(/^OWNER_ANSWER Q-1 \([\d-]+\): two$/)]);
   }, 240_000);
 });
 

@@ -86,6 +86,7 @@ All notable changes to Ravenseat (called `cq` up to 0.8.23, and claude-code-queu
 - The optional Documents, Legal and Launch pages in Plans, `plan doc` and their settings are gone; what you saved stays in `plans.json`, and an old config still loads.
 - The `linear` and `jira` plugins can now also make an issue for each new task, off until you set `LINEAR_CREATE=on` or `JIRA_CREATE=on`. The `linear-sync` and `jira-sync` samples no longer ship: a copy you have turned on goes on working, and the plugins use the links it stored once you turn it off
 - Tracks and reviewers read shorter instructions, with each rule said once and one route for a file a track does not own.
+- With several chat windows open, an extra one says what it can do, a chat that takes over the queue names the one it took it from, a second answer to a question shows the first and replaces it in the mission, and reviewers or agents printed before are named as such.
 
 ### Hardened
 - When tasks are delivered as pull requests, a possible secret goes to GitHub only on your own fresh answer in the chat, also with the permission groups off, and a "yes" or "ja" to "is it a false alarm?" is enough ("ok" is not).

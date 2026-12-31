@@ -46,8 +46,10 @@ Run these in parallel where possible:
    uncommitted files in the main tree, and collisions with owned files).
 3. Read the section "The loop" in `${CLAUDE_PLUGIN_ROOT}/skills/parallel-wave/SKILL.md`. It is the protocol you follow.
 4. **Is the previous orchestrator alive?** Fresh marker and queue changed less than 15 min ago: maybe alive, or closed
-   just now (the marker cannot tell). Fresh but no change for a long time: it may have hung or been closed. Two orchestrators at the same time give double starts and
-   double merges. If unclear, say so and recommend that the owner stops the old one first.
+   just now (the marker cannot tell). Fresh but no change for a long time: it may have hung or been closed. The queue's lock
+   keeps two orchestrators from starting or merging a task twice. What goes wrong is quieter: a message is shown in the
+   wrong chat, one question gets two answers, and reviewers are paid for twice. If unclear, say so and recommend that the
+   owner stops the old one first.
 5. **Tracks that run or have delivered to another session (adoption):** tracks live on when the session changes; only
    the `<task-notification>` goes to the session that started them. The new session adopts them like this:
    - `queue-takeover.mjs` classifies DELIVERED safely when `<scratchpad>/<id>/track-result.md` (or `<id>-r<N>/`) has the
@@ -155,8 +157,8 @@ Follow `parallel-wave` ("The loop") unchanged. Specific to taking over:
   the owner to compact now. Delivered tracks always get through.
 - **Emergency rotation:** only when the session has hung or is broken: ask the owner for a new `/ravenseat:queue` in a new
   window. The rotation no longer needs a quiet window: the new session adopts the running tracks (step 5 of the
-  takeover: pulse reports the deliveries, `ravenseat resume` makes the fix rounds). Stop the old session first, so two
-  orchestrators do not receive and merge the same track. The usual path for a long session is still compaction.
+  takeover: pulse reports the deliveries, `ravenseat resume` makes the fix rounds). Stop the old session first, so no
+  message is shown in the wrong chat and no reviewer is paid for twice. The usual path for a long session is still compaction.
 
 ## Follow-up entries
 

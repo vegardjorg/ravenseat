@@ -1394,7 +1394,19 @@ export async function cmdFill() {
   if (ids.length) printFreeSlots(); // PARALLEL-LOCK-1: --ids starts only the named tasks
   // Launch externally via tracks.launch when configured; print in-chat agent lines for remaining descriptors + triage.
   const { unlaunched } = launchDescriptors(descriptors, { scratch, reason: 'fill', rollbackOnFail: true });
+  for (const v of selected.filter((x) => !x.new)) console.log(alreadyRunningLine(queue.tasks.find((x) => x.id === v.id)));
   for (const l of fillStartLines(unlaunched, triageOut.agents)) console.log(l);
+}
+
+/**
+ * What fill --ids says above the start lines for a task that was already running: when it was last started (its start, or
+ * its newest round), so its agent is looked for before a second one is paid for.
+ */
+export function alreadyRunningLine(o, now = Date.now()) {
+  const times = [o.started, ...(Array.isArray(o.resumed) ? o.resumed : []).map((r) => r?.time)].map((t) => Date.parse(t ?? '')); // node-safety-ok: checked with Number.isFinite on the next line
+  const known = times.filter(Number.isFinite);
+  const when = known.length ? `${L.ageText(Math.max(0, now - Math.max(...known)))} ago` : 'before';
+  return `ALREADY RUNNING ${o.id}: its start line was printed ${when}, maybe in another chat. Look for its agent first, and start one only if none runs.`;
 }
 
 /**

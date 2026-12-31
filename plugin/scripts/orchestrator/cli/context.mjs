@@ -322,13 +322,27 @@ const sayOnStderr = (line) => console.error(line);
 const refusalSaidTo = new WeakSet(); // the refusal line below, once per command to each `say`
 const pushWarningSaidTo = new WeakSet(); // the same for the push stop's warning
 /**
+ * The one line for a chat that takes the live marker from another chat, else null. Chats are told apart by the marker's
+ * session name: one that gives no name goes on under the recorded name, so nothing is said for it.
+ * @param {object|null} previous the marker before  @param {{ session: string }} m the marker now
+ */
+export function markTakenLine(previous, m, now = Date.now()) {
+  const was = L.orchestratorStatus(previous, now);
+  if (!was.active || !was.session || was.session === m.session) return null;
+  return (
+    `NOTE: another chat, ${JSON.stringify(was.session)}, ran the queue ${L.ageText(Math.max(0, was.age_ms))} ago; this chat (${JSON.stringify(m.session)}) has it now. ` +
+    'If that chat is still open, let only one of them run the queue: a message can be shown in the wrong one.'
+  );
+}
+/**
  * Updates the cursor (session name: --session, otherwise QUEUE_SESSION, otherwise the previous). An error never stops the
  * queue. HN-1 (owner 18.12): it also records the host client (`host`: --host, otherwise RAVENSEAT_HOST, otherwise the
  * previous while the same session keeps the cursor, otherwise the client above the command or the default; lib/clients/index.js cursorHost), which
  * currentHost() reads. A client that cannot host, or a claim to be Claude Code from under another client (HOST-ID-1), is
  * refused: the cursor is not written (null). With `strict` the error is thrown, so `orchestrator pulse` stops on it; any
  * other command says it in one line on stderr (its --json answer stays clean) and goes on with the recorded host.
- * `above`: the lookup of the programs above this command (default: the machine's process list; tests). `say`: takes that line.
+ * `above`: the lookup of the programs above this command (default: the machine's process list; tests). `say`: takes that
+ * line, and the one for a marker taken from another chat (markTakenLine).
  */
 export function pulseCursor(event, { strict = false, above = null, say = sayOnStderr } = {}) {
   if (process.env.QUEUE_TICK === 'run-once') return null; // STALL-1: a run --once tick's steps are not the orchestrator's pulse
@@ -351,6 +365,9 @@ export function pulseCursor(event, { strict = false, above = null, say = sayOnSt
   } catch {
     return null;
   }
+  // On stderr, so a --json answer stays clean. The marker now has this chat's name, so its next command says nothing.
+  const taken = markTakenLine(previous, m);
+  if (taken) say(taken);
   // HOST-PUSH-1: any command that records another client puts git's push stop in place, and one that records Claude Code
   // after it takes it away (lib/agentPushBlock.js). `orchestrator pulse` (strict) does it itself and prints the warning. Also
   // with no host recorded before, as after "orchestrator stop": a marker left then would name the wrong last host.

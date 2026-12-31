@@ -165,6 +165,39 @@ const CHAT = () => require('./lib/pluginInbox.js');
  */
 export const quotedOwnerLine = (typed = process.argv.slice(2)) => require('./lib/approvalAsk.js').ownerSaidSplit(typed).said;
 
+const oneLine = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * The line for a question that already had another answer, or null: no answer before, or the same one again.
+ * @param {object|null} earlier the resolution before this call  @param {string} answer the one stored now
+ */
+export function answeredBeforeLine(id, earlier, answer, now = Date.now()) {
+  if (earlier?.answer == null || oneLine(earlier.answer) === oneLine(answer)) return null;
+  const at = Date.parse(earlier.time ?? '');
+  const when = Number.isFinite(at) ? ` ${L.ageText(Math.max(0, now - at))} ago` : '';
+  return (
+    `ALREADY ANSWERED: ${id} had another answer, by ${earlier.by ?? '?'}${when}: ${JSON.stringify(oneLine(earlier.answer))}. ` +
+    `The new answer replaces it; if the first one was right, run ${CLI} resolve ${id} again with it.`
+  );
+}
+
+/**
+ * Leaves only the newest answer to `id` in each mission that has it: the older OWNER_ANSWER and HOOK_ANSWER bonus lines go,
+ * and the newest takes the first one's place, since a track answers its bonus lines by place (receiveClaims.js). A task
+ * without the new answer keeps what it has, so no mission is left with none. Changes the queue.
+ */
+export function keepNewestAnswer(queue, id, answer) {
+  const about = (b) => ['OWNER_ANSWER', 'HOOK_ANSWER'].some((w) => String(b?.text ?? '').startsWith(`${w} ${id} (`));
+  const isNew = (b) => oneLine(b.text.slice(b.text.indexOf('): ') + 3)) === oneLine(answer);
+  for (const o of queue?.tasks ?? []) {
+    if (!Array.isArray(o.bonus) || ['done', 'cancelled', 'external'].includes(o.status)) continue;
+    const mine = o.bonus.filter(about);
+    const newest = mine.filter(isNew);
+    if (!newest.length || newest.length === mine.length) continue;
+    o.bonus = o.bonus.flatMap((b) => (b === mine[0] ? newest : about(b) ? [] : [b]));
+  }
+}
+
 /** `ravenseat resolve` (the usage is at the top of queue.mjs). */
 export function cmdResolve() {
   helpExit('resolve');
@@ -210,7 +243,8 @@ export function cmdResolve() {
     // on the question under this lock, so the grant is applied below and the park rules (autoUnblock) read it too.
     const grantStop = grantPrecheck(queue, sp, choice, before);
     if (grantStop) die(grantStop);
-    const answeredAt = Object.fromEntries(sp.map((id) => [id, queue.resolutions?.[id]?.time ?? null]));
+    const earlier = new Map(sp.map((id) => [id, queue.resolutions?.[id] ?? null]));
+    const answeredAt = Object.fromEntries(sp.map((id) => [id, earlier.get(id)?.time ?? null]));
     const s = L.resolve(queue, sp, { answer, choice, by: val('--by') ?? null, early: a.includes('--early'), now });
     if (s.error.length) die(`Nothing resolved:\n  ${s.error.join('\n  ')}`);
     const AU = require('./lib/autoUnblock.js');
@@ -247,6 +281,8 @@ export function cmdResolve() {
     // The answer (with a choice: the choice's text and the note) is written into the mission of every task that waits
     // on the question (idempotent).
     const added = L.ownerAnswerBonus(queue, sp, s.answer, now, { by: val('--by') ?? null });
+    if (s.answer != null) for (const id of earlier.keys()) keepNewestAnswer(queue, id, s.answer);
+    const replaced = s.answer == null ? [] : [...earlier].map(([id, was]) => answeredBeforeLine(id, was, s.answer)).filter(Boolean);
     // An answer to an intake triage question (lib/queueTriage.js): close, keep or rewrite, as the owner chose.
     const triage = s.answer == null ? [] : sp.map((q) => T.ownerChoice(queue, q, s.answer, { by: val('--by') ?? null, now })).filter(Boolean);
     // An answer to a checkpoint (lib/checkpoint.js): Continue lets the rest start, Adjust and Stop park it.
@@ -257,7 +293,7 @@ export function cmdResolve() {
     // without an answer (a condition marked met) is no decision. The rows are written after the save, below.
     const rows = s.answer == null ? [] : decisionRowsFor(queue, sp, { answer, choice, now });
     const scratch = Object.fromEntries(grants.map((g) => [g.id, queue.tasks.find((o) => o.id === g.id)?.scratchpad ?? null]));
-    return { stored: s.answer, added, triage, checkpoint, scope, rows, action, grants, scratch, unblocked: s.unblocked ?? [] };
+    return { stored: s.answer, added, replaced, triage, checkpoint, scope, rows, action, grants, scratch, unblocked: s.unblocked ?? [] };
   });
   for (const g of r.grants ?? []) console.log(require('./lib/autoUnblock.js').grantAnswerLine(g, { cli: CLI }));
   for (const g of (r.grants ?? []).filter((x) => x.approved)) grantResume(g.id, r.scratch?.[g.id] ?? null);
@@ -268,6 +304,7 @@ export function cmdResolve() {
     if (r.action.added?.length) logTime(r.action.task, 'files-added', QACT.resultLine(sp[0], r.action.result));
   }
   const added = r.added;
+  for (const l of r.replaced) console.log(l);
   console.log(
     `Resolved: ${sp.join(', ')}${choice != null ? ` (choice: ${r.stored})` : answer != null ? ' (with answer)' : ''}`,
   );
