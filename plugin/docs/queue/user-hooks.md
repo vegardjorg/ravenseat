@@ -99,7 +99,7 @@ and changes, and what its test does, is in [Before you turn one on](plugins.md#b
 
 A check on `before.merge` answers a note by default, so the merge goes on. `enable diff-hygiene --block` writes `--block` into
 the command, and the sample then answers a block that stops the merge. The catalog says which samples take `--block`.
-`playwright-check` and `page-shots` get `"timeoutSec": 600` in their entries, since a test run or a set of pictures takes longer than 30 s. `bootstrap-codegen` runs tools through `npx --no` (no download) and gets 300. An entry you already have keeps its own time limit.
+`playwright-check` and `page-shots` get `"timeoutSec": 600` in their entries, since a test run or a set of pictures takes longer than 30 s. `bootstrap-codegen` runs tools with the project's package manager (npm: `npx --no`), downloads nothing and gets 300. An entry you already have keeps its own time limit.
 
 `enable` names a required environment variable that is not set, never the value of one. When your copy is older than the sample that ships
 now, `enable` and the list from `ravenseat plugins` say so in one line. To update it, rename your copy, run `enable` again (with `--block` if you use it),
