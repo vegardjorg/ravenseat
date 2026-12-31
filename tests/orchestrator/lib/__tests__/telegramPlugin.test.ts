@@ -2,16 +2,13 @@
 // telegramPlugin.test.ts: the shipped plugin folder hooks-examples/telegram (PLUGIN-TELEGRAM-1): owner questions in a private
 // Telegram chat, answered with a tap or a reply.
 //
-// The whole way is run in memory: the real background reader (lib/pluginPump.js) with the test's clock, the real inbox
-// (lib/pluginInbox.js), the real comparison of the queue, the plugin's own run(), and a fake Telegram. The queue commands are
-// recorded and done on a queue in memory. The one run with real processes and a server is in queueAnswer.test.ts.
-// No request leaves this machine.
+// The whole way is run in memory (chatPluginProject.ts) with a fake Telegram. The one run with real processes and a server is in
+// queueAnswer.test.ts. No request leaves this machine.
 // =============================================================
-import { afterAll, describe, expect, it } from 'vitest';
-import crypto from 'node:crypto';
+import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { chatProject, idleEvent, memoryFiles, MIN, newsCases, START } from './chatPluginProject';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LIB = '../../../../plugin/scripts/orchestrator/lib';
@@ -19,18 +16,10 @@ const PP = require(`${LIB}/pluginPump.js`);
 const IB = require(`${LIB}/pluginInbox.js`);
 const PM = require(`${LIB}/pluginManifest.js`);
 const HC = require(`${LIB}/hookCatalog.js`);
-const UH = require(`${LIB}/userHooks.js`);
 const CF = require(`${LIB}/controlFiles.js`);
 const TG = await import('../../../../plugin/docs/queue/hooks-examples/telegram/index.mjs');
 
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
-const temps: string[] = [];
-afterAll(() => {
-  for (const d of temps) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-});
-
-const START = Date.parse('2026-12-24T10:00:00.000Z');
-const MIN = 60_000;
 const TOKEN = '123456:fake-telegram-token';
 const OWNER = 4711;
 const manifest = JSON.parse(fs.readFileSync(path.join(HC.SAMPLE_DIR, 'telegram', PM.MANIFEST_FILE), 'utf8'));
@@ -85,70 +74,9 @@ function fakeTelegram(clock: { now: number }) {
   return t;
 }
 
-/** A project with the plugin on, a queue in memory and a paired owner. */
-async function project({ paired = true, may = ['owner-answer'] as string[], tasks = [{ id: 'A-1', status: 'running', title: 'One' }] as Any[], log = [] as Any[] } = {}) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rs-telegram-')));
-  temps.push(root);
-  const folder = path.join(root, 'q');
-  fs.mkdirSync(folder);
-  fs.writeFileSync(path.join(folder, 'times.jsonl'), log.map((r) => `${JSON.stringify(r)}\n`).join(''));
-  const dir = path.join(root, '.ravenseat', 'hooks', 'telegram');
-  fs.cpSync(path.join(HC.SAMPLE_DIR, 'telegram'), dir, { recursive: true });
-  const entry = { plugin: 'telegram', cmd: ['node', '.ravenseat/hooks/telegram/index.mjs'], timeoutSec: 45, required: false, may };
-  const hooks = Object.fromEntries(manifest.events.map((e: string) => [e, [entry]]));
-  const p: Any = { root, folder, now: START, env: { TELEGRAM_BOT_TOKEN: TOKEN }, ran: [], outs: [], errs: [], batches: [], queue: { tasks, question: {}, resolved: [], resolutions: {} } };
-  const tg = fakeTelegram(p);
-  p.tg = tg;
-  /** The queue command of a message, done on the queue in memory. */
-  const command = (args: string[]) => {
-    p.ran.push(args);
-    const [word, id] = args;
-    const o = p.queue.tasks.find((x: Any) => x.id === id);
-    if (word === 'resolve') p.answer(id, args[2] === '--choice' ? p.queue.question[id].choices[Number(args[3]) - 1] : args[3].trim());
-    else if (word === 'approve') Object.assign(o, { status: 'waiting', approved_by: 'owner in chat' });
-    else if (word === 'pause') p.queue.drain = { by: 'owner' };
-    else if (word === 'resume') delete p.queue.drain;
-    else if (word === 'add') p.queue.tasks.push({ ...JSON.parse(args[3]), status: 'proposed' });
-    return { status: 0 };
-  };
-  p.ask = (id: string, more: Any = {}) => (p.queue.question[id] = { text: `The text of ${id}?`, choices: ['Blue', 'Red'], recommendation: 'Red', track: 'A-1', ...more });
-  p.answer = (id: string, answer: string) => {
-    p.queue.resolved.push(id);
-    p.queue.resolutions[id] = { answer, by: 'owner' };
-  };
-  const readQueue = () => ({ queue: structuredClone(p.queue), plans: null, mark: crypto.createHash('sha1').update(JSON.stringify(p.queue)).digest('hex') });
-  p.apply = (out: Any) => IB.apply({ name: 'telegram', plugin: 'telegram', may }, { list: out.inbox, cursor: out.cursor }, { root, folder, now: () => p.now, queueOf: () => p.queue, runOne: command, log: (r: Any) => UH.appendLog(folder, r) });
-  /** The plugin's run, as the reader starts it: with its answer taken by the inbox. */
-  p.run = async (batch: Any) => {
-    const r = await TG.run(batch, { env: p.env, dir, send: tg.send, now: () => p.now, sleep: async (ms: number) => void (p.now += ms) });
-    p.batches.push({ at: p.now, n: batch.events.length, code: r.code });
-    if (r.out) p.outs.push(r.out);
-    if (r.err) p.errs.push(r.err);
-    if (r.out) p.apply(r.out);
-    return { exit: r.code, timedOut: false, durationSec: 0, tail: r.err ? [r.err] : [], refused: null, stdout: '' };
-  };
-  p.makePump = () => PP.makePump({ root, folder, log: path.join(folder, 'times.jsonl'), hooks: () => hooks, now: () => p.now, readQueue, runOne: (_w: Any, batch: Any) => p.run(batch) });
-  p.pump = p.makePump();
-  /** Looks as the reader does, for `ms`. */
-  p.look = async (ms = 60_000) => {
-    for (const end = p.now + ms; p.now < end; ) {
-      p.now += PP.LOOK_MS;
-      expect(p.pump.tick()).toBeNull();
-      await p.pump.settle();
-    }
-  };
-  p.rows = () => (fs.existsSync(path.join(folder, UH.LOG_FILE)) ? fs.readFileSync(path.join(folder, UH.LOG_FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
-  p.stateFile = path.join(root, '.ravenseat', 'telegram', 'state.json');
-  p.state = () => JSON.parse(fs.readFileSync(p.stateFile, 'utf8'));
-  p.pair = async (from = OWNER) => {
-    const { code } = IB.pair(folder, 'telegram', { now: p.now });
-    tg.say(code, { from });
-    await p.look();
-  };
-  await p.look(4_000);
-  if (paired) await p.pair();
-  return p;
-}
+memoryFiles();
+const project = (o?: Any) =>
+  chatProject({ name: 'telegram', plugin: TG, service: (p) => (p.tg = fakeTelegram(p)), env: { TELEGRAM_BOT_TOKEN: TOKEN }, owner: OWNER, say: (p, code, from) => p.tg.say(code, { from }), hello: 4_000 }, o);
 const buttons = (m: Any) => m.buttons.map((b: Any) => b.text);
 
 describe('acceptance 1: a question gives one message, and a tap answers it once', () => {
@@ -650,128 +578,34 @@ describe('acceptance 7 and 8: no power but owner-answer, and no token anywhere',
 });
 
 describe('news: ready for review, a red merge or CI, and idle', () => {
-  const write = (p: Any, row: Any) => fs.appendFileSync(path.join(p.folder, 'times.jsonl'), `${JSON.stringify({ time: new Date(p.now).toISOString(), ...row })}\n`);
-  const set = (p: Any, id: string, status: string) => void (p.queue.tasks.find((x: Any) => x.id === id).status = status);
-  /** What came since the last call. */
-  const news = (p: Any) => {
-    const all = p.tg.shown().map((m: Any) => m.text);
-    const fresh = all.slice(p.told ?? 0);
-    p.told = all.length;
-    return fresh;
-  };
-  const go = (p: Any, batch: Any, env = p.env): Promise<Any> => TG.run(batch, { env, dir: path.join(p.root, '.ravenseat', 'hooks', 'telegram'), send: p.tg.send, now: () => p.now, sleep: async (ms: number) => void (p.now += ms) });
-  const idle = (n: number) => ({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: { waitingOnOwner: n } });
-  const many = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `A-${i + 1}`, status: 'running', title: `Task ${i + 1}` }));
-
-  it('each is one short line, and a start, a step or a finished review says nothing', async () => {
-    const p = await project({ tasks: [{ id: 'A-1', status: 'waiting', title: 'Fix\nthe login' }] });
-    news(p);
-    set(p, 'A-1', 'running');
-    await p.look();
-    expect(news(p)).toEqual([]);
-    set(p, 'A-1', 'review');
-    await p.look();
-    expect(news(p)).toEqual(['Ready for review: A-1 Fix the login']);
-    write(p, { event: 'merge-gate-red', task: 'A-1' });
-    await p.look();
-    expect(news(p)).toEqual(['Merge is red: A-1 Fix the login']);
-    write(p, { event: 'batch-culprit', task: 'A-1' });
-    await p.look();
-    expect(news(p)).toEqual(['Merge is red: A-1 Fix the login']);
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', runs: 3, red: 1, task: 'CI-1' });
-    await p.look();
-    expect(news(p)).toEqual(['CI is red. The task that fixes it: CI-1']);
-    for (const verdict of ['green', 'infra', 'none', 'timeout']) write(p, { event: 'ciWatch', sha: 'abd', verdict });
-    set(p, 'A-1', 'done');
-    await p.look();
-    expect(news(p)).toEqual([]);
-    expect(await go(p, idle(2))).toEqual({ code: 0, out: { note: 'telegram: message sent' } });
-    expect(await go(p, idle(0))).toMatchObject({ code: 0 });
-    expect(news(p)).toEqual(['Ravenseat: the queue is idle, nothing active or startable. 2 questions wait on you.', 'Ravenseat: the queue is idle, nothing active or startable.']);
-  });
-
-  it('several in one look are one message, and a restart or the same events again tell nothing twice', async () => {
-    const p = await project({ tasks: many(3) });
-    const batches: Any[] = [];
-    const { run } = p;
-    p.run = (b: Any) => (b.events.length && batches.push(b), run(b));
-    news(p);
-    for (const id of ['A-1', 'A-2']) set(p, id, 'review');
-    write(p, { event: 'merge-gate-red', task: 'A-3' });
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' });
-    await p.look();
-    const [text, ...more] = news(p);
-    expect(more).toEqual([]);
-    expect(text.split('\n').sort()).toEqual(['CI is red. The task that fixes it: CI-1', 'Merge is red: A-3', 'Ready for review: A-1 Task 1', 'Ready for review: A-2 Task 2']);
-    p.pump = p.makePump();
-    await p.look();
-    expect(batches.length).toBeGreaterThan(0);
-    for (const b of [...batches]) await run(b); // it was stopped before its position was saved
-    write(p, { event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }); // the same commit was watched again
-    await p.look();
-    expect(news(p)).toEqual([]);
-  });
-
-  it('after a long time without an answer it is one message with counts, without what is no longer true', async () => {
-    const p = await project({ tasks: many(9) });
-    news(p);
-    p.tg.fail = 'down';
-    for (let i = 1; i <= 9; i += 1) {
-      set(p, `A-${i}`, 'review');
-      await p.look();
-    }
-    write(p, { event: 'merge-gate-red', task: 'A-1' });
-    write(p, { event: 'merge-gate-red', task: 'A-2' });
-    set(p, 'A-9', 'running');
-    await p.look();
-    set(p, 'A-2', 'done');
-    await p.look();
-    p.tg.fail = null;
-    await p.look(10 * MIN);
-    expect(news(p)).toEqual(['News from the queue: 7 tasks are ready for review, 1 merge is red. See the board.']);
-  });
-
-  it('nothing is told of what happened before the plugin was on, or before you paired', async () => {
-    const time = new Date(START - MIN).toISOString();
-    const p = await project({ paired: false, tasks: [{ id: 'A-1', status: 'review', title: 'One' }, { id: 'A-2', status: 'running', title: 'Two' }], log: [{ time, event: 'merge-gate-red', task: 'A-1' }, { time, event: 'ciWatch', sha: 'abc', verdict: 'check', task: 'CI-1' }] });
-    set(p, 'A-2', 'review');
-    await p.look();
-    await p.pair();
-    await p.look();
-    expect(p.tg.shown().filter((m: Any) => /is red|Ready|News/.test(m.text))).toEqual([]);
-    set(p, 'A-2', 'running');
-    await p.look();
-    set(p, 'A-2', 'review');
-    await p.look();
-    expect(p.tg.find('Ready for review').map((m: Any) => m.text)).toEqual(['Ready for review: A-2 Two']);
-  });
+  const news = newsCases({ name: 'telegram', project, texts: (p) => p.tg.shown().map((m: Any) => m.text), title: ['Fix\nthe login', 'Fix the login'], proposes: false });
 
   it('a state file from the version before still counts: the chat is known and the news comes', async () => {
     const p = await project();
     news(p);
     const { told: _told, titles: _titles, ...old } = p.state();
     fs.writeFileSync(p.stateFile, JSON.stringify(old));
-    set(p, 'A-1', 'review');
+    p.set('A-1', 'review');
     await p.look();
     expect(news(p)).toEqual(['Ready for review: A-1 One']);
   });
 
   it('the idle message always ends well: not paired, no token, a wait and no answer are one note, and the state is not written', async () => {
     const p = await project({ paired: false });
-    expect((await go(p, idle(1))).out!.note).toMatch(/does not know your chat yet.*plugins pair telegram$/);
+    expect((await p.plugin(idleEvent(1))).out!.note).toMatch(/does not know your chat yet.*plugins pair telegram$/);
     await p.pair();
     const before = fs.readFileSync(p.stateFile, 'utf8');
     const n = p.tg.shown().length;
-    expect(await go(p, idle(1), {})).toEqual({ code: 0, out: { note: TG.LINES.noToken } });
+    expect(await p.plugin(idleEvent(1), { env: {} })).toEqual({ code: 0, out: { note: TG.LINES.noToken } });
     p.tg.fail = 'down';
-    expect(await go(p, idle(1))).toEqual({ code: 0, out: { note: TG.LINES.down } });
+    expect(await p.plugin(idleEvent(1))).toEqual({ code: 0, out: { note: TG.LINES.down } });
     p.tg.fail = { status: 429, body: { parameters: { retry_after: 90 } } };
-    expect((await go(p, idle(1))).out!.note).toBe('telegram: Telegram asks to wait 90 s, so the message that the queue is idle was not sent.');
+    expect((await p.plugin(idleEvent(1))).out!.note).toBe('telegram: Telegram asks to wait 90 s, so the message that the queue is idle was not sent.');
     p.tg.fail = null;
     expect(p.tg.shown()).toHaveLength(n);
     expect(fs.readFileSync(p.stateFile, 'utf8')).toBe(before);
     fs.writeFileSync(p.stateFile, JSON.stringify({ ...JSON.parse(before), notBefore: p.now + 5_000 }));
-    expect((await go(p, idle(1))).out!.note).toContain('asks to wait 5 s');
+    expect((await p.plugin(idleEvent(1))).out!.note).toContain('asks to wait 5 s');
     expect(p.tg.shown()).toHaveLength(n);
   });
 });
