@@ -304,7 +304,7 @@ function pluginPowerOf(words, { line = '', held = () => [] } = {}) {
   const given = valuesOf([sub, target, ...rest], '--may').flatMap((v) => v.split(',')).map((v) => v.trim().toLowerCase());
   const powers = new Set(given.filter((w) => ASKED_POWERS.includes(w)));
   // An unquoted variable can hold more than one word, so the line's own text is looked at too.
-  let unread = given.some(built) || ([name, sub, target].some(built) && /push-(?:override|force)|owner-answer|\bpair\b|--may\b[^;&|\n]{0,200}\ball\b/i.test(line));
+  let unread = given.some(built) || built(sub) || ([name, sub, target].some(built) && /push-(?:override|force)|owner-answer|\bpair\b|--may\b[^;&|\n]{0,200}\ball\b/i.test(line));
   // Its help pairs nobody (cli/hooks.mjs parseHooksArgs reads the same two words first).
   if (may(sub, ['pair']) && !built(sub) && ![target, ...rest].some((w) => w === '--help' || w === '-h')) powers.add('owner-answer');
   if (may(sub, ['add', 'update', 'enable'])) {
