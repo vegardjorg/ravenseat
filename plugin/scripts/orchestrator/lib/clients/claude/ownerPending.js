@@ -302,11 +302,11 @@ const ACK_RECEIPT_LINE =
   'OWNER RECEIPT: code has already confirmed to the owner that this message came in (a check mark and the time). Write ' +
   'no line saying it was received; just answer it.';
 
-/** The receipt the owner sees, the same in every language: a check mark and the local time (HH:MM). */
+/** The receipt the owner sees, the same in every language: a check mark, two words and the local time (HH:MM). */
 function receiptLine(now = Date.now()) {
   const d = new Date(now);
   const two = (n) => String(n).padStart(2, '0');
-  return `✓ ${two(d.getHours())}:${two(d.getMinutes())}`;
+  return `✓ Message received ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
 /**
@@ -319,6 +319,8 @@ function receiptLine(now = Date.now()) {
  * the last assistant row is a tool call. An idle session's message is dequeued at once, after a finished turn. An
  * owner enqueue row has no content; Claude Code's own rows (a notification, a hand-back, a cron prompt) carry theirs, so
  * a prompt that is word for word such a row is never the owner's, also when its CronCreate row has left the tail.
+ * Seen 31.12: in a turn, a `dequeue` row without text is the Poll tool taking one of Claude Code's own rows, so the oldest
+ * of those goes and the owner's message keeps waiting.
  */
 function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
   const isSystem = (text) => isSystemMessage(text) || isLoopRow(text) || isReplEvent(text);
@@ -348,6 +350,8 @@ function midTurnOwnerMessages(jsonlText, { prompt, now = Date.now() } = {}) {
         const system = typeof e.content === 'string';
         if (system && e.content.trim() === asked) return [];
         queued.push({ at: timeOf(e.timestamp, 0), text: system ? e.content : null, system });
+      } else if (e.operation === 'dequeue' && working && typeof e.content !== 'string' && queued.some((q) => q.system)) {
+        queued.splice(queued.findIndex((q) => q.system), 1);
       } else if (e.operation === 'dequeue' || e.operation === 'remove') takeQueued(queued, e.content, isSystem);
       else if (e.operation === 'popAll') dropOwner(() => true); // fetched back into the input field
     } else if (e.isSidechain) continue;
