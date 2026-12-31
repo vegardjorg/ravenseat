@@ -425,5 +425,5 @@
     });
   }
 
-  window.QueuePlanFilter = { controls, install, TRAY_BELOW, optionShown, quickFilters };
+  window.QueuePlanFilter = { controls, install, TRAY_BELOW };
 })();

@@ -136,7 +136,6 @@
     "lib/__tests__/queueNoAgent.test.ts": 2,
     "lib/__tests__/queueOrchestrator.test.ts": 4,
     "lib/__tests__/queuePlan.test.ts": 4,
-    "lib/__tests__/queuePlanDoc.test.ts": 1,
     "lib/__tests__/queuePlanMap.test.ts": 1,
     "lib/__tests__/queuePlanRead.test.ts": 1,
     "lib/__tests__/queuePlanWork.test.ts": 1,
