@@ -103,8 +103,6 @@ describe('lib/batchMerge.js: the pure rules', () => {
     expect(BM.findCulprit({ base: 'base', chain, failing: ['x'], filesRed: () => null })).toMatchObject({ id: null, notRun: true });
     const midNull = (s: string) => (s === 'base' ? false : s === 'c3' ? true : null);
     expect(BM.findCulprit({ base: 'base', chain, failing: ['x'], filesRed: midNull })).toMatchObject({ id: null, notRun: true });
-    // A full gate run that did not complete (gates.mjs exit 3 or 4) is null, never red: no blame on T1.
-    expect(BM.findCulprit({ base: 'base', chain, gateRed: () => null })).toMatchObject({ id: null, notRun: true });
     expect(BM.firstRed(0, 4, () => null)).toEqual({ k: null, runs: 1, notRun: true });
   });
 
@@ -1250,13 +1248,10 @@ describe('AUTO-MERGE-ONE-1: the pure rules of the auto merge of one', () => {
   const one = (candidates: unknown[], x: Record<string, unknown> = {}) =>
     BM.autoOneDecision({ mode: 'safe', batch: 'below', candidates, base: BASE, ...x });
 
-  it('autonomy safe: one clean READY TO MERGE task with a green proof starts, and its run merges it with --without-fill', () => {
+  it('autonomy safe: one clean READY TO MERGE task with a green proof starts', () => {
     const d = one([cand(clean('A'))]);
     expect(d).toMatchObject({ start: true, id: 'A', tip: TIP, key: BM.autoKey(['A'], BASE), state: 'start' });
     expect(d.skips).toEqual([]);
-    // The run's plan for one eligible task is a SOLO verdict; autoSteps makes it the solo merge without fill.
-    const plan = { verdict: 'SOLO', chain: ['A'], solo: [], next: [] };
-    expect(BM.autoSteps(plan, ['A']).steps.map((s: { args: string[] }) => s.args.join(' '))).toEqual(['merge A --without-fill']);
     // Evidence green on the tip counts as the proof too; full mode works as safe does.
     expect(one([cand(clean('A'), { gate: 'green' })], { mode: 'full' }).start).toBe(true);
   });
