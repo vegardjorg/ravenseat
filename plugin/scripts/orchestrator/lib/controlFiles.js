@@ -59,8 +59,8 @@ const MAX_FILES = 400;
 /** The folders in the scripts folder that are not code that runs. */
 const SCRIPTS_SKIP = new Set(['__tests__', 'node_modules']);
 /**
- * The link files the Linear and Jira samples write on every sync, directly in .ravenseat/hooks/: data, not a hook that
- * runs. Left out of the fingerprint only, by exact name; a queue agent's own write of one is still denied.
+ * The link files that copies of the older samples linear-sync and jira-sync write on every sync, directly in
+ * .ravenseat/hooks/, and that the plugins linear and jira read: data, not a hook that runs. Left out of the fingerprint only, by exact name; a queue agent's own write of one is still denied.
  */
 const SYNC_FILES = new Set(['linear-sync.json', 'linear-sync.json.lock', 'jira-sync.json', 'jira-sync.json.lock']);
 

@@ -174,36 +174,6 @@ const SAMPLES = Object.freeze(
       ],
     },
     {
-      name: 'linear-sync',
-      version: '1.3.0',
-      title: 'Linear issue per task',
-      category: 'issues',
-      event: 'task.added',
-      events: ['task.added', 'after.merge', 'after.push'],
-      file: 'linear-sync.mjs',
-      purpose: 'creates or links a Linear issue per task, moves it to done on merge and comments the pushed sha (key from LINEAR_API_KEY)',
-      blockable: false,
-      env: [need('LINEAR_API_KEY', 'a personal Linear API key'), maybe('LINEAR_TEAM_ID', 'the team, when the key sees more than one')],
-    },
-    {
-      name: 'jira-sync',
-      version: '1.3.0',
-      title: 'Jira issue per task',
-      category: 'issues',
-      event: 'task.added',
-      events: ['task.added', 'after.merge', 'after.push'],
-      file: 'jira-sync.mjs',
-      purpose: 'creates or links a Jira issue per task, moves it to done on merge and comments the pushed sha (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT)',
-      blockable: false,
-      env: [
-        need('JIRA_BASE_URL', 'the URL of your Jira Cloud site (https), or https://api.atlassian.com/ex/jira/<cloudId> for a token with scopes'),
-        need('JIRA_EMAIL', 'the email of the account the token belongs to'),
-        need('JIRA_API_TOKEN', 'a Jira API token (it lasts at most a year)'),
-        need('JIRA_PROJECT', 'the project key, such as ENG'),
-        maybe('JIRA_ISSUE_TYPE', 'the issue type (default Task)'),
-      ],
-    },
-    {
       name: 'playwright-check',
       version: '1.1.0', title: 'Playwright tests before the merge',
       category: 'checks',
@@ -239,7 +209,8 @@ const SAMPLES = Object.freeze(
 );
 
 /**
- * Samples that no longer ship, with the plugin that took over (`use`) and what that one takes beyond the old address (`setup`).
+ * Samples that no longer ship, with the plugin that took over (`use`) and what that one takes beyond the old address (`setup`),
+ * or the variable that makes it do what the sample did (`create`).
  * Not in the catalog, but still known by name: a copy in a project runs on, is listed and can be turned off.
  */
 const RETIRED = Object.freeze(
@@ -284,12 +255,52 @@ const RETIRED = Object.freeze(
       blockable: false,
       env: [need('DISCORD_WEBHOOK_URL', 'a Discord webhook URL (https)')],
     },
+    {
+      name: 'linear-sync',
+      use: 'linear',
+      create: 'LINEAR_CREATE',
+      version: '1.3.0',
+      title: 'Linear issue per task',
+      category: 'issues',
+      event: 'task.added',
+      events: ['task.added', 'after.merge', 'after.push'],
+      file: 'linear-sync.mjs',
+      purpose: 'creates or links a Linear issue per task, moves it to done on merge and comments the pushed sha (key from LINEAR_API_KEY)',
+      blockable: false,
+      env: [need('LINEAR_API_KEY', 'a personal Linear API key'), maybe('LINEAR_TEAM_ID', 'the team, when the key sees more than one')],
+    },
+    {
+      name: 'jira-sync',
+      use: 'jira',
+      create: 'JIRA_CREATE',
+      version: '1.3.0',
+      title: 'Jira issue per task',
+      category: 'issues',
+      event: 'task.added',
+      events: ['task.added', 'after.merge', 'after.push'],
+      file: 'jira-sync.mjs',
+      purpose: 'creates or links a Jira issue per task, moves it to done on merge and comments the pushed sha (JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, JIRA_PROJECT)',
+      blockable: false,
+      env: [
+        need('JIRA_BASE_URL', 'the URL of your Jira Cloud site (https), or https://api.atlassian.com/ex/jira/<cloudId> for a token with scopes'),
+        need('JIRA_EMAIL', 'the email of the account the token belongs to'),
+        need('JIRA_API_TOKEN', 'a Jira API token (it lasts at most a year)'),
+        need('JIRA_PROJECT', 'the project key, such as ENG'),
+        maybe('JIRA_ISSUE_TYPE', 'the issue type (default Task)'),
+      ],
+    },
   ].map(filledIn),
 );
 
+/** What the plugin that took over does. */
+const takesOver = (s) =>
+  s.create
+    ? `${s.use} makes the issues too when ${s.create}=on is set where the queue runs, and uses the links ${s.name} stored. It comments the merge, but not the push. While ${s.name} is on, ${s.use} makes none.`
+    : `${s.use} does the same and more.`;
+
 /** The line about a retired sample: what to use instead, what that takes, and that a copy goes on. */
 const retiredLine = (s) =>
-  `${s.name} no longer ships with Ravenseat: ${s.use} does the same and more.${s.setup ? ` It needs more setup than a webhook address: ${s.setup}.` : ''} Turn that on with: ravenseat plugins enable ${s.use}. A copy of ${s.name} that is on goes on working until you turn it off with: ravenseat plugins disable ${s.name}`;
+  `${s.name} no longer ships with Ravenseat: ${takesOver(s)}${s.setup ? ` It needs more setup than a webhook address: ${s.setup}.` : ''} Turn that on with: ravenseat plugins enable ${s.use}. A copy of ${s.name} that is on goes on working until you turn it off with: ravenseat plugins disable ${s.name}`;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 

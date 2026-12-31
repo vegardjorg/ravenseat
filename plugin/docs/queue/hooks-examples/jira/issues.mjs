@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { NAME, Quiet, REQUEST_MS, addressOf, categoryOf, configFrom, isMap, madeBySync, mayMove, otherSite, readLinks, readPages, reason, syncedIssues, webAddress } from './index.mjs';
+import { NAME, Quiet, REQUEST_MS, addressOf, categoryOf, configFrom, isMap, madeBySync, mayMove, otherSite, readLinks, readPages, readSync, reason, syncedIssues, webAddress } from './index.mjs';
 
 const BUDGET_MS = 25_000; // Ravenseat stops the run at 30 s
 const PAGE_MAX = 200; // the issues the page takes
@@ -64,14 +64,14 @@ export function textOf(doc) {
 }
 
 /**
- * What the page gets, in Jira's order. An issue of jira-sync is a task already and is left out. A text that could not be read, or
+ * What the page gets, in Jira's order. An issue made from a task, here or by jira-sync, is a task already and is left out. A text that could not be read, or
  * that there is no room for, is left out of its item, which the page treats as not read. web: webAddress.
  */
 export function itemsOf(nodes, { links, synced, web }) {
   const seen = new Set();
   const open = nodes
     .map((n) => (isMap(n) ? n : {}))
-    .filter((n) => categoryOf(n.fields?.status) !== 'done' && !synced.has(n.key) && !madeBySync(n) && !(n.id && seen.has(n.id)) && seen.add(n.id));
+    .filter((n) => categoryOf(n.fields?.status) !== 'done' && !synced.has(n.key) && !madeBySync(n) && !(links[n.id] ?? links[n.key])?.made && !(n.id && seen.has(n.id)) && seen.add(n.id));
   let room = TEXTS_BYTES;
   return open.map((n, i) => {
     // An issue moved here from another project has a new key. Its task was made under the old one.
@@ -108,7 +108,7 @@ export async function main({
     if (!data) throw new Quiet(`${NAME}.json is damaged, so it is not known which issues are tasks already: no issue was fetched. Repair it or delete it`);
     const other = otherSite(data, cfg);
     if (other) throw new Quiet(other);
-    const synced = syncedIssues(dir);
+    const synced = syncedIssues(readSync(dir));
     const left = () => end - now();
     const ctx = { cfg, data, send, now, left, requestMs: () => Math.max(1, Math.min(REQUEST_MS, left())) };
     await mayMove(ctx); // throws when the account may not see the project
