@@ -121,6 +121,18 @@ One with `--block` answers a note, and the merge goes on. Turned on with `--bloc
 quoted line in the output of `ravenseat merge`, and a row in `hooks.log`. It never goes into a mission. On the Plugins tab the same
 choice is the checkbox "Stop the step instead of only a note", before you turn the plugin on or while it is on.
 
+### Code in a new worktree
+
+`bootstrap-codegen` runs with your project's package manager and downloads no tool.
+
+- **Scripts.** It runs the first script with `openapi` in its name, and `codegen` and `generate`, when every command in it is a
+  generator from a short list (`GENERATORS` in the file), such as `orval`, `openapi-typescript` or `buf generate`. Any other script is
+  named in the note and not run, since it could change a database or files that other tasks use. Add a generator of your own to
+  the list in your copy.
+- **Prisma.** Worktrees share one `node_modules`, and Prisma writes its client there, so two tasks would overwrite each other's.
+  There `prisma generate` is not run, and the note says so. To get a client per worktree, give each generator in the schema an
+  `output` folder in the project.
+
 ### What the local checks read
 
 - `diff-hygiene` reads words, not code. A document that shows a conflict mark, or says `DO NOT MERGE` in an example, is a known
@@ -134,18 +146,6 @@ choice is the checkbox "Stop the step instead of only a note", before you turn t
   words, so "nothing found" is no promise.
 - `bundle-size` measures the committed bundle, or else the one built in the task's worktree. It builds nothing. With no built file
   there the note says "not built" and gives no size. The build in your main folder is never used.
-
-### Code in a new worktree
-
-`bootstrap-codegen` runs with your project's package manager and downloads no tool.
-
-- **Scripts.** It runs the first script with `openapi` in its name, and `codegen` and `generate`, when every command in it is a
-  generator from a short list (`GENERATORS` in the file), such as `orval`, `openapi-typescript` or `buf generate`. Any other script is
-  named in the note and not run, since it could change a database or files that other tasks use. Add a generator of your own to
-  the list in your copy.
-- **Prisma.** Worktrees share one `node_modules`, and Prisma writes its client there, so two tasks would overwrite each other's.
-  There `prisma generate` is not run, and the note says so. To get a client per worktree, give each generator in the schema an
-  `output` folder in the project.
 
 ### Playwright tests before the merge
 
