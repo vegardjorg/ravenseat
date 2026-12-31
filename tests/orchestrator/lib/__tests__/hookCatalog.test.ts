@@ -36,9 +36,9 @@ afterAll(() => {
 const readConfig = (f: string) => JSON.parse(fs.readFileSync(f, 'utf8'));
 
 describe('the catalog', () => {
-  it('starts with the four wave 1 samples (three checks, one notify), each with an event and a purpose', () => {
+  it('starts with the three wave 1 samples, each with an event and a purpose', () => {
     const names = HC.SAMPLES.map((s: { name: string }) => s.name);
-    expect(names.slice(0, 4)).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen', 'slack-queue-idle']);
+    expect(names.slice(0, 3)).toEqual(['diff-hygiene', 'migration-safety', 'bootstrap-codegen']);
     expect(HC.sampleFor('diff-hygiene').event).toBe('before.merge');
     expect(HC.sampleFor('migration-safety').event).toBe('before.merge');
     expect(HC.sampleFor('bootstrap-codegen').event).toBe('worktree.created');
@@ -47,9 +47,9 @@ describe('the catalog', () => {
       expect(fs.existsSync(path.join(HC.SAMPLE_DIR, `${name}.mjs`))).toBe(true);
   });
 
-  it('wave 2: lists the eight new samples, each with its events, a shipped file and a catalog line', () => {
+  it('wave 2: lists the seven new samples, each with its events, a shipped file and a catalog line', () => {
     const events = Object.fromEntries(HC.SAMPLES.map((s: { name: string; events: string[] }) => [s.name, s.events]));
-    expect(Object.keys(events).slice(4, 12)).toEqual(Object.keys(WAVE2));
+    expect(Object.keys(events).slice(3, 10)).toEqual(Object.keys(WAVE2));
     for (const [name, evs] of Object.entries(WAVE2)) {
       expect(events[name]).toEqual(evs);
       expect(HC.sampleFor(name).event).toBe(evs[0]);
@@ -85,8 +85,8 @@ describe('the samples and the command as plugins (PLUGIN-FORMAT-1)', () => {
     expect(contract).toContain('(plugins.md#the-catalog)');
   });
 
-  it('each of the 16 samples passes the plugin format, and each env name it lists is read by its script', () => {
-    expect(HC.SAMPLES).toHaveLength(16);
+  it('each of the 14 samples passes the plugin format, and each env name it lists is read by its script', () => {
+    expect(HC.SAMPLES).toHaveLength(14);
     for (const s of HC.SAMPLES) {
       const r = PM.checkManifest(HC.sampleManifest(s));
       expect(r.error, s.name).toBeNull();
@@ -154,7 +154,6 @@ const WAVE2: Record<string, string[]> = {
   'auto-approve-rules': ['before.merge'],
   'standup-note': ['after.merge'],
   'notify-sound': ['owner.needed', 'queue.idle'],
-  'notify-discord': ['owner.needed', 'queue.idle'],
   'direnv-allow': ['worktree.created'],
   'sqlite-test-clone': ['worktree.created'],
   commitlint: ['before.merge'],
@@ -234,7 +233,7 @@ describe('enable and disable', () => {
     const lines = HC.enableSample('jira-sync', { root, configFile, env }).lines;
     expect(lines).toContain('Not set in your environment: JIRA_EMAIL, JIRA_PROJECT');
     expect(lines.join('\n')).not.toMatch(/fake-/);
-    const set = HC.enableSample('notify-discord', { root, configFile, env: { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake-1' } }).lines.join('\n');
+    const set = HC.enableSample('sqlite-test-clone', { root, configFile, env: { SQLITE_TEST_DB: 'fake-1.db' } }).lines.join('\n');
     expect(set).not.toMatch(/Not set|fake-/);
     // An optional one is no gap.
     expect(HC.enableSample('bundle-size', { root, configFile, env: {} }).lines.join('\n')).not.toMatch(/Not set/);
@@ -437,32 +436,48 @@ describe('the linear plugin and the sample linear-sync (PLUGIN-LINEAR-1)', () =>
   });
 });
 
-describe('the slack plugin and the sample slack-queue-idle (PLUGIN-SLACK-1)', () => {
-  it('a warning shows on both when both are on, and neither is turned off', () => {
-    const { root, configFile } = project();
-    const env = { SLACK_WEBHOOK_URL: 'https://hooks.example.com/x', SLACK_BOT_TOKEN: 'fake-token', SLACK_CHANNEL: 'U1' };
-    expect(HC.enableSample('slack-queue-idle', { root, configFile, env }).lines.join('\n')).not.toMatch(/Clashes/);
-    const LINE = 'Clashes with slack-queue-idle, which is on too: both write to Slack. Keep one of them: ravenseat plugins disable slack-queue-idle, or ravenseat plugins disable slack.';
-    expect(HC.enableSample('slack', { root, configFile, env }).lines).toContain(LINE);
-    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env });
-    expect(plugins.map((p: { name: string; on: string[]; clash: { other: string } }) => [p.name, p.on, p.clash.other])).toEqual([
-      ['slack', ['queue.idle', 'question.opened', 'question.answered', 'task.created', 'task.status-changed', 'merge.red', 'merge.culprit', 'ci.finished'], 'slack-queue-idle'],
-      ['slack-queue-idle', ['queue.idle', 'owner.needed'], 'slack'],
-    ]);
-  });
-});
-
-describe('the discord plugin and its old sample (PLUGIN-DISCORD-1)', () => {
+describe('the retired samples notify-discord and slack-queue-idle', () => {
+  const UH = require(`${LIB}/userHooks.js`);
   it.each([
-    ['discord', 'notify-discord', 'Discord'],
-  ])('%s and %s: a warning shows on both when both are on, and neither is turned off', (plugin, sample, service) => {
-    const { root, configFile } = project();
-    const env = { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake', DISCORD_BOT_TOKEN: 'fake-token', DISCORD_USER_ID: '1' };
-    expect(HC.enableSample(sample, { root, configFile, env }).lines.join('\n')).not.toMatch(/Clashes/);
-    const line = `Clashes with ${sample}, which is on too: both write to ${service}. Keep one of them: ravenseat plugins disable ${sample}, or ravenseat plugins disable ${plugin}.`;
-    expect(HC.enableSample(plugin, { root, configFile, env }).lines).toContain(line);
-    const { plugins } = HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env });
-    expect(plugins.map((p: { name: string; on: string[]; clash: { other: string } }) => [p.name, p.on.length > 0, p.clash.other])).toEqual([[plugin, true, sample], [sample, true, plugin]]);
+    ['notify-discord', 'discord', 'Discord', 'your own Discord bot, and pairing', ['owner.needed', 'queue.idle'], { DISCORD_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/fake-hook', DISCORD_BOT_TOKEN: 'fake-token', DISCORD_USER_ID: '1' }],
+    ['slack-queue-idle', 'slack', 'Slack', 'your own Slack app, and pairing', ['queue.idle', 'owner.needed'], { SLACK_WEBHOOK_URL: 'https://hooks.example.com/fake-hook', SLACK_BOT_TOKEN: 'fake-token', SLACK_CHANNEL: 'U1' }],
+  ])('%s is not in the catalog and is refused; a copy in use runs, is listed with %s as the way on, and can be turned off', async (name, use, service, setup, events, env) => {
+    const way = `${name} no longer ships with Ravenseat: ${use} does the same and more. It needs more setup than a webhook address: ${setup}. Turn that on with: ravenseat plugins enable ${use}. A copy of ${name} that is on goes on working until you turn it off with: ravenseat plugins disable ${name}`;
+    expect([...HC.SAMPLES, ...HC.folderSamples()].map((s: { name: string }) => s.name)).not.toContain(name);
+    expect(HC.catalogLines().join('\n')).not.toContain(name);
+    expect(fs.existsSync(path.join(HC.SAMPLE_DIR, `${name}.mjs`))).toBe(false);
+
+    const entry = { cmd: ['node', `.ravenseat/hooks/${name}.mjs`], required: false };
+    const { root, configFile } = project(`${JSON.stringify({ hooks: Object.fromEntries(events.map((ev) => [ev, [entry]])) }, null, 2)}\n`);
+    const copy = path.join(root, '.ravenseat', 'hooks', `${name}.mjs`);
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '../../../../legacy-plugins', `${name}.mjs`), copy);
+    const o = { root, configFile, env };
+    const text = fs.readFileSync(configFile, 'utf8');
+    expect(HC.enableSample(name, o)).toEqual({ code: 1, lines: [way] });
+    expect(fs.readFileSync(configFile, 'utf8')).toBe(text);
+
+    const ran: string[][] = [];
+    const run = ({ argv }: { argv: string[] }) => (ran.push(argv), { ok: true, exit: 0, stdout: '', tail: [] });
+    for (const ev of events) UH.runAll(ev, {}, { hooks: UH.readHooks(readConfig(configFile)).hooks, root, run });
+    expect(ran).toEqual(events.map(() => entry.cmd));
+    const { main } = await import(`../../../../legacy-plugins/${name}.mjs`);
+    const sent: string[] = [];
+    const send = async (url: string, init: { body: string }) => (sent.push(url, init.body), { ok: true, status: 200 });
+    const input = JSON.stringify({ schema: 'ravenseat.hook.v1', event: 'queue.idle', counts: { waitingOnOwner: 1 } });
+    expect(await main({ input, env, send, out: () => {} })).toBe(0);
+    expect(sent).toEqual([Object.values(env)[0], expect.stringContaining('the queue is idle, nothing active or startable. 1 question waits on you.')]);
+
+    const notices = () => Object.fromEntries(HC.installedPlugins({ root, hooks: readConfig(configFile).hooks, env }).plugins.map((p: { name: string }) => [p.name, HC.noticeLines(p)]));
+    expect(notices()).toEqual({ [name]: [way] });
+    expect(HC.enableSample(use, o).code).toBe(0);
+    const clash = (a: string, b: string) => `Clashes with ${b}, which is on too: both write to ${service}. Keep one of them: ravenseat plugins disable ${b}, or ravenseat plugins disable ${a}.`;
+    expect(notices()).toEqual({ [name]: [way, clash(name, use)], [use]: expect.arrayContaining([clash(use, name)]) });
+
+    expect(HC.disableSample(name, o).code).toBe(0);
+    expect(fs.readFileSync(configFile, 'utf8')).not.toContain(name);
+    expect(readConfig(configFile).hooks['queue.idle']).toHaveLength(1);
+    expect(fs.existsSync(copy)).toBe(true);
   });
 });
 
@@ -809,7 +824,7 @@ describe('auto-approve-rules sample (HOOKS-3 approve power)', () => {
   });
 });
 
-describe('standup-note, notify-sound and notify-discord samples', () => {
+describe('standup-note and notify-sound samples', () => {
   it('standup-note appends one line per task under a heading in the day file from STANDUP_DIR', async () => {
     const SN = await import(`${EX}/standup-note.mjs`);
     const { root } = project();
@@ -840,42 +855,6 @@ describe('standup-note, notify-sound and notify-discord samples', () => {
     expect(NS.main({ ...o, input: JSON.stringify({ event: 'after.merge' }) })).toBe(0);
     expect(ran).toHaveLength(1);
     expect(NS.main({ ...o, input: 'not json' })).toBe(0);
-  });
-
-  it('notify-discord sends counts only to an https Discord URL, never pings, and never prints the URL', async () => {
-    const ND = await import(`${EX}/notify-discord.mjs`);
-    const e = { schema: 'ravenseat.hook.v1', event: 'owner.needed', counts: { waitingOnOwner: 2 } };
-    const url = 'https://discord.com/api/webhooks/1/fake-token';
-    const req = ND.requestFor(e, { DISCORD_WEBHOOK_URL: url });
-    expect(req.url).toBe(url);
-    expect(JSON.parse(req.init.body)).toEqual({ content: 'Ravenseat: 2 questions wait on you.', allowed_mentions: { parse: [] } });
-    expect(req.init.redirect).toBe('error');
-    expect(ND.requestFor(e, {}).skip).toMatch(/not set/);
-    expect(ND.requestFor(e, { DISCORD_WEBHOOK_URL: 'https://evil.example/api/webhooks/1/x' }).skip).toMatch(/not an https Discord/);
-    expect(ND.requestFor(e, { DISCORD_WEBHOOK_URL: 'http://discord.com/api/webhooks/1/x' }).skip).toMatch(/not an https Discord/);
-    expect(JSON.parse(ND.requestFor({ ...e, event: 'queue.idle' }, { DISCORD_WEBHOOK_URL: url }).init.body).content).toBe(
-      'Ravenseat: the queue is idle, nothing active or startable. 2 questions wait on you.',
-    );
-    expect(ND.requestFor({ ...e, event: 'after.merge' }, { DISCORD_WEBHOOK_URL: url }).skip).toMatch(/owner.needed and queue.idle/);
-    const lines: string[] = [];
-    const fail = async () => {
-      throw new Error(`could not reach ${url}`);
-    };
-    expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send: fail, out: (l: string) => lines.push(l) })).toBe(0);
-    expect(lines.join('\n')).not.toContain('fake-token');
-    // KS-S62 (review HOOKS-SAMPLES-2 tests#1 L3, tests#2 L1): the failure still prints one note line, and a non-ok
-    // answer, a success and the singular count each have their line.
-    expect(lines).toHaveLength(1);
-    expect(JSON.parse(lines[0]).note).toMatch(/^notify-discord: /);
-    const say = async (send: () => Promise<unknown>) => {
-      const out: string[] = [];
-      expect(await ND.main({ input: JSON.stringify(e), env: { DISCORD_WEBHOOK_URL: url }, send, sleep: async () => undefined, out: (l: string) => out.push(l) })).toBe(0);
-      expect(out).toHaveLength(1);
-      return JSON.parse(out[0]).note as string;
-    };
-    expect(await say(async () => ({ ok: false, status: 429 }))).toBe('notify-discord: Discord answered HTTP 429');
-    expect(await say(async () => ({ ok: true, status: 204 }))).toBe('notify-discord: message sent');
-    expect(ND.messageFor({ ...e, counts: { waitingOnOwner: 1 } })).toBe('Ravenseat: 1 question waits on you.');
   });
 });
 
