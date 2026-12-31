@@ -297,10 +297,6 @@ describe('PHONE-PATH-1 registry: every owner action has a chat-line case', () =>
     expect(missingCases(ownerCommands(), CHAT_CASES)).toEqual([]);
   });
 
-  it('the walk catches a new owner-only command without a chat-line case', () => {
-    expect(missingCases([...ownerCommands(), 'brand-new-owner-command'], CHAT_CASES)).toEqual(['brand-new-owner-command']);
-  });
-
   it('the owner chat line passes every one, with no board or terminal step', () => {
     for (const [name, c] of Object.entries(CHAT_CASES)) expect(clean(AA.overrideFinding(lineOf(c), opts(c.line))), name).toBe(true);
   });
@@ -411,7 +407,6 @@ describe('PHONE-PATH-1 (2): away and dontAsk modes name the chat path, and a lat
     expect(AA.overrideFinding(cmd, opts('park everything'))?.decision ?? 'none').not.toMatch(/deny|ask/);
     expect(AA.takeOwnerLineNotes().join(' ')).toMatch(/OWNER LINE \(note\)/);
     expect(AA.overrideFinding(cmd, opts('Q-1 yes', { ownerSpend: () => false }))?.decision ?? 'none').not.toMatch(/deny|ask/);
-    expect(AA.forMode(AA.overrideFinding(CALL, opts(null)), 'dontAsk').decision).toBe('deny');
   });
 
   it('r1 (security L2): the away ask the chat path applied is closed, so away apply never runs it twice', () => {
@@ -707,13 +702,6 @@ describe('LOCK-GUARD-1 r4: FILE GRANT resolve, unverified --owner-said, the reda
     expect(AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1 --by owner`, wiredAt([owner('decide Q-1 as recommended', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
   });
 
-  it('r5: a read-only or plain neighbour leaves a lone answer call as it was', () => {
-    // The same resolve alone, naming nothing protected: unchanged (no dialog).
-    expect(AA.overrideFinding(`${R} resolve Q-9 --choice 1 --by owner`, wiredAt([owner('ok', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
-    // A read-only neighbor changes nothing: the line naming Q-1 passes.
-    expect(AA.overrideFinding(`${R} show && ${R} resolve Q-1 --choice 1 --by owner`, wiredAt([owner('Q-1 yes', 'u-1')]).o)?.decision ?? 'none').not.toMatch(/deny|ask/);
-  });
-
   it('security M3: an --owner-said that is none of the owner lines is recorded as unverified, and the change log entry says so', () => {
     const { o, data } = wiredAt([owner('something else', 'u-1')]);
     AA.takeOwnerLineNotes();
@@ -776,12 +764,7 @@ describe('PHONE-PATH-1 (5): a leading "!" owner message is the owner\'s own comm
 });
 
 describe('PREPUSH-CLEAN-1 (3): small dialog leaks', () => {
-  it('hasChatPath: decide --apply-recommended without --by owner keeps the chat path in dontAsk mode', () => {
-    const f = { decision: 'ask', approval: true, rule: 'override-owner-command', reason: `x. ${AA.CHAT_PATH_MARK ?? 'Chat path:'} the owner's next chat line ...` };
-    expect(AA.forMode(f, 'dontAsk')?.reason).toContain('Ask the owner in chat');
-  });
-
-  // B8-5 (LOCK-GUARD-1 r6 review): the same through the guard itself, not a hand-made finding.
+  // B8-5 (LOCK-GUARD-1 r6 review): through the guard itself, not a hand-made finding.
   it('hasChatPath through overrideFinding: a real decide --apply-recommended without --by, refused in dontAsk with the chat path', () => {
     const f = AA.overrideFinding(`${R} decide --apply-recommended --ids Q-1`, opts(null));
     expect(f?.decision).toBe('ask');

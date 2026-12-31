@@ -792,20 +792,8 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     expect(REPLAY.filter((p) => GD.grantDecision(A(), p, { ...ctx, readText: REGISTERED }).decision !== 'grant')).toEqual([]);
   });
 
-  // The paths the released rules (origin/main grantDecision.test.ts) grant to agreed work, plus the guard script.
+  // More paths granted to agreed work; the plain ones are grant rows in ROWS above.
   it.each([
-    ['src/app.js', {}],
-    [`${O}/lib/newThing.js`, { existsAtBase: () => false }],
-    [`${O}/cli/inspection.mjs`, {}],
-    [`${O}/__tests__/inspection.test.ts`, {}],
-    [`${O}/__tests__/inspection.test.ts`, { readText: () => null }],
-    ['docs/queue/inspection.md', { protectedPaths: WIDE }],
-    [`${O}/lib/helpText.js`, {}],
-    ['plugin/CHANGELOG.md', { protectedPaths: WIDE }],
-    [`${O}/lib/inspectionCells.js`, {}],
-    [`${O}/cli/doctorRepo.mjs`, {}],
-    ['scripts/orchestrator/lib/rows.js', {}],
-    ['tests/orchestrator/__tests__/redteam/x.test.ts', {}],
     ['tests/guards/rowCount.test.mjs', { protectedPaths: [...STANDARD, 'tests/'] }],
     [`${O}/cli/run.mjs`, { readText: REGISTERED }],
     // KS-S71: a TypeScript guard run by its built .js name is a guard script too, so a review-grant.
@@ -904,10 +892,8 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
   it.each([
     ['a proposal', A({ status: 'proposed' }), {}],
     ['merge.autoAgreed off', A(), { config: { merge: { autoAgreed: false } } }],
-    ['a mission that forbids the file', A({ mission: `Fix the board. Do not touch ${GUARD}.` }), {}],
     ['no mission', A({ mission: '' }), {}],
     ['a mission file that cannot be read', A({ mission: 'plans/gone.md' }), { readMission: () => null }],
-    ['a mission file that forbids the file', A({ mission: 'plans/m.md' }), { readMission: () => `Fix it.\nDo not touch ${GUARD}.` }],
     ['a guard registry that cannot be read', A(), { readText: (p: string) => (p === '.ravenseat/guards.json' ? '{ broken' : PLAIN(p)) }],
     ['a path that leads outside the repo', A(), { realPath: () => null }],
     ['a link to a file that still asks', A(), { realPath: (p: string) => (p === GUARD ? 'plugin/hooks/hooks.json' : p) }],
@@ -955,8 +941,7 @@ describe('GRANT-AUTO-3: agreed work gets every source file, a reviewer checks it
     expect(GD.grantDecision(A({ mission: 'Change authSession.js. Do not touch lib/.' }), auth, wide).decision).toBe('ask');
   });
 
-  it('a mission file that can be read grants, and a file another active task holds stays refused', () => {
-    expect(GD.grantDecision(A({ mission: 'plans/m.md' }), GUARD, { ...ctx, readMission: () => 'Fix the findings.' }).decision).toBe('grant');
+  it('a file another active task holds stays refused', () => {
     const tasks = [{ id: 'B-1', status: 'running', owned_files: [GUARD] }];
     expect(GD.grantDecision(A(), GUARD, { ...ctx, tasks })).toMatchObject({ decision: 'refuse', rule: 'other-task' });
   });

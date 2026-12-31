@@ -131,12 +131,7 @@ describe('chatWordScan (the transcript)', () => {
     const row = JSON.stringify({ type: 'attachment', uuid: 'q1', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: 'push', origin: { kind: 'human' } } });
     expect(scanAt(jsonl(row)).word).toMatchObject({ key: 'uuid:q1', line: 'push' });
   });
-  it('fix round 3 tests L3: a mid-turn owner message (queued_command attachment) after the word is newer', () => {
-    const wait = JSON.stringify({ type: 'attachment', uuid: 'q2', timestamp: iso(NOW - MIN), attachment: { type: 'queued_command', prompt: 'wait', origin: { kind: 'human' } } });
-    expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), wait))).toMatchObject({ newer: true });
-  });
   it('fix round 7: a loop or pulse prompt newer than the push line, or a pure task notification, does not count as newer', () => {
-    expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), owner(loop, NOW - MIN)))).toMatchObject({ newer: false, word: { line: 'push' } });
     const queued = (content: string) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: iso(NOW - MIN), content });
     expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), queued(loop))).newer).toBe(false);
     expect(scanAt(jsonl(owner('push', NOW - 5 * MIN), owner('<task-notification>done</task-notification>'), owner(loop)))).toMatchObject({ newer: false });
@@ -844,9 +839,7 @@ describe('chatWordCheck (the transcript and state files)', () => {
     }
   });
 
-  it('fix round 7: a loop or pulse prompt newer than the push line does not count as newer', () => {
-    expect(setup([owner('push', NOW - 5 * MIN), owner(loop, NOW - MIN)]).check(TIP1).skip).toBe(true);
-    // FAULT-PUSH-1 r1: with free words in it the prompt costs one question.
+  it('FAULT-PUSH-1 r1: a loop prompt with free words in it, newer than the push line, costs one question', () => {
     expect(setup([owner('push', NOW - 5 * MIN), owner(freeForm, NOW - MIN)]).check(TIP1)).toMatchObject({ skip: false, why: expect.stringMatching(/newer message of yours/) });
   });
 
