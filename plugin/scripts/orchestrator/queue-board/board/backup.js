@@ -100,7 +100,7 @@ function backupBody() {
     'div',
     { id: 'backup-body' },
     v.problem ? el('p', { class: 'setting-error', text: backupSentence(v.problem) }) : null,
-    v.on ? null : el('p', { class: 'setting-explanation', text: 'What goes in: the queue and its archive, the plans, the missions, your answers and the choices you accepted.' }),
+    v.on ? null : el('p', { class: 'setting-explanation', text: 'What goes in: the queue and its archive, the plans, the missions, your answers and the choices you accepted. Also the fetched issues with their texts (written by others), the log of what was posted to GitHub, the approved project direction and the false alarms of the secret scan (as hashes, with their salt).' }),
     backupFacts(v),
     v.on
       ? el(

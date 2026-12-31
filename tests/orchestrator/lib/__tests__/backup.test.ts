@@ -47,7 +47,7 @@ function place(files: Record<string, string> = {}) {
     fs.writeFileSync(file, text);
   };
   for (const [rel, text] of Object.entries({ 'queue.json': '{"tasks":[]}', ...files })) put(rel, text);
-  const choice = (o: object = {}) => put(B.CHOICE_FILE, JSON.stringify({ on: true, remote: path.join(root, '..', 'elsewhere.git'), everyHours: 6, project: 'p', machine: 'm', confirmedHost: null, ...o }));
+  const choice = (o: object = {}) => put(B.CHOICE_FILE, JSON.stringify({ on: true, remote: path.join(root, '..', 'elsewhere.git'), everyHours: 6, project: 'p', machine: 'm', confirmedHost: null, issuesToo: true, ...o }));
   const state = (o: object) => put(B.STATE_FILE, JSON.stringify(o));
   const said = () => JSON.parse(fs.readFileSync(path.join(folder, B.STATE_FILE), 'utf8'));
   return { root, folder, put, choice, state, said };
@@ -585,6 +585,21 @@ describe('git that cannot answer about the project', () => {
 });
 
 describe('what it says', () => {
+  it('a backup turned on before the issues went in: says once what it now also includes; one turned on since says nothing', () => {
+    const p = place();
+    const say = () => B.notice({ folder: p.folder, cli: 'ravenseat' });
+    p.choice({ issuesToo: undefined, on: false });
+    expect(say()).toEqual([]);
+    p.choice({ issuesToo: undefined });
+    const lines = say();
+    expect(lines).toHaveLength(1);
+    for (const word of [/now also/, /issues/, /posted to GitHub/, /direction/, /secret scan/, /salt/]) expect(lines[0]).toMatch(word);
+    expect(say()).toEqual([]);
+    p.state({});
+    p.choice();
+    expect(say()).toEqual([]);
+  });
+
   it('a new kind of failure once, a large repo once, files left out once', () => {
     const p = place();
     p.choice();

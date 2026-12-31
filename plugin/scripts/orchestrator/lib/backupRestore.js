@@ -17,7 +17,8 @@
 // it says where the data folder is, and so where the journal is looked for.
 //
 // TWO QUEUES ARE NEVER MIXED: a file of the queue here that the backup does not have is taken away in the same step, but for
-// the families older backups did not hold (EXTRA). All of them are copied to before-restore/<time>/ first.
+// the families older backups did not hold (EXTRA), when the backup has none of that family. All of them are copied to
+// before-restore/<time>/ first. The log of GitHub posts alone is joined and never taken away (joinPosts).
 //
 // TRUST DOES NOT COME FROM THE REPO: an issue source the owner lets in without a check is chosen again here (dropTrust).
 //
@@ -50,13 +51,15 @@ const PLANS = `data/${FAM.family('plans').file}`;
 const CONFIG = 'project/queue.config.json';
 /** The backup's config beside the one that is here: queue.config.from-backup.json, in the project and not in the data folder. */
 const besideOf = (configFile) => `${configFile.replace(/\.json$/i, '')}.from-backup.json`;
+/** The log of GitHub posts (cli/ghWrite.mjs). */
+const POSTS = 'gh-write-ledger';
 /**
  * Families the first backups did not hold, with what a broken file of one means. Such a file is left out and named, where a
  * broken queue or plan register stops the restore. Of one the backup has no file of, what is here stays.
  */
 const EXTRA = new Map([
   ['issues', 'the issues start empty'],
-  ['gh-write-ledger', 'a report that was posted can be offered again'],
+  [POSTS, 'a report posted from the other computer can be offered again'],
   ['direction-approved', 'no project direction is approved'],
   ['secret-scan-ignore', 'the false alarms of the secret scan show again'],
 ]);
@@ -567,6 +570,25 @@ function keepOld(folder, files, now) {
   return to;
 }
 
+/**
+ * The backup's log of GitHub posts with the rows of the one here added, or its own bytes when there is nothing to add. A row
+ * says what was posted already, whichever computer did it, so none may be lost: it would be offered again.
+ */
+function joinPosts(bytes, here) {
+  const rows = (b) => {
+    try {
+      const v = parseJson(textOf(b));
+      return isObj(v?.reported) ? v : { reported: {} };
+    } catch {
+      return { reported: {} }; // error-ignored: read as empty, as cli/ghWrite.mjs does; the file is kept in before-restore/
+    }
+  };
+  const mine = here ? rows(here) : { reported: {} };
+  if (!Object.keys(mine.reported).length) return bytes;
+  const theirs = rows(bytes);
+  return Buffer.from(`${JSON.stringify({ ...theirs, ...mine, reported: { ...theirs.reported, ...mine.reported } }, null, 2)}\n`, 'utf8');
+}
+
 /** What is to be written and taken away: { puts: [{ family, path, bytes }], removes: [{ family, path }], config, docsKept }. */
 function changes({ found, folder, root, configFile, old }) {
   const puts = [];
@@ -582,8 +604,11 @@ function changes({ found, folder, root, configFile, old }) {
   }
   for (const [rel, b] of found.files) {
     const [top, ...rest] = rel.split('/');
-    if (top === 'data') puts.push({ family: FAM.classify(rest[0], rest.length > 1).name, base: folder, path: path.join(folder, ...rest), bytes: b });
-    else if (rel !== CONFIG) {
+    if (top === 'data') {
+      const at = path.join(folder, ...rest);
+      const family = familyOf(rel);
+      puts.push({ family, base: folder, path: at, bytes: family === POSTS ? joinPosts(b, bytesAt(at)) : b });
+    } else if (rel !== CONFIG) {
       const at = path.join(root, ...rest);
       if (found.chosen.has(rel) && taken(root, rest.join('/')) === 'other') {
         docsKept.push(rest.join('/'));
@@ -602,7 +627,8 @@ function changes({ found, folder, root, configFile, old }) {
     if (places.has(key)) stop('path', `the backup holds two files for the same place here, ${path.basename(p.path)}`);
     places.add(key);
   }
-  const removes = old.filter((f) => !places.has(PK.key(f.from)) && !found.stays.includes(familyOf(f.to))).map((f) => ({ family: familyOf(f.to), base: folder, path: f.from }));
+  const stays = [...found.stays, POSTS];
+  const removes = old.filter((f) => !places.has(PK.key(f.from)) && !stays.includes(familyOf(f.to))).map((f) => ({ family: familyOf(f.to), base: folder, path: f.from }));
   return { puts, removes, config, docsKept };
 }
 

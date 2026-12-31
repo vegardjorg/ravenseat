@@ -264,9 +264,10 @@ you turn it on, explains first and changes nothing without `--yes`. After that i
 something changed.
 
 - **What goes in:** the queue and its archive, the plans, the missions, follow-ups, your answers and accepted choices, the
-  findings and the handover notes. The fetched issues with your marks and their checks, the log of what was posted to
-  GitHub, the approved project direction and the false alarms of the secret scan. `queue.config.json` and the plan
-  documents go in only when the project's git does not have them already.
+  findings and the handover notes. The fetched issues with their texts (written by others), your marks and their checks,
+  the log of what was posted to GitHub, the approved project direction and the false alarms of the secret scan (as
+  hashes, with their salt). `queue.config.json` and the plan documents go in only when the project's git does not have
+  them already.
 - **What never goes in:** the time log, the board key and other key files, and your private paths. A key Ravenseat knows
   inside a file is masked in the copy; `ravenseat backup status` names the file.
 - **Where it goes:** a private repo of its own. A public repo, and the project's own repo, are refused. No GitHub? Give it a
@@ -274,8 +275,9 @@ something changed.
   disk, since a folder on the same one is lost with it.
 - **Getting it back:** in a clone of the project, run `ravenseat backup restore <repo or path>`. It works before
   `ravenseat init` and only shows what it found until you add `--yes`. The queue that is there is copied to
-  `before-restore/` in the data folder and then replaced whole. Tasks that ran wait again. If you
-  had turned off the security check of an issue source, it is on again until you turn it off here.
+  `before-restore/` in the data folder and then replaced whole; only the log of what was posted to GitHub is
+  joined, so nothing is posted twice. Tasks that ran wait again. If you had turned off the security check of an issue
+  source, it is on again until you turn it off here.
 - **Two computers:** both can use the same backup repo, and each has its own copy in it. They are never mixed, and it is
   no sync: restore takes the newest copy and names the others (`--machine <name>` picks one). Work on one at a time.
 - **Statistics start empty after a restore,** because the time log stays on the computer it was made on.

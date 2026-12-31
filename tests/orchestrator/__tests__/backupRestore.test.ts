@@ -357,7 +357,26 @@ describe('the issues, the posted reports and the owner\'s choices', () => {
     expect(all(p.folder)).toMatchObject(mine);
   });
 
-  it('a broken issue store, check list or log of posts in the repo: each is named, the rest is restored and the issues start empty', () => {
+  it('the log of posts here and the one in the backup are joined, so nothing posted from either is offered again', () => {
+    const row = (n: number, url = 'here') => ({ at: AT, target: `acme/tool#${n}`, url });
+    const old = withIssues({ 'issue-reports.json': JSON.stringify({ reported: { 'A@1': row(1, 'there'), 'B@2': row(2, 'there') } }) });
+    const p = plain([task('MINE')]);
+    const mine = JSON.stringify({ reported: { 'B@2': row(2), 'C@3': row(3) } });
+    write(p.folder, { 'issue-reports.json': mine });
+    const r = p.run('backup', 'restore', old.bare, '--yes');
+    expect(r.code, r.out).toBe(0);
+    const joined = { reported: { 'A@1': row(1, 'there'), 'B@2': row(2), 'C@3': row(3) } };
+    expect(read(path.join(p.folder, 'issue-reports.json'))).toEqual(joined);
+    const kept = path.join(p.folder, 'before-restore');
+    expect(fs.readFileSync(path.join(kept, fs.readdirSync(kept)[0], 'issue-reports.json'), 'utf8')).toBe(mine);
+
+    // One here that cannot be read has nothing to join: the backup's comes back.
+    write(p.folder, { 'issue-reports.json': '[' });
+    expect(p.run('backup', 'restore', old.bare, '--yes').code).toBe(0);
+    expect(Object.keys(read(path.join(p.folder, 'issue-reports.json')).reported)).toEqual(['A@1', 'B@2']);
+  });
+
+  it('a broken issue store, check list or log of posts in the repo: each is named, the rest is restored, the issues start empty and the log here stays', () => {
     const old = withIssues({ 'issues/issue-store.json': storeOf(issue('12')), 'issues/acme-tool-12.md': 'Their text\n' });
     const own = [...old.own.split('/'), 'data'];
     putInRepo(old.bare, [...own, 'issues', 'issue-store.json'], '{ "items": {');
@@ -365,13 +384,15 @@ describe('the issues, the posted reports and the owner\'s choices', () => {
     putInRepo(old.bare, [...own, 'issues', 'issue-checks.json'], '{}');
     putInRepo(old.bare, [...own, 'issue-reports.json'], '[');
     const p = plain([task('MINE')]);
-    write(p.folder, { 'issues/issue-store.json': storeOf(issue('99')) });
+    const posted = JSON.stringify({ reported: { 'C@3': { at: AT, target: 'acme/tool#3' } } });
+    write(p.folder, { 'issues/issue-store.json': storeOf(issue('99')), 'issue-reports.json': posted });
     const r = p.run('backup', 'restore', old.bare, '--yes');
     expect(r.code, r.out).toBe(0);
     expect(line(r.out, 'not brought back:')).toMatch(/data\/issues\/issue-store\.json \(it cannot be read, so the issues start empty\)/);
     for (const f of ['data/issues/issue-checks.json', 'data/issue-reports.json']) expect(line(r.out, 'not brought back:'), f).toContain(`${f} (it cannot be read`);
     expect(p.queue().tasks).toHaveLength(5);
     expect(fs.readFileSync(path.join(p.folder, 'issues', 'acme-tool-12.md'), 'utf8')).toBe('Their text\n');
+    expect(all(p.folder)['issue-reports.json']).toBe(posted);
     expect(ST.readStore(p.folder).items).toEqual({});
     expect(IC.readRuns(p.folder).runs).toEqual([]);
   });
